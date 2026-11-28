@@ -273,11 +273,54 @@ let internal applyDepsGate
 /// the fingerprint tracks exactly the set of projects discovery would register: an
 /// edit to a user-excluded fsproj must not churn it and trigger a spurious full
 /// MSBuild re-evaluation.
+///
+/// AUTOMATION-1561: the project files are not all MSBuild evaluates. A root
+/// `Directory.Build.props`/`.targets`, `global.json`, `nuget.config` or package manifest
+/// (`VerdictInputs.ToolKnownRootFileNames`) and every `Directory.Build.props`/`.targets`
+/// MSBuild imports on the way from a project up to the repo root change what every project
+/// compiles. When such an edit's watcher event was missed, a fingerprint of `.fsproj` files
+/// alone stayed equal, so `fshw check` neither re-discovered nor stopped answering from the
+/// earlier scan. They are fingerprinted with the projects.
 let internal fingerprintFsprojFiles (repoRoot: string) (excludePatterns: string list) =
     let isExcluded = PathFilter.isExcludedPath repoRoot excludePatterns
 
-    Discovery.findFsprojFiles repoRoot
-    |> List.filter (fun f -> not (isExcluded f))
+    let projects =
+        Discovery.findFsprojFiles repoRoot |> List.filter (fun f -> not (isExcluded f))
+
+    let root = (Path.GetFullPath repoRoot).TrimEnd(Path.DirectorySeparatorChar)
+
+    // MGA-ERROR-REPORT-001:ok — an unreadable repo root lists nothing here; discovery reports it.
+    let rootFiles =
+        try
+            Directory.EnumerateFiles root
+            |> Seq.filter (fun f ->
+                VerdictInputs.ToolKnownRootFileNames.Contains((Path.GetFileName f).ToLowerInvariant()))
+            |> List.ofSeq
+        with _ ->
+            []
+
+    // The Directory.Build files MSBuild imports between a project and the repo root (the
+    // root's own are in `rootFiles`).
+    let importedOnTheWay (project: string) =
+        let rec up (dir: string) (found: string list) =
+            if
+                isNull dir
+                || not (dir.StartsWith(root, StringComparison.Ordinal))
+                || dir.Length <= root.Length
+            then
+                found
+            else
+                let here =
+                    [ "Directory.Build.props"; "Directory.Build.targets" ]
+                    |> List.map (fun name -> Path.Combine(dir, name))
+                    |> List.filter File.Exists
+
+                up (Path.GetDirectoryName dir) (here @ found)
+
+        up (Path.GetDirectoryName(Path.GetFullPath project)) []
+
+    projects @ rootFiles @ (projects |> List.collect importedOnTheWay)
+    |> List.distinct
     |> List.choose (fun f ->
         ContentDedup.currentHash f
         |> Option.map (fun hash -> f, Convert.ToHexString hash))

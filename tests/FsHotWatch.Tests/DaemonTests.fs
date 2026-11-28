@@ -5611,6 +5611,92 @@ let ``fsproj fingerprint ignores a rewrite of the same bytes and sees a content 
         File.WriteAllText(project, "<Project><PropertyGroup /></Project>")
         test <@ FsHotWatch.Daemon.fingerprintFsprojFiles tmpDir [] <> before @>)
 
+// AUTOMATION-1561: MSBuild evaluates more than the project files. A root build file
+// (`VerdictInputs.ToolKnownRootFileNames`) or a Directory.Build file imported between a
+// project and the root changes what every project compiles, so it moves the fingerprint; a
+// file no project reads does not.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the fingerprint sees root build files and imported Directory.Build files, not other files`` () =
+    withTempDir "fingerprint-build-files" (fun tmpDir ->
+        let project = Path.Combine(tmpDir, "src", "A", "A.fsproj")
+        Directory.CreateDirectory(Path.GetDirectoryName project) |> ignore
+        File.WriteAllText(project, "<Project />")
+
+        let write (relative: string) (text: string) =
+            File.WriteAllText(Path.Combine(tmpDir, relative), text)
+
+        write "Directory.Build.props" "<Project />"
+        write "global.json" "{}"
+        write "README.md" "a"
+        write (Path.Combine("src", "Directory.Build.targets")) "<Project />"
+
+        let fingerprint () =
+            FsHotWatch.Daemon.fingerprintFsprojFiles tmpDir []
+
+        let before = fingerprint ()
+
+        // Negative control: a file no project compiles from moves nothing.
+        write "README.md" "b"
+        test <@ fingerprint () = before @>
+
+        write "Directory.Build.props" "<Project><PropertyGroup /></Project>"
+        let afterRootProps = fingerprint ()
+        test <@ afterRootProps <> before @>
+
+        write "global.json" "{ \"sdk\": {} }"
+        let afterGlobalJson = fingerprint ()
+        test <@ afterGlobalJson <> afterRootProps @>
+
+        write (Path.Combine("src", "Directory.Build.targets")) "<Project><Target Name=\"X\" /></Project>"
+        test <@ fingerprint () <> afterGlobalJson @>)
+
+// AUTOMATION-1561, the daemon end to end: these tests run no watcher, so every edit below is
+// one whose watcher event was missed. A forced scan after a root Directory.Build.props edit
+// re-discovers (loads the workspace again), as it does after a project file edit; a file no
+// project reads leaves the earlier discovery standing.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a forced scan re-discovers after an unreported root Directory.Build.props edit, as after a project edit`` () =
+    withTempDir "rediscover-root-props" (fun tmpDir ->
+        let sourceDir = Path.Combine(tmpDir, "src")
+        Directory.CreateDirectory(sourceDir) |> ignore
+        let projectPath = Path.Combine(sourceDir, "Probe.fsproj")
+        File.WriteAllText(projectPath, "<Project />")
+        let props = Path.Combine(tmpDir, "Directory.Build.props")
+        File.WriteAllText(props, "<Project />")
+        let readme = Path.Combine(tmpDir, "README.md")
+        File.WriteAllText(readme, "a")
+        let loader = CountingWorkspaceLoader([ minimalLoadedProject projectPath ])
+
+        use daemon =
+            Daemon.createWithWorkspaceLoader
+                nullChecker
+                tmpDir
+                { oneShotDaemonOptions with
+                    RunMode = Daemon.RunMode.OneShot }
+                loader
+                (fun projects ->
+                    projects
+                    |> List.map (fun project -> makeProjectOptions project.ProjectFileName [] []))
+
+        daemon.ScanAll() |> Async.RunSynchronously
+        let afterFirst = loader.Loads
+
+        File.WriteAllText(readme, "b")
+        daemon.ScanAll() |> Async.RunSynchronously
+        let afterReadme = loader.Loads
+        test <@ afterReadme = afterFirst @>
+
+        File.WriteAllText(props, "<Project><PropertyGroup><X>1</X></PropertyGroup></Project>")
+        daemon.ScanAll() |> Async.RunSynchronously
+        let afterProps = loader.Loads
+        test <@ afterProps = afterFirst + 1 @>
+
+        // Positive control: a project file edit re-discovers too.
+        File.WriteAllText(projectPath, "<Project><PropertyGroup /></Project>")
+        daemon.ScanAll() |> Async.RunSynchronously
+        let afterProject = loader.Loads
+        test <@ afterProject = afterProps + 1 @>)
+
 // ============================================================================
 // the rename pruning that stops a vanished path being analysed
 // ============================================================================
