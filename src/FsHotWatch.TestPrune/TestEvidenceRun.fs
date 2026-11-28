@@ -697,18 +697,30 @@ let reconcile (plan: Plan) (repoRoot: string) (reused: Map<string, TestEvidenceS
             project,
             $"""reused evidence no longer matches this tree (key moved during the run: %s{String.concat ", " labels}) — not counted; it runs next""") }
 
-/// The run `publish` judges for a project: the result it reported, built by `produce`, unless
-/// it has no result in this run or earned its green on a re-run under starvation, which the
-/// stored evidence could not say.
+/// What `publish` judges for a launched project: the run behind its final result.
+[<RequireQualifiedAccess>]
+type Judged =
+    /// Its result came from its own launch. Filed in the outcome store and, when it
+    /// qualifies, in the evidence store.
+    | Fresh of ProducedRun
+    /// Its result came from a re-run under starvation. That is a true outcome over these
+    /// bytes, so it is filed in the outcome store under the run's K_P. The evidence store
+    /// cannot say a green was a second attempt, so no evidence is written (AUTOMATION-1444:
+    /// filing nothing left an earlier full fail at the same K_P standing, and the lookup red
+    /// on a check today graded green).
+    | RerunUnderStarvation of ProducedRun
+
+/// The run `publish` judges for a project: the result it reported, built by `produce`, and
+/// whether a re-run under starvation earned it. `Error` when it has no result in this run.
 let producedRunOf
     (result: TestResult option)
     (rerun: bool)
     (produce: TestResult -> ProducedRun)
-    : Result<ProducedRun, string> =
+    : Result<Judged, string> =
     match result with
     | None -> Error "it has no result in this run"
-    | Some _ when rerun -> Error "its green was earned on a re-run under starvation"
-    | Some result -> Ok(produce result)
+    | Some result when rerun -> Ok(Judged.RerunUnderStarvation(produce result))
+    | Some result -> Ok(Judged.Fresh(produce result))
 
 /// What `publish` did with each project the run launched: how many greens it filed, and
 /// every launched project it filed nothing for, with the reason.
@@ -725,7 +737,7 @@ let publish
     (repoRoot: string)
     (reconciled: Reconciled)
     (reused: Map<string, TestEvidenceStore.Entry>)
-    (runOf: Candidate -> Result<ProducedRun, string>)
+    (runOf: Candidate -> Result<Judged, string>)
     (producer: TestEvidenceStore.Producer)
     : Published =
     let judged =
@@ -733,11 +745,13 @@ let publish
         |> List.filter (fun c -> not (reused.ContainsKey c.Project))
         |> List.map (fun c -> c, runOf c)
 
+    // Every launched project's outcome is filed, a re-run's included (`Judged`).
     let launched =
         judged
         |> List.choose (fun (c, run) ->
             match run with
-            | Ok run -> Some(c, run)
+            | Ok(Judged.Fresh run)
+            | Ok(Judged.RerunUnderStarvation run) -> Some(c, run)
             | Error _ -> None)
 
     match plan.Wiring.Outcomes with
@@ -777,16 +791,19 @@ let publish
         |> List.map (fun (candidate, run) ->
             candidate.Project,
             run
-            |> Result.bind (fun run ->
-                qualifies
-                    (Map.tryFind candidate.Project plan.LaunchKeys)
-                    (Map.tryFind candidate.Project reconciled.Keys)
-                    run
-                |> Result.bind (fun key ->
-                    if plan.Wiring.Store.Write(entryOf repoRoot candidate key producer run) then
-                        Ok()
-                    else
-                        Error "the evidence store did not file it")))
+            |> Result.bind (fun judged ->
+                match judged with
+                | Judged.RerunUnderStarvation _ -> Error "its green was earned on a re-run under starvation"
+                | Judged.Fresh run ->
+                    qualifies
+                        (Map.tryFind candidate.Project plan.LaunchKeys)
+                        (Map.tryFind candidate.Project reconciled.Keys)
+                        run
+                    |> Result.bind (fun key ->
+                        if plan.Wiring.Store.Write(entryOf repoRoot candidate key producer run) then
+                            Ok()
+                        else
+                            Error "the evidence store did not file it")))
 
     { Written = outcomes |> List.filter (snd >> Result.isOk) |> List.length
       Withheld =

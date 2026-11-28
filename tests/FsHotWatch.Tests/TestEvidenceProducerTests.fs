@@ -487,16 +487,18 @@ let ``every launched project that publishes nothing is named once with the reaso
               Held = Map.empty
               Withdrawn = [] }
 
-        let runOf (c: TestEvidenceRun.Candidate) : Result<TestEvidenceRun.ProducedRun, string> =
+        let runOf (c: TestEvidenceRun.Candidate) : Result<TestEvidenceRun.Judged, string> =
             match c.Project with
             | "Missing" -> Error "it has no result in this run"
-            | "Rerun" -> Error "its green was earned on a re-run under starvation"
+            | "Rerun" -> Ok(TestEvidenceRun.Judged.RerunUnderStarvation { green with Project = c.Project })
             | "Filtered" ->
-                Ok
-                    { green with
-                        Project = c.Project
-                        Result = TestsPassed("", true, TimeSpan.Zero) }
-            | _ -> Ok { green with Project = c.Project }
+                Ok(
+                    TestEvidenceRun.Judged.Fresh
+                        { green with
+                            Project = c.Project
+                            Result = TestsPassed("", true, TimeSpan.Zero) }
+                )
+            | _ -> Ok(TestEvidenceRun.Judged.Fresh { green with Project = c.Project })
 
         let producer: TestEvidenceStore.Producer =
             { Worktree = dir
@@ -518,7 +520,7 @@ let ``every launched project that publishes nothing is named once with the reaso
             @>)
 
 [<Fact>]
-let ``a project with no result, or a green earned on a starvation re-run, has no run to judge`` () =
+let ``a project with no result has no run to judge, and a starvation re-run's result is judged as one`` () =
     let produce (result: TestResult) = { green with Result = result }
     let passed = TestsPassed("", false, TimeSpan.Zero)
 
@@ -526,11 +528,124 @@ let ``a project with no result, or a green earned on a starvation re-run, has no
 
     test
         <@
-            TestEvidenceRun.producedRunOf (Some passed) true produce = Error
-                "its green was earned on a re-run under starvation"
+            TestEvidenceRun.producedRunOf (Some passed) true produce = Ok(
+                TestEvidenceRun.Judged.RerunUnderStarvation(produce passed)
+            )
         @>
 
-    test <@ TestEvidenceRun.producedRunOf (Some passed) false produce = Ok(produce passed) @>
+    test
+        <@ TestEvidenceRun.producedRunOf (Some passed) false produce = Ok(TestEvidenceRun.Judged.Fresh(produce passed)) @>
+
+/// AUTOMATION-1444: on 2026-11-27 a full run of Intelligence.Tests.Unit failed 5 tests and filed
+/// that fail at its K_P (17:46). The next check re-ran the project under starvation, and the
+/// re-run passed 11662/0, so today graded the check green. But a starvation re-run filed nothing
+/// in the outcome store, so the older fail stayed the newest record at the K_P and the lookup
+/// read red. A re-run's result is a true outcome over the same bytes: it is filed there (the
+/// evidence store, which cannot say "second attempt", still gets nothing).
+[<Fact>]
+let ``a starvation re-run's pass is filed at the K_P after an earlier full fail, and clears it`` () =
+    FsHotWatch.Tests.TestHelpers.withTempDir "evrerunkp" (fun dir ->
+        let store =
+            TestEvidenceStore.Store(
+                { Root = IO.Path.Combine(dir, "store")
+                  Ttl = TimeSpan.FromHours 72.0
+                  MaxBytes = 64L * 1024L * 1024L
+                  Now = fun () -> DateTimeOffset.UtcNow
+                  Log = ignore }
+            )
+
+        let outcomes =
+            OutcomeStore.Store(
+                { Root = IO.Path.Combine(dir, "outcomes")
+                  Ttl = TimeSpan.FromDays 14.0
+                  MaxBytes = 100_000_000L
+                  Log = ignore }
+            )
+
+        let candidate: TestEvidenceRun.Candidate =
+            { Project = "T"
+              ProjectFile = IO.Path.Combine(dir, "tests", "T", "T.fsproj")
+              Closure = []
+              TestConfig = "{}" }
+
+        let kp =
+            match key "c" with
+            | Ok k -> k
+            | Error e -> failwith e
+
+        let plan: TestEvidenceRun.Plan =
+            { Wiring =
+                { Store = store
+                  Configs = Map.empty
+                  Toolchain = lazy "t"
+                  Loaded = TestEvidenceKey.LoadedEnvironment.empty
+                  ProducerHash = "p"
+                  ExcludePatterns = []
+                  Outcomes = Some(FsHotWatch.OutcomeStore.Wired.disk outcomes ignore) }
+              OptionsHash = fun _ -> Some "o"
+              Candidates = [ candidate ]
+              LaunchKeys = Map.ofList [ "T", Ok kp ]
+              Reused = Map.empty
+              Misses = Map.empty
+              Lookups = 0
+              BytesHashed = 0L }
+
+        let reconciled: TestEvidenceRun.Reconciled =
+            { Keys = Map.ofList [ "T", Ok kp ]
+              Held = Map.empty
+              Withdrawn = [] }
+
+        let producerAt (run: string) (at: DateTimeOffset) : TestEvidenceStore.Producer =
+            { Worktree = dir
+              RunId = run
+              TreeHash = "t"
+              ProducerHash = "p"
+              EarnedAt = at }
+
+        let t0 = DateTimeOffset.UtcNow.AddMinutes -40.0
+
+        let failed =
+            { green with
+                Result = TestsFailed("", false, TimeSpan.Zero) }
+
+        // The earlier check: a full run fails at the K_P.
+        TestEvidenceRun.publish
+            plan
+            dir
+            reconciled
+            Map.empty
+            (fun _ -> Ok(TestEvidenceRun.Judged.Fresh failed))
+            (producerAt "fb33" t0)
+        |> ignore
+
+        // Positive control: that fail stands, and refuses reuse of a green earned before it.
+        let earlierGreen = t0.AddMinutes -5.0
+        let refusedBefore = TestEvidenceRun.reuseRefusal (Some outcomes) kp earlierGreen
+        test <@ refusedBefore.IsSome @>
+
+        // The later check: the project's result came from a starvation re-run that passed.
+        let published =
+            TestEvidenceRun.publish
+                plan
+                dir
+                reconciled
+                Map.empty
+                (fun _ -> Ok(TestEvidenceRun.Judged.RerunUnderStarvation green))
+                (producerAt "ea26" (t0.AddMinutes 40.0))
+
+        let full = TestEvidenceRun.testActionKey kp "full"
+        let newest = outcomes.Lookup full |> Option.map _.Outcome
+        test <@ newest = Some OutcomeStore.Outcome.Pass @>
+        let refusedAfter = TestEvidenceRun.reuseRefusal (Some outcomes) kp earlierGreen
+        test <@ refusedAfter = None @>
+
+        // No evidence for a second attempt.
+        test <@ published.Written = 0 @>
+
+        test
+            <@
+                TestEvidenceRun.withheldLines published = [ "T: no test evidence written — its green was earned on a re-run under starvation" ]
+            @>)
 
 [<Fact>]
 let ``a green the store cannot file is withheld, naming the store`` () =
@@ -584,7 +699,13 @@ let ``a green the store cannot file is withheld, naming the store`` () =
               EarnedAt = DateTimeOffset.UtcNow }
 
         let published =
-            TestEvidenceRun.publish plan dir reconciled Map.empty (fun _ -> Ok green) producer
+            TestEvidenceRun.publish
+                plan
+                dir
+                reconciled
+                Map.empty
+                (fun _ -> Ok(TestEvidenceRun.Judged.Fresh green))
+                producer
 
         test <@ published.Written = 0 @>
         test <@ published.Withheld = [ "Green", "the evidence store did not file it" ] @>)
