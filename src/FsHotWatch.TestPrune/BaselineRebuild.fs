@@ -27,8 +27,9 @@ open TestPrune.AstAnalyzer
 /// Why an analysable manifest entry did not resolve. Each one means "no baseline".
 [<RequireQualifiedAccess>]
 type Miss =
-    /// The reading checkout's project model no longer compiles the file in the project whose
-    /// record the row pinned: the tree no longer has it, or that project no longer compiles it.
+    /// The reading checkout compiles the file, but not in the project whose record the row
+    /// pinned: it moved project. A file compiled NOWHERE is not a miss (AUTOMATION-2044): it
+    /// resolves from its record, as the rows a daemon that passed T still holds.
     | NoProject of path: string
     /// No readable analysis record under the row's pinned key: evicted (the baseline fell out
     /// of the retained trees), a key this analyser build would not compute for the row, a
@@ -56,9 +57,14 @@ let private resolvePinned
     (project: string)
     (pinnedKey: string)
     : Result<Resolved, Miss> =
-    if not (List.contains project (projectsOf path)) then
+    // A file the reader compiles nowhere (deleted since T, or added after the reader branched)
+    // keeps T's row: the T to T' diff sees it gone and selects from its symbols, exactly as a
+    // daemon that passed T would. One another project compiles now has moved, and its
+    // project's keys and judgement are not T's, so it stays a miss.
+    match projectsOf path with
+    | compiledIn when not (List.isEmpty compiledIn) && not (List.contains project compiledIn) ->
         Error(Miss.NoProject path)
-    else
+    | _ ->
         let key = AnalysisRecords.keyOf identity path project
 
         if key.Value.Text <> pinnedKey then
