@@ -612,6 +612,22 @@ let private baselineOutputs
     o["manifest"] <- manifest
     o.ToJsonString()
 
+/// The inputs T records beside its manifest (AUTOMATION-2044): the evidence-known inputs
+/// (`TestEvidenceKey.knownInputDigests`), and every K_P content input of a project at T
+/// (`contentInputs`, path and digest) the manifest does not hold, such as a declared read
+/// (CHANGELOG.md, a fixture). A box baseline accepts such an input while its digest is still
+/// T's; without it, every project whose K_P digests one was refused at restart and ran in full.
+let internal knownInputsAt
+    (root: string)
+    (entries: (string * string) list)
+    (contentInputs: (string * string) list)
+    : (string * string) list =
+    let manifest = entries |> List.map fst |> Set.ofList
+
+    TestEvidenceKey.knownInputDigests root
+    @ (contentInputs |> List.filter (fun (path, _) -> not (manifest.Contains path)))
+    |> List.distinctBy fst
+
 /// File T's baseline and name it in the index, or say which conditions refused it. The
 /// cheap conditions are judged first and all of them reported; the projects' K_P keys
 /// (`fullKeys`, which hashes the tree) and the index's file keys are read only once those
@@ -623,6 +639,7 @@ let file
     (root: string)
     (projectsOf: string -> string list)
     (fullKeys: unit -> Map<string, Result<string, string>>)
+    (contentInputs: unit -> (string * string) list)
     (fileKeys: unit -> Map<string, string>)
     (producer: Producer)
     (facts: Facts)
@@ -647,7 +664,7 @@ let file
             let key = keyOf tree
 
             let outputs =
-                baselineOutputs facts tree rows projects (TestEvidenceKey.knownInputDigests root)
+                baselineOutputs facts tree rows projects (knownInputsAt root entries (contentInputs ()))
 
             match
                 OutcomeStore.Through.supersede store (recordOf key tree (Some facts.RunId) producer) (Some outputs)
