@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.130 - 2026-11-29
+
+- AUTOMATION-1561: the scan re-discovery fingerprint covers root build and imported Directory.Build files
+
+
 ## 0.10.0-alpha.129 - 2026-11-25
 
 - feat: `Restart.Selection.RebuildsFromBox(tree, differing, nonSource)` (AUTOMATION-1793 step 2b): a restart with no full

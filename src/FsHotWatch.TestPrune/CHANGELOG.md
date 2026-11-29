@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.127 - 2026-11-29
+
+- AUTOMATION-1444: a starvation re-run's result is filed at the run's K_P
+
+
 ## 0.13.0-alpha.126 - 2026-11-25
 
 - feat: AUTOMATION-1900 shadow blind-spot fields. Every `additive-model:` judgement line now ends with what the
