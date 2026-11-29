@@ -159,8 +159,14 @@ let ``a pinned key that this analyser would not compute for the row is no baseli
                     [ BaselineRebuild.Miss.NoRecord "src/A/A.fs" ]
             @>)
 
+/// AUTOMATION-2044: a file T had that the reading checkout compiles nowhere (deleted since,
+/// or added after the reader branched) resolves from the record T pinned. A daemon that had
+/// passed T holds that file's rows; its T to T' diff sees the file gone and selects from its
+/// symbols. Refusing the whole tree here sent every such restart to the full suite: 34 times
+/// in a week on the intelligence land host.
 [<Fact>]
-let ``a manifest file the reading checkout no longer has is no baseline`` () =
+[<Trait("Issue", "AUTOMATION-2044")>]
+let ``a manifest file the reading checkout compiles nowhere resolves from its pinned record`` () =
     withTempDir "rebuild" (fun dir ->
         let store = storeIn dir
         fileBoth store
@@ -168,10 +174,26 @@ let ``a manifest file the reading checkout no longer has is no baseline`` () =
         let gone (path: string) =
             if path = "src/A/A.fs" then [] else projectsOf path
 
+        match BaselineRebuild.resolve store "/ws/a" gone (recordWith pinned) with
+        | Ok resolved ->
+            test <@ resolved |> List.map (fun r -> r.Path, r.Project) = [ "src/A/A.fs", "A"; "tests/TA/T.fs", "TA" ] @>
+        | Error misses -> failwith $"expected every entry resolved, got %A{misses}")
+
+/// The positive control for the case above: compiled nowhere AND no record is still no baseline.
+[<Fact>]
+[<Trait("PositiveControl", "AUTOMATION-2044")>]
+let ``a file compiled nowhere whose record is missing is still no baseline`` () =
+    withTempDir "rebuild" (fun dir ->
+        let store = storeIn dir
+        fileAs store "/ws/a" AnalysisRecords.analyzerIdentity "tests/TA/T.fs"
+
+        let gone (path: string) =
+            if path = "src/A/A.fs" then [] else projectsOf path
+
         test
             <@
                 BaselineRebuild.resolve store "/ws/a" gone (recordWith pinned) = Error
-                    [ BaselineRebuild.Miss.NoProject "src/A/A.fs" ]
+                    [ BaselineRebuild.Miss.NoRecord "src/A/A.fs" ]
             @>)
 
 [<Fact>]

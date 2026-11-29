@@ -485,7 +485,26 @@ let ``an unpinned manifest row is no baseline and the seal is unchanged`` () =
         unchanged l)
 
 [<Fact>]
-let ``a recorded project this checkout no longer compiles the file in is no baseline and the seal is unchanged`` () =
+let ``a file this checkout compiles in another project than the one recorded is no baseline and the seal is unchanged``
+    ()
+    =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        boxAfterLivePassedT l
+
+        let env =
+            { envOf l ignore with
+                ProjectsOf = fun path -> if path = LibPath then [ "Moved" ] else projectsOf path }
+
+        BoxBaseline.rebuild env treeT' |> refusedWith [ "no-project=1"; "no-record=0" ]
+        unchanged l)
+
+/// AUTOMATION-2044: a file of T this checkout compiles nowhere (deleted since, or added after
+/// it branched) no longer refuses the tree: its rows are rebuilt from T's records, and the
+/// index is sealed at T, as a daemon that had passed T would have it.
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2044")>]
+let ``a file of T this checkout compiles nowhere is rebuilt from its record, and the index is sealed at T`` () =
     withTempDir "box" (fun dir ->
         let l = landing dir
         boxAfterLivePassedT l
@@ -494,8 +513,11 @@ let ``a recorded project this checkout no longer compiles the file in is no base
             { envOf l ignore with
                 ProjectsOf = fun path -> if path = LibPath then [] else projectsOf path }
 
-        BoxBaseline.rebuild env treeT' |> refusedWith [ "no-project=1"; "no-record=0" ]
-        unchanged l)
+        match BoxBaseline.rebuild env treeT' with
+        | Ok _ ->
+            test <@ IndexSeal.load l.DbPath = Some treeT.Identity @>
+            test <@ l.Db.GetFileKeys() |> Map.containsKey LibPath @>
+        | Error why -> failwith $"expected a rebuild: %s{why}")
 
 [<Fact>]
 let ``no retained baseline is no baseline and the seal is unchanged`` () =
