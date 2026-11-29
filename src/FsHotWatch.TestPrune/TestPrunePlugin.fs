@@ -608,7 +608,12 @@ let internal createWithShadow
           DrainAbsentCoverers = drainAbsentCoverers
           ObserveModelGeneration = observeModelGeneration
           FileBaseline =
-            fileBaselineIn evidence repoRoot (currentOutcomeKeyResultsIn evidence repoRoot testConfigs) db.GetFileKeys
+            fileBaselineIn
+                evidence
+                repoRoot
+                (currentOutcomeKeyResultsIn evidence repoRoot testConfigs)
+                (currentContentInputsIn evidence repoRoot testConfigs)
+                db.GetFileKeys
           IndexInputs =
             fun ctx -> ReceiptInputTree.indexInput (compileInputsOf ctx ()) (db.GetFileKeys() |> Map.keys |> Set.ofSeq)
           LoadSeal = fun () -> IndexSeal.load dbPath

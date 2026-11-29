@@ -83,6 +83,9 @@ let private tree =
       "src/A/A.fsproj", "sha256:ap"
       "tests/TA/T.fs", "sha256:t" ]
 
+/// No K_P content input outside the manifest (AUTOMATION-2044 adds them where a test needs one).
+let private noContentInputs () : (string * string) list = []
+
 let private fileKeys () =
     Map.ofList [ "src/A/A.fs", "id-a"; "tests/TA/T.fs", "id-t" ]
 
@@ -135,7 +138,7 @@ let ``an all-pass full run over a sealed tree files one baseline and names it in
         fileAnalyses store
 
         let written =
-            TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
         match written with
         | Error refusals -> failwith $"refused: %A{refusals}"
@@ -205,6 +208,7 @@ let ``a run that does not earn the baseline files nothing and says so`` () =
                 root
                 projectsOf
                 fullKeys
+                noContentInputs
                 fileKeys
                 (producerAt t0)
                 { facts with EarnsBaseline = false }
@@ -228,6 +232,7 @@ let ``an index not sealed at the receipt tree files nothing and names both trees
                 root
                 projectsOf
                 fullKeys
+                noContentInputs
                 fileKeys
                 (producerAt t0)
                 { facts with
@@ -239,6 +244,7 @@ let ``an index not sealed at the receipt tree files nothing and names both trees
                 root
                 projectsOf
                 fullKeys
+                noContentInputs
                 fileKeys
                 (producerAt t0)
                 { facts with SealedTree = None }
@@ -259,7 +265,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
         fileFull store "run-1" OutcomeStore.Outcome.Pass "TA"
 
         let earlier =
-            TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
         match earlier with
         | Error [ TestBaseline.Refusal.LacksFullPass("TB", whyB) ] -> test <@ whyB.Contains "no full-scope record" @>
@@ -267,7 +273,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
 
         fileFull store "run-1" OutcomeStore.Outcome.Fail "TB"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
         | Error refusals ->
             test
                 <@
@@ -287,7 +293,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 [ "TA", Ok (fullKeyOf "TA").Value.Text
                   "TB", Error "project options unknown for tests/TB/TB.fsproj" ]
 
-        match TestBaseline.file (Some store) root projectsOf keyFailed fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf keyFailed noContentInputs fileKeys (producerAt t0) facts with
         | Error refusals ->
             test
                 <@
@@ -299,7 +305,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 @>
         | Ok _ -> failwith "filed a baseline over a project whose key failed"
 
-        match TestBaseline.file (Some store) root projectsOf noKey fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf noKey noContentInputs fileKeys (producerAt t0) facts with
         | Error refusals ->
             test
                 <@
@@ -331,7 +337,7 @@ let ``a full pass replayed at the project's current K_P from another checkout's 
         fileFull store "run-1" OutcomeStore.Outcome.Pass "TB"
 
         let written =
-            TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
         match written with
         | Ok w ->
@@ -368,7 +374,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
         fileFullUnder elsewhere "/ws/other" t0 store "run-0" OutcomeStore.Outcome.Pass "TA"
         fileFull store "run-1" OutcomeStore.Outcome.Pass "TB"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "no full-scope record" @>
         | other -> failwith $"filed or refused wrongly over a pass at another K_P: %A{other}"
 
@@ -377,7 +383,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
 
         fileFullUnder (fullKeyOf "TA") "/ws/other" (t0.AddSeconds 1.0) store "run-2" OutcomeStore.Outcome.Fail "TA"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "fail" @>
         | other -> failwith $"filed or refused wrongly under a newer fail: %A{other}"
 
@@ -396,7 +402,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
 
         test <@ store.Record unnamed @>
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "names no run" @>
         | other -> failwith $"filed or refused wrongly over a pass naming no run: %A{other}"
 
@@ -410,6 +416,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
                     root
                     projectsOf
                     fullKeys
+                    noContentInputs
                     fileKeys
                     (producerAt t0)
                     { facts with EarnsBaseline = false } = Error [ TestBaseline.Refusal.NotEarned ]
@@ -424,7 +431,7 @@ let ``with no store or no receipt tree nothing is filed, and the reason is named
 
         test
             <@
-                TestBaseline.file None root projectsOf fullKeys fileKeys (producerAt t0) facts = Error
+                TestBaseline.file None root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts = Error
                     [ TestBaseline.Refusal.NoStore ]
             @>
 
@@ -435,6 +442,7 @@ let ``with no store or no receipt tree nothing is filed, and the reason is named
                     root
                     projectsOf
                     fullKeys
+                    noContentInputs
                     fileKeys
                     (producerAt t0)
                     { facts with ReceiptTree = None } = Error [ TestBaseline.Refusal.NoReceiptTree ]
@@ -531,6 +539,7 @@ let ``gc keeps a baseline the live index names and may evict one that fell off i
                     root
                     projectsOf
                     fullKeys
+                    noContentInputs
                     fileKeys
                     (producerAt t0)
                     { facts with
@@ -616,7 +625,7 @@ let ``a store that cannot file the baseline refuses it as not-filed, and the lin
 
         try
             let refused =
-                TestBaseline.file (Some readable) root projectsOf fullKeys fileKeys (producerAt t0) facts
+                TestBaseline.file (Some readable) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
             match refused with
             | Error [ TestBaseline.Refusal.NotFiled _ ] -> ()
@@ -697,7 +706,7 @@ let ``checkoutRecordFor reads T's run and manifest, and misses every other case`
         projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
         fileAnalyses store
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts with
+        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
         | Ok _ -> ()
         | Error refusals -> failwith $"refused: %A{refusals}"
 
@@ -825,7 +834,7 @@ let ``an analysable file with no analysis record refuses the baseline, naming ex
         fileAnalysisUnder store "A" analysis "id-a" "src/A/A.fs"
 
         let refused =
-            TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
         test <@ refused = Error [ TestBaseline.Refusal.AnalysesUnresolved [ "tests/TA/T.fs" ] ] @>
         test <@ TestBaseline.checkoutRecordFor store (fst tree) |> Result.isError @>
@@ -852,7 +861,7 @@ let private analysesFiledWith (store: OutcomeStore.Store) (projectsOf: string ->
     projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
 
     let filed =
-        TestBaseline.file (Some store) root projectsOf fullKeys fileKeys (producerAt t0) facts
+        TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
 
     filed,
     TestBaseline.checkoutRecordFor store (fst tree)
@@ -921,6 +930,7 @@ let ``the index keeps the analysis records of the newest three baselines, not of
                     root
                     projectsOf
                     fullKeys
+                    noContentInputs
                     (fun () -> keysOf i)
                     (producerAt (t0.AddMinutes(float i)))
                     { facts with
@@ -975,3 +985,40 @@ let ``a file's projects are every project the graph compiles it in, by the name 
 
     test <@ PluginSteps.projectsOfIn "/repo" graph "src/A/A.fs" = [ "A"; "GateHook" ] @>
     test <@ List.isEmpty (PluginSteps.projectsOfIn "/repo" graph "src/B/B.fs") @>
+
+// --- K_P content inputs beside the manifest (AUTOMATION-2044) -----------------------
+
+/// A K_P content input the manifest does not hold (a declared read such as CHANGELOG.md) is
+/// recorded with its digest at T, so a box baseline accepts it while unchanged. On the
+/// intelligence land host about 50 adoptions a week refused 4-7 projects each, "its K_P
+/// covers inputs outside the baseline manifest", for want of exactly this.
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2044")>]
+let ``a K_P content input outside the manifest is filed as a known input with its digest at T`` () =
+    withTempDir "baseline" (fun dir ->
+        let store = storeIn dir
+        projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
+        fileAnalyses store
+        let inManifest = snd tree |> List.head |> fst
+
+        let contentInputs () =
+            [ "CHANGELOG.md", "sha256:changelog-at-T"; inManifest, "sha256:already-in-the-manifest" ]
+
+        match TestBaseline.file (Some store) root projectsOf fullKeys contentInputs fileKeys (producerAt t0) facts with
+        | Error refusals -> failwith $"refused: %A{refusals}"
+        | Ok _ -> ()
+
+        let _, outputs = (store.LookupWithOutputs(TestBaseline.keyOf (fst tree))).Value
+        use doc = JsonDocument.Parse(outputs.Value)
+        let known = doc.RootElement.GetProperty("knownInputs")
+
+        let digestOf (path: string) =
+            match known.TryGetProperty path with
+            | true, value -> Some(value.GetString())
+            | false, _ -> None
+
+        test <@ digestOf "CHANGELOG.md" = Some "sha256:changelog-at-T" @>
+        // The manifest already answers its own paths: not duplicated as a known input.
+        test <@ digestOf inManifest = None @>
+        // The evidence-known inputs are still there.
+        test <@ (digestOf ".config/dotnet-tools.json").IsSome @>)

@@ -266,6 +266,7 @@ let ``a test-baseline record filed by checkout A resolves in checkout B through 
                 "/ws/a"
                 projectsOf
                 (fun () -> Map.ofList [ "TA", Ok (fullKeyOf "TA").Value.Text ])
+                (fun () -> [])
                 (fun () -> identities)
                 producer
                 facts
