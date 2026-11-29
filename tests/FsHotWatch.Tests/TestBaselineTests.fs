@@ -273,7 +273,9 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
 
         fileFull store "run-1" OutcomeStore.Outcome.Fail "TB"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+        with
         | Error refusals ->
             test
                 <@
@@ -293,7 +295,9 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 [ "TA", Ok (fullKeyOf "TA").Value.Text
                   "TB", Error "project options unknown for tests/TB/TB.fsproj" ]
 
-        match TestBaseline.file (Some store) root projectsOf keyFailed noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf keyFailed noContentInputs fileKeys (producerAt t0) facts
+        with
         | Error refusals ->
             test
                 <@
@@ -374,7 +378,9 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
         fileFullUnder elsewhere "/ws/other" t0 store "run-0" OutcomeStore.Outcome.Pass "TA"
         fileFull store "run-1" OutcomeStore.Outcome.Pass "TB"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+        with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "no full-scope record" @>
         | other -> failwith $"filed or refused wrongly over a pass at another K_P: %A{other}"
 
@@ -383,7 +389,9 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
 
         fileFullUnder (fullKeyOf "TA") "/ws/other" (t0.AddSeconds 1.0) store "run-2" OutcomeStore.Outcome.Fail "TA"
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+        with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "fail" @>
         | other -> failwith $"filed or refused wrongly under a newer fail: %A{other}"
 
@@ -402,7 +410,9 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
 
         test <@ store.Record unnamed @>
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+        with
         | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "names no run" @>
         | other -> failwith $"filed or refused wrongly over a pass naming no run: %A{other}"
 
@@ -625,7 +635,15 @@ let ``a store that cannot file the baseline refuses it as not-filed, and the lin
 
         try
             let refused =
-                TestBaseline.file (Some readable) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+                TestBaseline.file
+                    (Some readable)
+                    root
+                    projectsOf
+                    fullKeys
+                    noContentInputs
+                    fileKeys
+                    (producerAt t0)
+                    facts
 
             match refused with
             | Error [ TestBaseline.Refusal.NotFiled _ ] -> ()
@@ -706,7 +724,9 @@ let ``checkoutRecordFor reads T's run and manifest, and misses every other case`
         projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
         fileAnalyses store
 
-        match TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts with
+        match
+            TestBaseline.file (Some store) root projectsOf fullKeys noContentInputs fileKeys (producerAt t0) facts
+        with
         | Ok _ -> ()
         | Error refusals -> failwith $"refused: %A{refusals}"
 
@@ -1002,7 +1022,8 @@ let ``a K_P content input outside the manifest is filed as a known input with it
         let inManifest = snd tree |> List.head |> fst
 
         let contentInputs () =
-            [ "CHANGELOG.md", "sha256:changelog-at-T"; inManifest, "sha256:already-in-the-manifest" ]
+            [ "CHANGELOG.md", "sha256:changelog-at-T"
+              inManifest, "sha256:already-in-the-manifest" ]
 
         match TestBaseline.file (Some store) root projectsOf fullKeys contentInputs fileKeys (producerAt t0) facts with
         | Error refusals -> failwith $"refused: %A{refusals}"
