@@ -226,7 +226,7 @@ themselves.
 | Field | What it says |
 |---|---|
 | `kind` | `finished`, or `killed` for a run whose process died without answering |
-| `runId`, `workspace`, `command` | the invocation id, the checkout, the verb (`check`, `confirm`, `scan`, or the plugin of an edit run) |
+| `runId`, `workspace`, `host`, `command` | the invocation id, the checkout, the machine it ran on, the verb (`check`, `confirm`, `scan`, or the plugin of an edit run) |
 | `trigger` | `edit`, `check`, `gate`, `land`, `cold-start` or `forced-scan`; a caller names its own with `FSHW_RUN_TRIGGER` |
 | `startedAt`, `endedAt`, `wallMs` | the run's wall clock |
 | `queue.beforeRunMs`, `queue.callerMs` | time waiting to start: the run-level `beforeRun` hook (where a consumer takes its gate slot), and what the caller reports it waited before starting fshw (`FSHW_QUEUE_WAIT_MS`, e.g. a heavy-run admission; `null` when it did not say) |

@@ -194,6 +194,8 @@ type FinishedRun =
     {
         RunId: string
         Workspace: string
+        /// The machine the run ran on (`Environment.MachineName`), as a killed run's claim names it.
+        Host: string
         Trigger: Trigger
         /// The verb that ran (`check`, `confirm`, `scan`, a plugin name for an edit run).
         Command: string
@@ -325,6 +327,7 @@ let toJsonLine (record: RunRecord) : string =
         node["kind"] <- JsonValue.Create "finished"
         node["runId"] <- JsonValue.Create r.RunId
         node["workspace"] <- JsonValue.Create r.Workspace
+        node["host"] <- JsonValue.Create r.Host
         node["trigger"] <- JsonValue.Create(Trigger.token r.Trigger)
         node["command"] <- JsonValue.Create r.Command
         node["startedAt"] <- JsonValue.Create(iso r.StartedAt)
@@ -441,6 +444,7 @@ let private parseFinished (node: JsonNode) : FinishedRun =
 
     { RunId = str node "runId"
       Workspace = str node "workspace"
+      Host = str node "host"
       Trigger = trigger
       Command = str node "command"
       StartedAt = timeOf node "startedAt"
@@ -580,6 +584,7 @@ let pluginOutcome (plugin: string) (outcome: FsHotWatch.Events.RunOutcome) : Out
 let editRun
     (runId: string)
     (workspace: string)
+    (host: string)
     (plugin: string)
     (startedAt: DateTime)
     (endedAt: DateTime)
@@ -588,6 +593,7 @@ let editRun
     : FinishedRun =
     { RunId = runId
       Workspace = workspace
+      Host = host
       Trigger = Trigger.Edit
       Command = plugin
       StartedAt = startedAt
@@ -611,6 +617,7 @@ let editRun
 let scanRun
     (runId: string)
     (workspace: string)
+    (host: string)
     (cold: bool)
     (startedAt: DateTime)
     (endedAt: DateTime)
@@ -619,6 +626,7 @@ let scanRun
     : FinishedRun =
     { RunId = runId
       Workspace = workspace
+      Host = host
       Trigger = (if cold then Trigger.ColdStart else Trigger.ForcedScan)
       Command = "scan"
       StartedAt = startedAt

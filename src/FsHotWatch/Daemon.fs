@@ -5384,6 +5384,7 @@ let private performScan
                 RunRecords.scanRun
                     (System.Guid.NewGuid().ToString("N"))
                     ctx.RepoRoot
+                    System.Environment.MachineName
                     (scanKindFor state = ScanActivity.ScanKind.Cold)
                     (scanEnded - sw.Elapsed)
                     scanEnded

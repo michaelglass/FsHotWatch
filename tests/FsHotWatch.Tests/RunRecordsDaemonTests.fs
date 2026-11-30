@@ -22,14 +22,14 @@ let private t0 = DateTime(2026, 11, 30, 9, 0, 0, DateTimeKind.Utc)
 
 [<Fact>]
 let ``a cold scan that checked everything is a green cold start`` () =
-    let r = scanRun "s1" "/repo" true t0 (t0.AddSeconds 700.0) 0 0
+    let r = scanRun "s1" "/repo" "box" true t0 (t0.AddSeconds 700.0) 0 0
     test <@ r.Trigger = Trigger.ColdStart && r.Command = "scan" && r.Outcome = Outcome.Green @>
     test <@ r.Phases = [ { Scope = "daemon.scan"; Ms = 700_000L } ] @>
     test <@ r.Tests.Scope = TestScope.NoTests "a scan runs no tests" @>
 
 [<Fact>]
 let ``a forced scan that left files unchecked is incomplete, and says how many`` () =
-    let r = scanRun "s2" "/repo" false t0 (t0.AddSeconds 5.0) 3 1
+    let r = scanRun "s2" "/repo" "box" false t0 (t0.AddSeconds 5.0) 3 1
     test <@ r.Trigger = Trigger.ForcedScan @>
     test <@ r.Outcome = Outcome.Incomplete "3 file(s) unchecked, 1 skipped" @>
 
@@ -52,7 +52,9 @@ let ``a plugin run's outcome classes by plugin, and a SIGKILLed host as memory``
 
 [<Fact>]
 let ``an edit run records its plugin's interval as its one phase`` () =
-    let r = editRun "e1" "/repo" "test-prune" t0 (t0.AddSeconds 42.0) CompletedRun []
+    let r =
+        editRun "e1" "/repo" "box" "test-prune" t0 (t0.AddSeconds 42.0) CompletedRun []
+
     test <@ r.Trigger = Trigger.Edit && r.Command = "test-prune" @>
 
     test

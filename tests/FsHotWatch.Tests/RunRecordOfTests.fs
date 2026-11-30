@@ -126,6 +126,7 @@ let ``a green check leaves one record of its phases, queue and tests`` () =
     match finishedOnly root with
     | [ r ] ->
         test <@ r.RunId = id && r.Trigger = Trigger.Check && r.Command = "check" @>
+        test <@ r.Host = Environment.MachineName @>
         test <@ r.Outcome = Outcome.Green @>
         test <@ r.Queue.BeforeRunMs = 700L @>
 
@@ -365,6 +366,7 @@ let ``every outcome and scope has its words in the table`` () =
         RunRecord.Finished
             { RunId = "r"
               Workspace = "/repo"
+              Host = "box"
               Trigger = Trigger.Land
               Command = "confirm"
               StartedAt = noon
@@ -388,7 +390,12 @@ let ``every outcome and scope has its words in the table`` () =
             finished (RunRecords.TestScope.ImpactFiltered(2, 9)) [ { Scope = "plugin.build"; Ms = 4000L } ] (Some 2000L)
         )
 
-    test <@ impact.Contains "land" && impact.Contains "impact 2/9, 4 run, 2 reused" @>
+    test
+        <@
+            impact.Contains "land"
+            && impact.Contains "on box"
+            && impact.Contains "impact 2/9, 4 run, 2 reused"
+        @>
 
     test
         <@

@@ -344,6 +344,7 @@ type PluginHost
                             RunRecords.editRun
                                 (System.Guid.NewGuid().ToString("N"))
                                 normalizedRepoRoot
+                                System.Environment.MachineName
                                 name
                                 startedAt
                                 endedAt

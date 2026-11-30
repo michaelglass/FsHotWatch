@@ -157,6 +157,7 @@ let testsOf (v: Verdict.Verdict) : TestCounts =
 /// published it (or kept it); `None` when it published none.
 let build
     (repoRoot: string)
+    (host: string)
     (trigger: Trigger)
     (callerWaitMs: int64 option)
     (command: Verdict.Command)
@@ -172,6 +173,7 @@ let build
 
     { RunId = invocation.Id
       Workspace = repoRoot
+      Host = host
       Trigger = trigger
       Command = Verdict.Command.token command
       StartedAt = invocation.OriginUtc
@@ -242,6 +244,7 @@ let record (repoRoot: string) (command: Verdict.Command) (invocation: Verdict.In
         let finished =
             build
                 repoRoot
+                Environment.MachineName
                 (triggerOf Environment.GetEnvironmentVariable command)
                 (QueueWait.callerOf Environment.GetEnvironmentVariable)
                 command

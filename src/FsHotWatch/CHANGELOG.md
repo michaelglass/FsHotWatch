@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: a finished run record names its `host` (the machine it ran on), as a killed run's already did; `fshw runs`
+  prints it (AUTOMATION-2045).
+
 - feat: `RunRecords` (AUTOMATION-2043, ADR-083): one `fshw-run-v1` record per build, check and test run in
   `.fshw/runs.jsonl`. The daemon records each full scan (`cold-start`, `forced-scan`) and each `build` or `test-prune`
   run an edit started while no check held a claim.

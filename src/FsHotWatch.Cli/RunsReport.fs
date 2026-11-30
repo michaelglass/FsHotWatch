@@ -81,7 +81,7 @@ let line (record: RunRecord) : string =
             | p :: _ -> $"; most time in %s{p.Scope} %s{seconds p.Ms}"
             | [] -> ""
 
-        $"%s{stamp r.StartedAt}Z  %-11s{Trigger.token r.Trigger} %-8s{r.Command} \
+        $"%s{stamp r.StartedAt}Z  %-11s{Trigger.token r.Trigger} %-8s{r.Command} on %s{r.Host} \
           wall %8s{seconds (wallMs r)}  queue %7s{seconds (queueMs r.Queue)}  %s{describeOutcome r.Outcome}  \
           (%s{describeTests r.Tests}%s{topPhase})"
     | RunRecord.Killed r ->

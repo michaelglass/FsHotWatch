@@ -17,6 +17,7 @@ let private at (text: string) =
 let private green: FinishedRun =
     { RunId = "inv-1"
       Workspace = "/repo"
+      Host = "box"
       Trigger = Trigger.Check
       Command = "check"
       StartedAt = at "2026-11-30T09:00:00.0000000Z"
