@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.131 - 2026-11-30
+
 - feat: a finished run record names its `host` (the machine it ran on), as a killed run's already did; `fshw runs`
   prints it (AUTOMATION-2045).
 

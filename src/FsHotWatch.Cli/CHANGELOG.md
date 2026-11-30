@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.166 - 2026-11-30
+
 - feat: `fshw runs [--since WHEN] [--json]` (AUTOMATION-2043, ADR-083): the run records in `.fshw/runs.jsonl` as a table
   with a summary, or as JSON lines. `check` and `confirm` write their record when they end, from the verdict they
   published; a run killed before its finalizer is recorded as `killed` by the next invocation. `FSHW_RUN_TRIGGER`

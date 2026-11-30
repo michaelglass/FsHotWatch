@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.61 - 2026-11-30
+
 - feat: after a build that did not overrun, its restore and per-project compile times are read from its binary log
   and appended to `.fshw/build-timings.jsonl` (AUTOMATION-2043, ADR-083), where a run record finds them.
 
