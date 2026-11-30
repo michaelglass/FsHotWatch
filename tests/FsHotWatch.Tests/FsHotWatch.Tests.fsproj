@@ -355,6 +355,10 @@
     <Compile Include="IpcParsingTests.fs" />
     <Compile Include="CheckVerdictTests.fs" />
     <Compile Include="RunClaimTests.fs" />
+    <Compile Include="RunRecordsTests.fs" />
+    <Compile Include="RunRecordOfTests.fs" />
+    <Compile Include="RunRecordsDaemonTests.fs" />
+    <Compile Include="BuildTimingsTests.fs" />
     <Compile Include="VerdictTests.fs" />
     <Compile Include="ShadowVerdictTests.fs" />
     <Compile Include="ShadowIdlePluginTests.fs" />

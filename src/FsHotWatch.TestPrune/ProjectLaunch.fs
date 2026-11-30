@@ -578,6 +578,7 @@ let internal launchProjectWith
                 Profile.DefaultInterval
 
         Profile.trackChildren profile processTree.Children
+        Profile.trackRss profile processTree.Rss
 
         // Every path out of this launch closes the profile and stops its sampler:
         // the classified outcome below finishes it first (`finish` writes once), so

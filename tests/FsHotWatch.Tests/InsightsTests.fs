@@ -370,12 +370,14 @@ let private killedProfile (load1: float) =
           { At = at 2.0
             Load1 = Some load1
             CpuMs = None
-            Processes = None }
+            Processes = None
+            RssBytes = None }
       Profile.Sampled
           { At = at 7.0
             Load1 = Some load1
             CpuMs = None
-            Processes = None }
+            Processes = None
+            RssBytes = None }
       Profile.End(at 12.0, 12_000L, None, Some load1, "timed-out")
       Profile.Class(
           timing "K.Pole" 0.0 9.0,

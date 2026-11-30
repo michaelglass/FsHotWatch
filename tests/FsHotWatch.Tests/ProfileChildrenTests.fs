@@ -219,7 +219,8 @@ let ``a sample's processes round-trip, and a sample line written before them rea
             { At = at
               Load1 = Some 2.0
               CpuMs = Some 5.0
-              Processes = Some 3 }
+              Processes = Some 3
+              RssBytes = None }
 
     test <@ Profile.tryParse (Profile.render line) = Some line @>
 
@@ -230,6 +231,75 @@ let ``a sample's processes round-trip, and a sample line written before them rea
                     { At = at
                       Load1 = Some 2.0
                       CpuMs = Some 5.0
-                      Processes = None }
+                      Processes = None
+                      RssBytes = None }
             )
         @>
+
+// AUTOMATION-2043: the run record's peak RSS per project comes from these samples.
+
+[<Fact>]
+let ``the tree's RSS sums its members that are still alive, not what an exited one held`` () =
+    let tables =
+        Collections.Generic.Queue<Result<FsHotWatch.ProcessHelper.ProcessRow list, string>>(
+            [ Ok
+                  [ row 10 1 "dotnet run --project T"
+                    row 11 10 "dotnet /b/testhost.dll"
+                    row 99 1 "unrelated" ] ]
+        )
+
+    // 12 was never a member; 99 is not in the tree; 11 has exited (no reading).
+    let rss = Map [ 10, 100L; 12, 7L; 99, 1_000_000L ]
+
+    let tree =
+        Profile.processTreeReading 6 (fun () -> tables.Dequeue()) (fun _ -> Some 1.0) (fun pid -> Map.tryFind pid rss)
+
+    tree.Cpu 10 |> ignore
+    test <@ tree.Rss() = Some 100L @>
+
+[<Fact>]
+let ``a tree none of whose members can be read has no RSS reading, not zero`` () =
+    let tree =
+        Profile.processTreeReading 6 (fun () -> Ok []) (fun _ -> None) (fun _ -> None)
+
+    tree.Cpu 10 |> ignore
+    test <@ tree.Rss() = None @>
+
+[<Fact>]
+let ``a spawned recorder samples the tree's RSS, and the peak reads back`` () =
+    let dir = tempRunDir ()
+
+    let r =
+        Profile.start dir "P.Tests" None 4 (fun () -> None) (fun _ -> None) Threading.Timeout.InfiniteTimeSpan
+
+    let sizes = Collections.Generic.Queue<int64 option>([ Some 300L; Some 900L; None ])
+    Profile.trackRss r (fun () -> sizes.Dequeue())
+    // Before the spawn there is no tree to read: the reader is not called.
+    Profile.sampleNow r
+    Profile.spawned r 4242
+    Profile.sampleNow r
+    Profile.sampleNow r
+    Profile.sampleNow r
+    Profile.finish r "passed" (Ok [])
+
+    let lines = Profile.read (Profile.pathIn dir "P.Tests")
+
+    let read =
+        lines
+        |> List.choose (function
+            | Profile.Sampled s -> Some s.RssBytes
+            | _ -> None)
+
+    test <@ read = [ None; Some 300L; Some 900L; None ] @>
+    test <@ Profile.peakRssBytes lines = Some 900L @>
+
+[<Fact>]
+let ``a sample line written before rssBytes existed reads as no reading`` () =
+    let old =
+        """{"event":"sample","at":"2026-11-01T00:00:00.0000000Z","load1":1.5,"cpuMs":20.0,"processes":3}"""
+
+    match Profile.tryParse old with
+    | Some(Profile.Sampled s) -> test <@ s.RssBytes = None && s.Processes = Some 3 @>
+    | other -> failwith $"unexpected: %A{other}"
+
+    test <@ Profile.peakRssBytes [ Profile.Spawn(DateTime.UnixEpoch, 1) ] = None @>

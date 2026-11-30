@@ -128,6 +128,7 @@ This matters more than the feature list, so it is stated up front:
 | `fshw confirm` | **The unfiltered verb.** Same checks, but the tests run unfiltered — and a green is refused unless they did. Exits 0/1/2 as `check`, plus **3** (unearned scope). `--run-once` for CI. On an unchanged tree it answers from the full-suite evidence already earned and runs nothing, saying `reused` with the run that earned it (agent envelope: `reused: {runId, producedAt}`); `--fresh` launches a new full-suite run instead. A daemon `confirm` had to start is stopped before it returns (`--keep-daemon` keeps it); one that was already running is left alone. |
 | `fshw verdict` | Read `.fshw/verdict.json` and report whether it still applies to the tree on disk. Contacts no daemon, triggers no run. |
 | `fshw insights` | Where the newest test run spent its wall clock: slowest classes, long pole, serial tail, budget headroom, regressions vs recent greens, load sensitivity. Reads `.fshw/test-runs/` only (`--runs-dir` for another checkout's). |
+| `fshw runs` | One record per build, check and test run from `.fshw/runs.jsonl`: trigger, wall and queue time, time per phase, tests run and reused, each project's CPU and peak memory, and why a red was red. `--since 24h` or `--since 2026-11-29` narrows it; `--json` prints the records. See [`.fshw/runs.jsonl`](#fshwrunsjsonl--one-record-per-run). Never contacts the daemon. |
 | `fshw analytics` | Flaky, slow and trust analytics over one or more outcome stores (`--store` repeats; read as a union) and the shadow ledgers: input sets recorded both green and red, tests recorded both passed and red on one tree and tool (from the per-test rows filed beside each test record and the daily test-row log, which outlives them; each finding names its store and source, its red and green name their machine, with rates per store and per machine), duration percentiles, reds later green on identical inputs, runs a lookup would have answered, shadow agreement by day. Never contacts the daemon; `--json` for one object. |
 | `fshw audit` | The clean-recompute audit (ADR-059 §35): every record this repository's store shares a key with a from-scratch recompute (`--clean-home`) must say the same; a difference is a key that missed an input. Seeded sample per kind; exit 0 agree, 1 mismatch, 3 nothing compared. |
 | `fshw explain <file>` | Why editing `<file>` selects the tests it selects: the classes a symbol-free edit to it runs, by project, the declared `alwaysClasses`, its symbols that pull in the most tests, and what that selection cost in the newest recorded runs (`--json` for a document). Reads the impact index and `.fshw/test-runs` only. |
@@ -214,6 +215,44 @@ the failing plugins and red causes, at most `MaxRedCauses`. The count of the res
 lines of the transcript, marked `"reasonsFrom":"output"`. Verbs that answer with no
 verdict carry their own cleaned output in `lines`, at most 40. The full contract is in
 `src/FsHotWatch.Cli/AgentEnvelope.fs`. `--no-agent` gives the human output back.
+
+### `.fshw/runs.jsonl` — one record per run
+
+Every build, check and test run appends one JSON line (schema `fshw-run-v1`) to
+`<repoRoot>/.fshw/runs.jsonl`. `fshw runs` prints them as a table with a summary;
+`fshw runs --since 24h` (or `--since 2026-11-29`) narrows it, and `--json` prints the lines
+themselves.
+
+| Field | What it says |
+|---|---|
+| `kind` | `finished`, or `killed` for a run whose process died without answering |
+| `runId`, `workspace`, `command` | the invocation id, the checkout, the verb (`check`, `confirm`, `scan`, or the plugin of an edit run) |
+| `trigger` | `edit`, `check`, `gate`, `land`, `cold-start` or `forced-scan`; a caller names its own with `FSHW_RUN_TRIGGER` |
+| `startedAt`, `endedAt`, `wallMs` | the run's wall clock |
+| `queue.beforeRunMs`, `queue.callerMs` | time waiting to start: the run-level `beforeRun` hook (where a consumer takes its gate slot), and what the caller reports it waited before starting fshw (`FSHW_QUEUE_WAIT_MS`, e.g. a heavy-run admission; `null` when it did not say) |
+| `phases[]` | time per phase scope (`plugin.build`, `plugin.test-prune`, `plugin.analyzers`, `plugin.lint`, `daemon.scan`, `run.beforeRun`, ...), each the union of its intervals |
+| `projects[]` | each launched test project: wall time, CPU time and peak resident size of its process tree, and its result, from its `.profile.jsonl` |
+| `tests` | the scope (`full`, `impact-filtered` with projects ran of total, `no-tests`), tests executed, suites executed, suites reused from filed evidence (the test cache's hits) |
+| `filesChanged` | the changed files that started the test selection |
+| `outcome` | `green`, `red` with the failing `phase` and its `class` (`compile-error`, `test-failure`, `timeout`, `oom` for a host killed with exit 137, `hook-failure`, `checker-fault`, `unclassified`), `incomplete`, `model-unavailable`, `signalled` with the exit code, or `errored` |
+
+Who writes what:
+
+- **`check` and `confirm`** write their record when they end, from the verdict they
+  published, before releasing their in-flight claim. A signal or an exception ends the run
+  through the same finalizer, so its record says so.
+- **A killed run** (SIGKILL, an OOM kill, power loss) never reaches its finalizer. Its claim
+  in `.fshw/in-flight/` survives it, and the next `check` or `confirm` appends a `killed`
+  record for it, once.
+- **The daemon** records each full scan (`cold-start` for its first, `forced-scan` after),
+  and each `build` or `test-prune` run that an edit started while no check held a claim. A
+  run a check waited on is in that check's record and is not recorded twice.
+- **`confirm` answering from an earlier full-suite green** runs nothing and writes no
+  record.
+
+The file is measurement: nothing reads it to decide a run, a failed append is logged and
+never fails the run, and a half-written last line (a writer killed mid-append) is skipped
+by readers. Each record costs one append of about 1 KB.
 
 ### `.fshw/heartbeat` — is this daemon still *working*?
 

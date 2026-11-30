@@ -994,6 +994,45 @@ type internal BuildScope =
     /// finished before it (with how long each took) and the roots still queued.
     | TemplateRoot of commandLine: string * root: string * finished: (string * TimeSpan) list * queued: string list
 
+/// The build's timing (`BuildTimings`) from the binlogs in an attached side log, as one
+/// build: every MSBuild invocation the command made, summed. `None` with no side log or
+/// no binlog; a binlog that cannot be read is logged and left out.
+let internal buildTimingOf
+    (list: string -> string list)
+    (read: string -> Result<FsHotWatch.BuildTimings.BuildTiming, string>)
+    (endedAt: DateTime)
+    (sideLog: SideLog)
+    : FsHotWatch.BuildTimings.BuildTiming option =
+    match sideLog with
+    | SideLog.NotAttached _ -> None
+    | SideLog.Attached dir ->
+        match list dir with
+        | [] -> None
+        | binlogs ->
+            let timings =
+                binlogs
+                |> List.choose (fun binlog ->
+                    match read binlog with
+                    | Ok timing -> Some timing
+                    | Result.Error why ->
+                        debug "build" $"build timing not read: %s{why}"
+                        None)
+
+            match timings with
+            | [] -> None
+            | _ -> Some(FsHotWatch.BuildTimings.combine endedAt timings)
+
+/// Append the build's timing to `.fshw/build-timings.jsonl`. Never fails the build.
+let internal recordBuildTiming (repoRoot: string) (sideLog: SideLog) : unit =
+    let endedAt = DateTime.UtcNow
+
+    match buildTimingOf listBinlogs (FsHotWatch.BuildTimings.ofBinlog endedAt) endedAt sideLog with
+    | Some timing ->
+        match FsHotWatch.BuildTimings.tryAppend (FsHotWatch.BuildTimings.recordPath repoRoot) timing with
+        | Ok() -> ()
+        | Result.Error why -> debug "build" $"build timing not recorded: %s{why}"
+    | None -> ()
+
 let private finishedProjectLine =
     Text.RegularExpressions.Regex(@"^[ \t]*(\S+) -> \S", Text.RegularExpressions.RegexOptions.Multiline)
 
@@ -1329,6 +1368,12 @@ let internal createArmedWith
                         sideLog
                         (teardown |> Option.bind _.Interrupt)
                 | _ -> SideLogReading.Unavailable "the build did not overrun"
+
+            // Where the build's time went, project by project, for the run records
+            // (AUTOMATION-2043): read from the side log before it is deleted.
+            match result with
+            | TimedOut _ -> ()
+            | _ -> recordBuildTiming repoRoot sideLog
 
             result, teardown, reading
         finally

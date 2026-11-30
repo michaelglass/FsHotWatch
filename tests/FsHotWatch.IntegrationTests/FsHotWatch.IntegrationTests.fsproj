@@ -50,6 +50,7 @@
     <Compile Include="CheckRecordsRestartTests.fs" />
     <Compile Include="OutputIdentityBuildTests.fs" />
     <Compile Include="RefAssemblyBuildTests.fs" />
+    <Compile Include="BuildTimingsIntegrationTests.fs" />
     <Compile Include="BuildBesideEvaluationTests.fs" />
     <Compile Include="OptionsShadowBuiltFreshTests.fs" />
     <Compile Include="RefAssemblyLiteralTests.fs" />

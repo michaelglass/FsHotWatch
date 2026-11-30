@@ -100,6 +100,8 @@
     <Compile Include="AsyncRuntime.fs" />
     <Compile Include="PluginWorkOwner.fs" />
     <Compile Include="RunClaim.fs" />
+    <Compile Include="BuildTimings.fs" />
+    <Compile Include="RunRecords.fs" />
     <Compile Include="SupervisedWork.fs" />
     <Compile Include="DebouncedWork.fs" />
     <Compile Include="WorkScheduler.fs" />

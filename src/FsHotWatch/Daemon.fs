@@ -5376,6 +5376,26 @@ let private performScan
             | Ok() -> ()
             | Result.Error message -> Logging.debug "scan" $"scan-metrics append failed: %s{message}"
 
+            // The scan as a run record (AUTOMATION-2043): the cold start a check waits on
+            // is a run like any other in `.fshw/runs.jsonl`.
+            let scanEnded = System.DateTime.UtcNow
+
+            let scanRecord =
+                RunRecords.scanRun
+                    (System.Guid.NewGuid().ToString("N"))
+                    ctx.RepoRoot
+                    (scanKindFor state = ScanActivity.ScanKind.Cold)
+                    (scanEnded - sw.Elapsed)
+                    scanEnded
+                    uncheckedCount
+                    skippedTotal
+
+            match
+                RunRecords.tryAppend (RunRecords.recordPath ctx.RepoRoot) (RunRecords.RunRecord.Finished scanRecord)
+            with
+            | Ok() -> ()
+            | Result.Error message -> Logging.debug "scan" $"run record append failed: %s{message}"
+
             return
                 { ScanState = finalScanState
                   Generation = newGeneration
