@@ -71,6 +71,10 @@ type Sample =
         /// The processes in the host's tree as the process table last named them (`ProcessTree.Children`);
         /// `None` until a table reading succeeds — a reading, told apart from its absence (AUTOMATION-1421).
         Processes: int option
+        /// The resident size of the host's live process tree at this sample (`ProcessTree.Rss`),
+        /// summed over its members; `None` before the spawn, with no RSS reader, or when the OS
+        /// will not say. Absent from a line written before it existed (AUTOMATION-2043).
+        RssBytes: int64 option
     }
 
 /// The load a class ran under, read from the run's own samples.
@@ -421,7 +425,11 @@ let render (line: Line) : string =
               "at", str (iso s.At)
               "load1", optNumber s.Load1
               "cpuMs", optNumber s.CpuMs
-              "processes", optInt s.Processes ]
+              "processes", optInt s.Processes
+              "rssBytes",
+              (match s.RssBytes with
+               | Some bytes -> JsonValue.Create bytes :> JsonNode
+               | None -> null) ]
         | End(at, wallMs, cpuMs, load1, outcome) ->
             [ "event", str "end"
               "at", str (iso at)
@@ -522,14 +530,22 @@ let tryParse (text: string) : Line option =
                     else
                         Some None
 
-                match date o "at", optional<float> o "load1", optional<float> o "cpuMs", processes with
-                | Some at, Some l, Some c, Some p ->
+                // `rssBytes` likewise (AUTOMATION-2043).
+                let rss =
+                    if o.ContainsKey "rssBytes" then
+                        optional<int64> o "rssBytes"
+                    else
+                        Some None
+
+                match date o "at", optional<float> o "load1", optional<float> o "cpuMs", processes, rss with
+                | Some at, Some l, Some c, Some p, Some bytes ->
                     Some(
                         Sampled
                             { At = at
                               Load1 = l
                               CpuMs = c
-                              Processes = p }
+                              Processes = p
+                              RssBytes = bytes }
                     )
                 | _ -> None
             | Some "end" ->
@@ -643,6 +659,21 @@ let processCpuMs (pid: int) : float option =
     | :? ComponentModel.Win32Exception
     | :? NotSupportedException -> None
 
+/// One process's resident size, while it is alive; `None` once it has exited or when the
+/// OS refuses. That process only; `ProcessTree.Rss` sums a tree.
+let processRssBytes (pid: int) : int64 option =
+    try
+        use p = Process.GetProcessById pid
+
+        match p.WorkingSet64 with
+        | bytes when bytes > 0L -> Some bytes
+        | _ -> None
+    with
+    | :? ArgumentException
+    | :? InvalidOperationException
+    | :? ComponentModel.Win32Exception
+    | :? NotSupportedException -> None
+
 /// The program a process-table command line runs: its first word's file name, or for
 /// `dotnet <x>.dll` the assembly's name (`testhost`), so the host is told apart from the
 /// `dotnet` CLI that launched it. `?` for an empty line.
@@ -674,6 +705,10 @@ type ProcessTree =
         /// process that lived and died between two table reads is never seen, so the counts
         /// are a lower bound; empty until a reading succeeds — never the root alone, unnamed.
         Children: unit -> ChildCommand list
+        /// The resident size of the tree's LIVE members at this instant, summed: unlike CPU
+        /// time, memory an exited member held is not still held. Membership is the one `Cpu`
+        /// keeps, so read it after `Cpu` on a sample. `None` when no member could be read.
+        Rss: unit -> int64 option
     }
 
 /// The CPU time of the host's whole process tree, for `Recorder`'s `readCpu`.
@@ -689,11 +724,13 @@ type ProcessTree =
 /// no reading (AUTOMATION-1421): it keeps the members already known and is read again on
 /// the next call, so a `ps` that fails under load costs a retry, not a cadence.
 ///
-/// Stateful (the readings so far): one per project launch.
-let internal processTreeWith
+/// Stateful (the readings so far): one per project launch. `readRss` reads one member's
+/// resident size for `Rss`.
+let internal processTreeReading
     (refreshEvery: int)
     (readTable: unit -> Result<ProcessHelper.ProcessRow list, string>)
     (readPid: int -> float option)
+    (readRss: int -> int64 option)
     : ProcessTree =
     let lastSeen = Collections.Generic.Dictionary<int, float>()
     let members = Collections.Generic.HashSet<int>()
@@ -745,7 +782,21 @@ let internal processTreeWith
                             match lastSeen.TryGetValue kv.Key with
                             | true, cpu -> cpu
                             | _ -> 0.0) })
-                |> List.sortBy (fun c -> -c.CpuMs, c.Command)) }
+                |> List.sortBy (fun c -> -c.CpuMs, c.Command))
+      Rss =
+        fun () ->
+            lock gate (fun () ->
+                match members |> Seq.choose readRss |> List.ofSeq with
+                | [] -> None
+                | sizes -> Some(List.sum sizes)) }
+
+/// `processTreeReading` with no RSS reader: `Rss` is always `None`.
+let internal processTreeWith
+    (refreshEvery: int)
+    (readTable: unit -> Result<ProcessHelper.ProcessRow list, string>)
+    (readPid: int -> float option)
+    : ProcessTree =
+    processTreeReading refreshEvery readTable readPid (fun _ -> None)
 
 /// The tree's CPU time alone — `processTreeWith`'s `Cpu`.
 let internal treeCpuWith
@@ -757,7 +808,11 @@ let internal treeCpuWith
 
 /// `processTreeWith` over the live process table, read every 6th sample.
 let processTree () : ProcessTree =
-    processTreeWith 6 (fun () -> ProcessHelper.readProcessTableWithin (TimeSpan.FromSeconds 2.0)) processCpuMs
+    processTreeReading
+        6
+        (fun () -> ProcessHelper.readProcessTableWithin (TimeSpan.FromSeconds 2.0))
+        processCpuMs
+        processRssBytes
 
 /// `processTree`'s CPU reading alone.
 let treeCpu () : int -> float option = (processTree ()).Cpu
@@ -791,6 +846,8 @@ type Recorder =
             mutable LongRunning: Map<string, DateTime>
             /// The host tree's children by command, read at `finish` (`trackChildren`).
             mutable ReadChildren: (unit -> ChildCommand list) option
+            /// The host tree's resident size, read at each sample once the host spawned (`trackRss`).
+            mutable ReadRss: (unit -> int64 option) option
             mutable ConsoleClosed: bool
         }
 
@@ -826,7 +883,12 @@ let sampleNow (r: Recorder) : unit =
                   Load1 = r.ReadLoad()
                   CpuMs = r.Pid |> Option.bind r.ReadCpu
                   // After `ReadCpu`, which takes the table reading this counts.
-                  Processes = processesOf r }
+                  Processes = processesOf r
+                  // After `ReadCpu` too: its table reading is the membership this sums.
+                  RssBytes =
+                    match r.Pid, r.ReadRss with
+                    | Some _, Some read -> read ()
+                    | _ -> None }
 
             r.Samples <- sample :: r.Samples
             emit r (Sampled sample))
@@ -883,6 +945,7 @@ let start
           Completions = []
           LongRunning = Map.empty
           ReadChildren = None
+          ReadRss = None
           ConsoleClosed = false }
 
     emit recorder (Start(project, DateTime.UtcNow, cores, timeoutSec, readLoad ()))
@@ -968,6 +1031,21 @@ let private consoleState (r: Recorder) : ClassTiming list * (string * DateTime) 
 /// (`ProcessTree.Children`).
 let trackChildren (r: Recorder) (read: unit -> ChildCommand list) : unit =
     lock r.Gate (fun () -> r.ReadChildren <- Some read)
+
+/// At each sample after the spawn, also read the host tree's resident size (`ProcessTree.Rss`).
+let trackRss (r: Recorder) (read: unit -> int64 option) : unit =
+    lock r.Gate (fun () -> r.ReadRss <- Some read)
+
+/// The largest resident size any of `lines`' samples read; `None` when none read one.
+let peakRssBytes (lines: Line list) : int64 option =
+    match
+        lines
+        |> List.choose (function
+            | Sampled s -> s.RssBytes
+            | _ -> None)
+    with
+    | [] -> None
+    | sizes -> Some(List.max sizes)
 
 /// Write the `end` line and the class lines (or why there are none), and close. Only the
 /// first call writes.

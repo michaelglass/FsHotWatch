@@ -266,6 +266,13 @@ type InsightsFlag =
     | [<CmdFlag(Description = "Report on this run (its id under .fshw/test-runs) instead of the newest", Short = "i")>] Run of
         string
 
+/// Flags for `fshw runs`. See `RunsReport`.
+[<RequireQualifiedAccess>]
+type RunsFlag =
+    | [<CmdFlag(Description = "Only runs started since then: a span back from now (90m, 6h, 7d) or a date (2026-11-29, 2026-11-29T06:00Z)")>] Since of
+        string
+    | [<CmdFlag(Description = "Print the records as JSON lines, one run per line, as .fshw/runs.jsonl holds them")>] Json
+
 /// Flags for `fshw analytics`. See `OutcomeAnalytics`.
 [<RequireQualifiedAccess>]
 type AnalyticsFlag =
@@ -388,6 +395,9 @@ type Command =
     | [<CmdExample("", "--runs-dir ../other/.fshw/test-runs", "--top 5");
         Cmd("Where the newest test run spent its wall clock: slowest classes, serial tail, budget headroom, regressions vs recent greens, load sensitivity (reads .fshw/test-runs; never contacts the daemon)")>] Insights of
         InsightsFlag list
+    | [<CmdExample("", "--since 24h", "--since 2026-11-29 --json");
+        Cmd("One record per check and confirm run: trigger, wall and queue time, time per phase, tests run and reused, each project's CPU and peak memory, and why a red was red (reads .fshw/runs.jsonl; never contacts the daemon)")>] Runs of
+        RunsFlag list
     | [<CmdExample("", "--json", "--since 7");
         Cmd("Flaky, slow and trust analytics over the outcome store and the shadow ledger: input sets recorded both green and red, duration percentiles, reds later green on identical inputs, runs a lookup would have answered, shadow agreement by day (reads the store; never contacts the daemon)")>] Analytics of
         AnalyticsFlag list
@@ -450,6 +460,7 @@ let internal agentGateFor (command: Command) : AgentGate =
     | Command.Config _
     | Command.Coverage _
     | Command.Insights _
+    | Command.Runs _
     | Command.Headroom
     | Command.Audit _
     | Command.Analytics _ -> AgentGate.OwnOutput
@@ -482,6 +493,7 @@ let internal commandToken (command: Command) : string =
     | Command.Coverage _ -> "coverage"
     | Command.DeadCode _ -> "dead-code"
     | Command.Insights _ -> "insights"
+    | Command.Runs _ -> "runs"
     | Command.Analytics _ -> "analytics"
     | Command.Audit _ -> "audit"
     | Command.Explain _ -> "explain"
@@ -2888,7 +2900,20 @@ let internal withRunHooksCommandUsingSignals
     // Best-effort, like publishing the verdict: `acquire` returns `None` when `.fshw/`
     // cannot be written, and the run proceeds. A marker is an additional surface, never
     // a new way to fail.
+    //
+    // A run killed before its finalizer left only its claim; record it as killed before
+    // this run claims (AUTOMATION-2043), so its record precedes this one's.
+    RunRecordOf.recordKilled repoRoot DateTime.UtcNow
+
     let claim = RunClaim.acquire repoRoot (Verdict.Command.token command) invocation.Id
+
+    // This invocation's line in `.fshw/runs.jsonl`. Latched: the finalizer and the
+    // beforeRun refusal both reach it, and a run has one record.
+    let recorded = ref 0
+
+    let recordRun (ending: RunRecordOf.Ending) =
+        if Threading.Interlocked.Exchange(&recorded.contents, 1) = 0 then
+            RunRecordOf.record repoRoot command invocation ending
 
     // Latched, because the ordinary finalizer, a late signal and the scope exit below
     // all reach it and a released claim must not warn about being released twice.
@@ -2970,6 +2995,15 @@ let internal withRunHooksCommandUsingSignals
         | :? UnauthorizedAccessException as ex ->
             FsHotWatch.Logging.warn "verdict" $"could not publish the terminal verdict: %s{ex.Message}"
 
+        // The run's record, from the verdict now on disk, before the claim goes: a run
+        // killed between the two leaves its claim, and is recorded as killed instead.
+        recordRun (
+            match signal.Code with
+            | Some code -> RunRecordOf.Ending.Signalled code
+            | None when downgrade -> RunRecordOf.Ending.Threw reason
+            | None -> RunRecordOf.Ending.Returned
+        )
+
         // LAST, and outside the try: the claim is released only once
         // this invocation's verdict is on disk, so there is no instant in which the file
         // is both unclaimed and describing an earlier run. A publish that threw still
@@ -3004,6 +3038,7 @@ let internal withRunHooksCommandUsingSignals
             spans
             "the top-level beforeRun hook failed before the daemon was contacted"
 
+        recordRun RunRecordOf.Ending.Returned
         signal.Settle 2
     else
         let mutable captured: Runtime.ExceptionServices.ExceptionDispatchInfo option = None
@@ -3937,6 +3972,7 @@ let private executeCommandRendered
         | Coverage _
         | DeadCode _
         | Insights _
+        | Runs _
         | Analytics _
         | Audit _
         | Explain _
@@ -4772,6 +4808,37 @@ let private executeCommandRendered
                     printfn "%s" line
 
             0
+        | Runs flags ->
+            // A pure read of `.fshw/runs.jsonl`: no daemon, no IPC, no run (AUTOMATION-2043).
+            let since =
+                flags
+                |> List.tryPick (function
+                    | RunsFlag.Since text -> Some text
+                    | RunsFlag.Json -> None)
+                |> Option.map (RunsReport.parseSince DateTime.UtcNow)
+
+            match since with
+            | Some(Error why) ->
+                eprintfn "%s" why
+                2
+            | _ ->
+                let all = FsHotWatch.RunRecords.read (FsHotWatch.RunRecords.recordPath repoRoot)
+
+                let records =
+                    match since with
+                    | Some(Ok cutoff) -> FsHotWatch.RunRecords.since cutoff all
+                    | _ -> all
+
+                let lines =
+                    if List.contains RunsFlag.Json flags then
+                        RunsReport.jsonLines records
+                    else
+                        RunsReport.report records
+
+                for line in lines do
+                    printfn "%s" line
+
+                0
         | Analytics flags ->
             // A pure read of the outcome stores and the shadow ledgers: no daemon, no IPC,
             // no run, and nothing quarantined.

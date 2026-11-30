@@ -206,7 +206,7 @@ let private normalize (root: string) (text: string) =
     |> replace @"(?m)^\{""event"":""children"".*\r?\n" ""
     |> replace @"(?i)(""?\w*(elapsed|duration|ticks)\w*""?\s*[:=]\s*)-?[\d.]+" "$1<n>"
     |> replace
-        @"(""(pid|wallMs|cpuMs|load1|spanMs|samples|loadPerCoreMean|loadPerCoreMax|contended)""\s*:\s*)(-?[\d.]+(E[+-]?\d+)?|null|true|false)"
+        @"(""(pid|wallMs|cpuMs|load1|spanMs|samples|loadPerCoreMean|loadPerCoreMax|contended|ms|beforeRunMs|rssBytes|peakRssBytes)""\s*:\s*)(-?[\d.]+(E[+-]?\d+)?|null|true|false)"
         "$1<n>"
 
 /// Every file the plugin writes: `.fshw` (sidecars, run artifacts, flakiness history) and

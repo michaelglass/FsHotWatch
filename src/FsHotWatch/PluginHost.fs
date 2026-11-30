@@ -322,6 +322,44 @@ type PluginHost
         | _, Idle
         | _, Running _ -> ()
 
+        // An edit run's record (AUTOMATION-2043): a build or test run that ended while no
+        // check held a claim on this repository. A run a check waited on is in that
+        // check's own record, so it is not recorded twice. Off this lock: the claim
+        // survey and the append touch the disk.
+        if RunRecords.EditRunPlugins.Contains name then
+            let ended =
+                match prev, status with
+                | Some(Running since), Completed(at, verdict) -> Some(since, at, RunOutcome.ofCompletedVerdict verdict)
+                | Some(Running since), Failed(err, at, _) -> Some(since, at, FailedRun err)
+                | _, Completed(at, verdict) -> Some(at - verdict.Elapsed, at, RunOutcome.ofCompletedVerdict verdict)
+                | _, Failed(err, at, verdict) -> Some(at - verdict.Elapsed, at, FailedRun err)
+                | _, Idle
+                | _, Running _ -> None
+
+            match ended with
+            | Some(startedAt, endedAt, outcome) ->
+                System.Threading.Tasks.Task.Run(fun () ->
+                    if List.isEmpty (RunClaim.live normalizedRepoRoot) then
+                        let record =
+                            RunRecords.editRun
+                                (System.Guid.NewGuid().ToString("N"))
+                                normalizedRepoRoot
+                                name
+                                startedAt
+                                endedAt
+                                outcome
+                                (BuildTimings.within (BuildTimings.recordPath normalizedRepoRoot) startedAt endedAt)
+
+                        match
+                            RunRecords.tryAppend
+                                (RunRecords.recordPath normalizedRepoRoot)
+                                (RunRecords.RunRecord.Finished record)
+                        with
+                        | Ok() -> ()
+                        | Result.Error message -> Logging.debug "runs" $"run record append failed: %s{message}")
+                |> ignore
+            | None -> ()
+
         System.Threading.Volatile.Write(&statuses, Map.add name status statuses)
 
         // Posted inside the lock so notifications keep mutation order.

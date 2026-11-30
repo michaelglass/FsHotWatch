@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: `RunRecords` (AUTOMATION-2043, ADR-083): one `fshw-run-v1` record per build, check and test run in
+  `.fshw/runs.jsonl`. The daemon records each full scan (`cold-start`, `forced-scan`) and each `build` or `test-prune`
+  run an edit started while no check held a claim.
+- feat: `BuildTimings`: each build's restore and per-project `CoreCompile` time, read in process from the build's
+  binary log, in `.fshw/build-timings.jsonl`.
+
 ## 0.10.0-alpha.130 - 2026-11-29
 
 - AUTOMATION-1561: the scan re-discovery fingerprint covers root build and imported Directory.Build files

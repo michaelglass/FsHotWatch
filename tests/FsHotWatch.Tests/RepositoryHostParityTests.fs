@@ -40,6 +40,9 @@ open FsHotWatch.Tests.TestHelpers
 ///   checker's bootstrap counts, and `scope`: a host reports its own totals, and its
 ///   sessions share a checker.
 ///   Every other field of each record must agree.
+/// - `runs.jsonl` and `build-timings.jsonl` (AUTOMATION-2043): wall times, ids and the
+///   order asynchronous appends land in. Their presence is compared; what the runs
+///   concluded is in the files compared byte for byte.
 /// Where a hang's evidence goes: a place this process alone owns, which outlives the
 /// worktree a test captures from (AUTOMATION-1775).
 let private evidenceHome = FsHotWatch.TestRoots.TestRoot.freshPath "hang-evidence"
@@ -408,6 +411,8 @@ let private observe (root: string) (config: DaemonRpcConfig) (driven: Driven) =
                     "(run file)"
                 elif rel.StartsWith "cache/tasks/" then
                     "(cache entry)"
+                elif rel = "runs.jsonl" || rel = "build-timings.jsonl" then
+                    "(run measurement)"
                 elif rel.EndsWith ".json" && rel <> "scan-metrics.jsonl" then
                     jsonOf f
                 elif rel.StartsWith "test-impact.db" then

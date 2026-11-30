@@ -2789,7 +2789,27 @@
         "reason": "new file (AUTOMATION-1793 step 1). The code takes no platform-specific path, so the macOS measurement stands for Linux until a Linux CI coverage report refreshes it: line 100%, branch 100%.",
         "platform": "linux"
       }
-    ]
+    ],
+    "RunRecords.fs": {
+      "line": 94,
+      "branch": 84,
+      "reason": "New file (AUTOMATION-2043). First floor from the macOS full-suite run of mise run ci on 2026-11-30 (run 5434c6b5): measured line=96.5%, branch=87.9% (116/132), before further tests. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    },
+    "RunRecordOf.fs": {
+      "line": 87,
+      "branch": 62,
+      "reason": "New file (AUTOMATION-2043). First floor from the macOS full-suite run of mise run ci on 2026-11-30 (run 5434c6b5): measured line=90.3%, branch=67.1% (49/73). The unexercised edges are the IO-failure handlers of record and recordKilled and the verdict-read misses. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    },
+    "RunsReport.fs": {
+      "line": 80,
+      "branch": 45,
+      "reason": "New file (AUTOMATION-2043). First floor from the macOS full-suite run of mise run ci on 2026-11-30 (run 5434c6b5): measured line=83.3%, branch=50.0% (23/46), before the outcome-and-scope wording test was added. Set a few points under the measurement; raise it from the next run. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    },
+    "BuildTimings.fs": {
+      "line": 90,
+      "branch": 58,
+      "reason": "New file (AUTOMATION-2043). First floor from the macOS full-suite run of mise run ci on 2026-11-30 (run 5434c6b5): measured line=93.0%, branch=63.2% (24/38). The in-process binlog read (replayTargets) needs MSBuild loaded, which the unit host does not do; the integration suite exercises it and does not count toward coverage. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    }
   },
   "countFloors": {
     "AnalyzerIdentity.fs": [

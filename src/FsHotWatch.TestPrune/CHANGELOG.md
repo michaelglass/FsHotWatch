@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: a profile `sample` line carries `rssBytes`, the resident size of the host's live process tree
+  (AUTOMATION-2043); `Profile.peakRssBytes` reads the largest. A line written before the field reads as no reading.
+
 ## 0.13.0-alpha.127 - 2026-11-29
 
 - AUTOMATION-1444: a starvation re-run's result is filed at the run's K_P
