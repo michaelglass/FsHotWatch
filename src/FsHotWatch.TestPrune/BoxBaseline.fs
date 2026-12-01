@@ -106,9 +106,11 @@ let contentInputs (inputs: TestEvidenceKey.Inputs) : (string * string) list =
     inputs.Closure @ inputs.Shared @ inputs.OtherProjects
 
 /// Whether the T to T' diff answers a content input of `record`'s tree: a path T's manifest
-/// names, or a known input the manifest never holds whose digest is the one T recorded.
-let covers (record: TestBaseline.CheckoutRecord) : string -> string -> bool =
-    let manifest = record.Entries |> List.map fst |> Set.ofList
+/// names; a path the working tree `current` names, which that diff sees as added when T lacked
+/// it (`SymbolFreeEdit.movedBesideSymbols` compares the two manifests, AUTOMATION-2044); or a
+/// known input neither manifest holds whose digest is the one T recorded.
+let covers (record: TestBaseline.CheckoutRecord) (current: ReceiptTree) : string -> string -> bool =
+    let manifest = record.Entries @ current.Entries |> List.map fst |> Set.ofList
 
     fun path digest -> manifest.Contains path || Map.tryFind path record.KnownInputs = Some digest
 
@@ -121,7 +123,7 @@ let covers (record: TestBaseline.CheckoutRecord) : string -> string -> bool =
 /// That last allowance holds only while the T to T' diff sees every input those labels digest.
 /// The diff compares T's manifest with the working tree, so every entry the project's content
 /// labels are computed from NOW (`contentInputs` of its `TestEvidenceKey.Inputs`, the very
-/// entries the K_P is computed from) must be one `covered` accepts (`covers`): a path the
+/// entries the K_P is computed from) must be one `covered` accepts (`covers`): a path either
 /// manifest names, or a known input unchanged since T. Any other refuses the project.
 let judgeProject
     (store: OutcomeRecords.IOutcomeStore)
@@ -188,14 +190,16 @@ let judgeProject
     | Error why -> BoxProject.Refused why
 
 /// `judgeProject` for every project T's baseline names and every one the current model
-/// configures: a project T never passed is refused, and runs whole.
+/// configures: a project T never passed is refused, and runs whole. `current` is the working
+/// tree the restart diffs T to.
 let judge
     (store: OutcomeRecords.IOutcomeStore)
     (currentInputs: Map<string, Result<TestEvidenceKey.Inputs, string>>)
     (compileInputs: Map<string, string * string>)
     (record: TestBaseline.CheckoutRecord)
+    (current: ReceiptTree)
     : Map<string, BoxProject> =
-    let covered = covers record
+    let covered = covers record current
 
     Seq.append (Map.keys record.FullKeys) (Map.keys currentInputs)
     |> Seq.distinct
@@ -220,7 +224,11 @@ let private ledgerOf (record: TestBaseline.CheckoutRecord) : Result<FullSuiteBas
 /// What T's full pass vouches for per project, judged over the current model with the
 /// evidence wiring and outcome store (`judge`, as `PluginSteps.boxJudgeIn` wires it).
 type Judge =
-    TestEvidenceRun.Wiring -> OutcomeRecords.IOutcomeStore -> TestBaseline.CheckoutRecord -> Map<string, BoxProject>
+    TestEvidenceRun.Wiring
+        -> OutcomeRecords.IOutcomeStore
+        -> TestBaseline.CheckoutRecord
+        -> ReceiptTree
+        -> Map<string, BoxProject>
 
 /// What a rebuild reads and writes.
 type RebuildEnv =
@@ -236,8 +244,9 @@ type RebuildEnv =
         /// Write analyses (one per file) and their `file_keys` identities to the index in one
         /// transaction, or throw having written none (`IndexMaintenance.writeAnalyses`).
         Write: AnalysisResult list -> (string * string) list -> unit
-        /// What T's full pass vouches for per project now (`judge` over the current model).
-        Judge: TestBaseline.CheckoutRecord -> Map<string, BoxProject>
+        /// What T's full pass vouches for per project now (`judge` over the current model and
+        /// the working tree T is diffed to).
+        Judge: TestBaseline.CheckoutRecord -> ReceiptTree -> Map<string, BoxProject>
         Log: string -> unit
     }
 
@@ -344,7 +353,7 @@ let rebuild (env: RebuildEnv) (current: ReceiptTree) : Result<BoxRebuilt, string
                           Entries = record.Entries } }
                   Distance = chosenDistance
                   Ledger = ledger
-                  Projects = env.Judge record })
+                  Projects = env.Judge record current })
 
 /// `state` once it restarts from the box baseline `rebuilt` (AUTOMATION-1793 step 2b), as it
 /// would after an own full pass at T: T's pass becomes the ledger's full-suite baseline (the
