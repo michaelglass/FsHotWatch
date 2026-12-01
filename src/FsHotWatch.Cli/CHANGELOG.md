@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.167 - 2026-12-01
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.14.0-alpha.166 - 2026-11-30
 
 - feat: `fshw runs [--since WHEN] [--json]` (AUTOMATION-2043, ADR-083): the run records in `.fshw/runs.jsonl` as a table
