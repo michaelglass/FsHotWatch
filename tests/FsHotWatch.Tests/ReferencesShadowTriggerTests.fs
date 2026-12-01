@@ -550,8 +550,11 @@ let ``the rows mark stopped and flaky tests unstable, and read a missing waterma
             $"{{\"results\":{{\"summary\":{{}},\"tests\":[%s{rows}]}}}}"
         )
 
-        let at (minutes: float) =
-            DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc).AddMinutes minutes
+        // Relative to now: `appendRecords` expires history older than
+        // `Flakiness.DefaultHistoryRetention` as of the wall clock, so a fixed date (it was
+        // 2026-11-01) expires the flaky test's records once that many days have passed.
+        let start = DateTime.UtcNow.AddHours -1.0
+        let at (minutes: float) = start.AddMinutes minutes
 
         FsHotWatch.TestPrune.Flakiness.appendRecords
             (FsHotWatch.TestPrune.Flakiness.historyPath repoRoot)
