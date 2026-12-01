@@ -386,7 +386,7 @@ let private envOf (l: Land) (log: string -> unit) : BoxBaseline.RebuildEnv =
                 noDeclaration
                 results
                 keys
-      Judge = fun _ -> Map.empty
+      Judge = fun _ _ -> Map.empty
       Log = log }
 
 /// The box after "live" passed T: its analyses and its baseline filed.
@@ -744,10 +744,13 @@ let ``a project whose K_P moved outside the tree's file contents is refused, nam
         test <@ why.Contains "moved beyond the tree's file contents" && why.Contains label @>)
 
 [<Fact>]
-let ``GUARD: a project whose content labels digest a file T's manifest does not name is refused, and runs whole`` () =
+let ``GUARD: a project whose content labels digest a file neither T's manifest nor the working tree names is refused, and runs whole``
+    ()
+    =
     // The content labels may differ between T and now only because the T to T' diff sees every
-    // path they digest. A closure file outside T's manifest (here one T never had) is a path
-    // that diff cannot see, so the box cannot vouch for the project.
+    // path they digest. A closure file neither tree names (here one T never had and the working
+    // tree's manifest leaves out, as it leaves out a generated file) is a path that diff cannot
+    // see, so the box cannot vouch for the project. `coveredAtT` is `covers` for such a path.
     withTempDir "box" (fun dir ->
         let store = storeIn dir
         fileOutcome store (kpWith []) "full" OutcomeStore.Outcome.Pass (at 0)
@@ -811,7 +814,7 @@ let ``GUARD: a known input the manifest never holds counts only while its digest
         { recordOf [ "src/A.fs", "a1" ] [ "src/A.fs" ] with
             KnownInputs = Map.ofList [ tools, "sha256:tools-at-T" ] }
 
-    let covered = BoxBaseline.covers record
+    let covered = BoxBaseline.covers record (treeOf [ "src/A.fs", "a1" ])
     test <@ covered "src/A.fs" "any digest now" @>
     test <@ covered tools "sha256:tools-at-T" @>
     test <@ not (covered tools "sha256:tools-moved") @>
@@ -840,6 +843,49 @@ let ``GUARD: a known input the manifest never holds counts only while its digest
             <@
                 judged "sha256:tools-moved" = BoxProject.Refused
                     "its K_P covers inputs outside the baseline manifest: .config/dotnet-tools.json"
+            @>)
+
+[<Fact>]
+let ``a file added since T that the working tree names is covered: the T to T' diff names it as added`` () =
+    // AUTOMATION-2044: the restart compares T's manifest with the working tree
+    // (`SymbolFreeEdit.movedBesideSymbols`): an added F# input is answered by the symbol diff,
+    // any other added path widens the run, so refusing the project for it ran it whole for nothing.
+    // Measured on the intelligence land host, 11-25 to 12-01: 26 of 30 refusing adoptions cited
+    // only files added to the repository after T.
+    let record = recordOf [ "src/A.fs", "a1" ] [ "src/A.fs" ]
+
+    let now = treeOf [ "src/A.fs", "a2"; "src/New.fs", "n1"; "fixtures/new.json", "j1" ]
+
+    let covered = BoxBaseline.covers record now
+    test <@ covered "src/New.fs" "n1" @>
+    test <@ covered "fixtures/new.json" "j1" @>
+    test <@ covered "src/A.fs" "a2" @>
+    test <@ not (covered "src/wwwroot/chunks/page-abc123.js" "c1") @>
+
+[<Fact>]
+let ``a project whose closure gained a file the working tree names is vouched for`` () =
+    withTempDir "box" (fun dir ->
+        let store = storeIn dir
+        fileOutcome store (kpWith []) "full" OutcomeStore.Outcome.Pass (at 0)
+
+        let record =
+            recordOf (manifestAtT |> Set.toList |> List.map (fun path -> path, "at-T")) []
+
+        let now =
+            { inputsWith [ "closure", "cl2" ] with
+                Closure = [ "tests/P/Tests.fs", "cl1"; "tests/P/Added.fs", "a1" ] }
+
+        let working = treeOf (record.Entries @ [ "tests/P/Added.fs", "a1" ])
+
+        test
+            <@
+                BoxBaseline.judgeProject
+                    store
+                    (Map.ofList [ "P", fullKeyText (kpWith []) ])
+                    (BoxBaseline.covers record working)
+                    (Map.ofList [ "P", Ok now ])
+                    compileInputs
+                    "P" = BoxProject.Vouched("tests/P/P.fsproj", "identity:P")
             @>)
 
 [<Fact>]
@@ -981,6 +1027,7 @@ let ``judge answers for every project T's pass names and every one the model con
                 (Map.ofList [ "P", Ok(inputsWith []); "New", Ok(inputsWith []) ])
                 compileInputs
                 record
+                (treeOf record.Entries)
 
         test <@ judged |> Map.keys |> Set.ofSeq = set [ "P"; "Gone"; "New" ] @>
         test <@ judged["P"] = BoxProject.Vouched("tests/P/P.fsproj", "identity:P") @>
@@ -1009,7 +1056,7 @@ let ``a rebuilt box baseline carries T's pass as the ledger records an own one, 
         match
             BoxBaseline.rebuild
                 { envOf l ignore with
-                    Judge = fun _ -> judged }
+                    Judge = fun _ _ -> judged }
                 treeT'
         with
         | Ok rebuilt ->
@@ -1323,7 +1370,7 @@ let ``SOUNDNESS from real compiler analyses: the box-rebuilt index selects what 
                         noDeclaration
                         results
                         keys
-              Judge = fun _ -> Map.empty
+              Judge = fun _ _ -> Map.empty
               Log = ignore }
 
         match BoxBaseline.rebuild env current with

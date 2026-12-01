@@ -709,7 +709,7 @@ let private restartFor (restartFrom: RestartBaselines) (coldScan: ColdScan) (v: 
             (dbPathOf v.F)
             (fun _ _ -> writes.Value <- writes.Value + 1)
             (fun _ -> [])
-            (fun _ _ _ -> Map.empty)
+            (fun _ _ _ _ -> Map.empty)
             coldScan
             (Some(ledgerOf v))
             current
@@ -791,7 +791,7 @@ let ``flag on: with no outcome store, or a tree that cannot be read, there is no
             (dbPathOf v.F)
             (fun _ _ -> failwith "nothing may be written")
             (fun _ -> [])
-            (fun _ _ _ -> Map.empty)
+            (fun _ _ _ _ -> Map.empty)
             ColdScan.NotStarted
             (Some(ledgerOf v))
             "sha256:current"

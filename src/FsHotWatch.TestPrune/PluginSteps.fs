@@ -675,6 +675,7 @@ let internal boxJudgeIn
     (wiring: TestEvidenceRun.Wiring)
     (store: OutcomeRecords.IOutcomeStore)
     (record: TestBaseline.CheckoutRecord)
+    (current: ReceiptTree)
     : Map<string, BoxProject> =
     let identities = ObservedModel.inputs graph |> Option.defaultValue Map.empty
     let candidates = evidenceCandidates graph (defaultArg testConfigs [])
@@ -690,7 +691,7 @@ let internal boxJudgeIn
             |> Option.map (fun identity -> c.Project, (c.ProjectFile, identity)))
         |> Map.ofList
 
-    BoxBaseline.judge store inputs compileInputs record
+    BoxBaseline.judge store inputs compileInputs record current
 
 /// The full pass a restarted daemon would diff from, whatever the tree is when it restarts:
 /// the tree T the impact index beside `dbPath` is sealed at, which is the tree the cold
