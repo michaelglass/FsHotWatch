@@ -238,15 +238,22 @@ let recordKilled (repoRoot: string) (now: DateTime) : unit =
             | Ok() -> ()
             | Error why -> Logging.warn "runs" $"could not record a killed run in %s{RelativePath}: %s{why}"
 
-/// Append this invocation's record. Never throws: a run must not fail over its record.
-let record (repoRoot: string) (command: Verdict.Command) (invocation: Verdict.Invocation) (ending: Ending) : unit =
+/// Append this invocation's record, with the trigger and caller wait `getEnv` names. Never
+/// throws: a run must not fail over its record.
+let record
+    (getEnv: string -> string)
+    (repoRoot: string)
+    (command: Verdict.Command)
+    (invocation: Verdict.Invocation)
+    (ending: Ending)
+    : unit =
     try
         let finished =
             build
                 repoRoot
                 Environment.MachineName
-                (triggerOf Environment.GetEnvironmentVariable command)
-                (QueueWait.callerOf Environment.GetEnvironmentVariable)
+                (triggerOf getEnv command)
+                (QueueWait.callerOf getEnv)
                 command
                 invocation
                 DateTime.UtcNow

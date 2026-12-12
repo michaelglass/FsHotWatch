@@ -2880,9 +2880,12 @@ let internal signalledReason = "the run was signalled before the check could fin
 ///
 /// `installSignals` is INJECTED so a test can drive the signal finalizer without
 /// delivering a real OS signal to the test host; production passes
-/// `installRunSignalHandlers`.
+/// `installRunSignalHandlers`. `getEnv` is injected too: the run record reads the caller's
+/// `FSHW_RUN_TRIGGER` and `FSHW_QUEUE_WAIT_MS` through it, and a test host inherits the
+/// gate's; production passes `Environment.GetEnvironmentVariable`.
 let internal withRunHooksCommandUsingSignals
     (installSignals: RunSignal -> (unit -> unit) -> (int -> unit) -> IDisposable)
+    (getEnv: string -> string)
     (command: Verdict.Command)
     (repoRoot: string)
     (config: DaemonConfiguration)
@@ -2913,7 +2916,7 @@ let internal withRunHooksCommandUsingSignals
 
     let recordRun (ending: RunRecordOf.Ending) =
         if Threading.Interlocked.Exchange(&recorded.contents, 1) = 0 then
-            RunRecordOf.record repoRoot command invocation ending
+            RunRecordOf.record getEnv repoRoot command invocation ending
 
     // Latched, because the ordinary finalizer, a late signal and the scope exit below
     // all reach it and a released claim must not warn about being released twice.
@@ -3068,7 +3071,13 @@ let internal withRunHooksCommand
     (config: DaemonConfiguration)
     (action: Verdict.Invocation -> int)
     : int =
-    withRunHooksCommandUsingSignals installRunSignalHandlers command repoRoot config action
+    withRunHooksCommandUsingSignals
+        installRunSignalHandlers
+        Environment.GetEnvironmentVariable
+        command
+        repoRoot
+        config
+        action
 
 /// The bracket as a `check`, for an action that does not need its invocation.
 let withRunHooks (repoRoot: string) (config: DaemonConfiguration) (action: unit -> int) : int =

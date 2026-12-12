@@ -110,15 +110,13 @@ let private publishAndOutlast (root: string) (verdict: Verdict.Verdict) =
     Verdict.write root verdict
     Threading.Thread.Sleep 20
 
-// DISABLED until FSHW-12: the factory gate sets FSHW_RUN_TRIGGER=gate in the test host's
-// environment, which the run bracket reads, so this record says Gate, not Check.
-[<Fact(Timeout = 30000, Skip = "DISABLED until FSHW-12: reads the gate's FSHW_RUN_TRIGGER from the environment")>]
+[<Fact(Timeout = 30000)>]
 let ``a green check leaves one record of its phases, queue and tests`` () =
     let root = freshRoot ()
     let mutable id = ""
 
     let code =
-        withRunHooksCommandUsingSignals noSignals Verdict.Check root config (fun invocation ->
+        withRunHooksCommandUsingSignals noSignals noEnvironment Verdict.Check root config (fun invocation ->
             id <- invocation.Id
             green Verdict.Check invocation.Id root |> publishAndOutlast root
             0)
@@ -146,7 +144,7 @@ let ``a green check leaves one record of its phases, queue and tests`` () =
 let ``a red compile is recorded as a compile error in the build phase`` () =
     let root = freshRoot ()
 
-    withRunHooksCommandUsingSignals noSignals Verdict.Check root config (fun invocation ->
+    withRunHooksCommandUsingSignals noSignals noEnvironment Verdict.Check root config (fun invocation ->
         verdictOf
             Verdict.Check
             (NoTestsRun NoTestsReason.NoRunYet)
@@ -167,12 +165,30 @@ let ``a red compile is recorded as a compile error in the build phase`` () =
 let ``a confirm is a gate run`` () =
     let root = freshRoot ()
 
-    withRunHooksCommandUsingSignals noSignals Verdict.Confirm root config (fun invocation ->
+    withRunHooksCommandUsingSignals noSignals noEnvironment Verdict.Confirm root config (fun invocation ->
         green Verdict.Confirm invocation.Id root |> Verdict.write root
         0)
     |> ignore
 
     test <@ finishedOnly root |> List.map (fun r -> r.Trigger, r.Command) = [ Trigger.Gate, "confirm" ] @>
+
+/// FSHW-5: the bracket reads the caller's trigger and wait through the environment it is
+/// handed, so the gate's own `FSHW_RUN_TRIGGER` never reaches a test's record.
+[<Fact(Timeout = 30000)>]
+let ``the record takes its trigger and caller wait from the environment the bracket is given`` () =
+    let root = freshRoot ()
+
+    let landing (name: string) =
+        if name = Trigger.EnvVar then "land"
+        elif name = QueueWait.CallerEnvVar then "1500"
+        else null
+
+    withRunHooksCommandUsingSignals noSignals landing Verdict.Check root config (fun invocation ->
+        green Verdict.Check invocation.Id root |> Verdict.write root
+        0)
+    |> ignore
+
+    test <@ finishedOnly root |> List.map (fun r -> r.Trigger, r.Queue.CallerMs) = [ Trigger.Land, Some 1500L ] @>
 
 [<Fact(Timeout = 30000)>]
 let ``a signalled run is recorded once, with the signal's code`` () =
@@ -186,7 +202,7 @@ let ``a signalled run is recorded once, with the signal's code`` () =
             { new IDisposable with
                 member _.Dispose() = () }
 
-    withRunHooksCommandUsingSignals capture Verdict.Check root config (fun _ ->
+    withRunHooksCommandUsingSignals capture noEnvironment Verdict.Check root config (fun _ ->
         match captured.Value with
         | Some(signal, finalize) -> onRunSignal signal finalize ignore 130
         | None -> failwith "no signal finalizer"
@@ -217,7 +233,7 @@ let ``a run killed before its finalizer is recorded as killed by the next invoca
     File.WriteAllText(Path.Combine(RunClaim.dirPath root, "killed-run.json"), RunClaim.serialize claim)
 
     let check () =
-        withRunHooksCommandUsingSignals noSignals Verdict.Check root config (fun invocation ->
+        withRunHooksCommandUsingSignals noSignals noEnvironment Verdict.Check root config (fun invocation ->
             green Verdict.Check invocation.Id root |> Verdict.write root
             0)
         |> ignore
@@ -323,7 +339,7 @@ let ``--since reads a span back from now or a UTC date`` () =
 let ``the report lists each run and sums outcomes, wall and queue`` () =
     let root = freshRoot ()
 
-    withRunHooksCommandUsingSignals noSignals Verdict.Check root config (fun invocation ->
+    withRunHooksCommandUsingSignals noSignals noEnvironment Verdict.Check root config (fun invocation ->
         green Verdict.Check invocation.Id root |> publishAndOutlast root
         0)
     |> ignore
