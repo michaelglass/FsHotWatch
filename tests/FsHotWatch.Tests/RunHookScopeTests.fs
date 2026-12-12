@@ -58,6 +58,7 @@ let ``a run-level hook runs inside a process scope`` () =
                           File = None }
 
                 withRunHooksCommandUsingSignals
+                    FsHotWatch.Cli.RunRecordOf.Caller.unnamed
                     (capturingSignals (ref None))
                     FsHotWatch.Cli.Verdict.Check
                     root
@@ -111,7 +112,13 @@ let private interruptedMidHook
 [<Fact(Timeout = 60000)>]
 let ``an interrupted run leaves no hook process behind`` () =
     interruptedMidHook (fun signals config root ->
-        withRunHooksCommandUsingSignals signals FsHotWatch.Cli.Verdict.Check root config (fun _ -> 0))
+        withRunHooksCommandUsingSignals
+            FsHotWatch.Cli.RunRecordOf.Caller.unnamed
+            signals
+            FsHotWatch.Cli.Verdict.Check
+            root
+            config
+            (fun _ -> 0))
 
 [<Fact(Timeout = 60000)>]
 let ``an interrupted confirm fast path leaves no hook process behind`` () =
@@ -158,7 +165,13 @@ let ``a run signalled mid-hook exits with the signal's code and a signalled verd
             let code =
                 signalledMidHook
                     (fun signals config root ->
-                        withRunHooksCommandUsingSignals signals FsHotWatch.Cli.Verdict.Check root config (fun _ -> 0))
+                        withRunHooksCommandUsingSignals
+                            FsHotWatch.Cli.RunRecordOf.Caller.unnamed
+                            signals
+                            FsHotWatch.Cli.Verdict.Check
+                            root
+                            config
+                            (fun _ -> 0))
                     root
 
             test <@ code = 129 @>
@@ -186,7 +199,13 @@ let ``a run signalled mid-hook records the signal's code and does not blame the 
         withTempDir "run-hook-signalled-record" (fun root ->
             signalledMidHook
                 (fun signals config root ->
-                    withRunHooksCommandUsingSignals signals FsHotWatch.Cli.Verdict.Check root config (fun _ -> 0))
+                    withRunHooksCommandUsingSignals
+                        FsHotWatch.Cli.RunRecordOf.Caller.unnamed
+                        signals
+                        FsHotWatch.Cli.Verdict.Check
+                        root
+                        config
+                        (fun _ -> 0))
                 root
             |> ignore
 
@@ -215,7 +234,13 @@ let ``an afterRun the signal's teardown runs keeps its own failure`` () =
             signalledMidHookWith
                 (Some "false")
                 (fun signals config root ->
-                    withRunHooksCommandUsingSignals signals FsHotWatch.Cli.Verdict.Check root config (fun _ -> 0))
+                    withRunHooksCommandUsingSignals
+                        FsHotWatch.Cli.RunRecordOf.Caller.unnamed
+                        signals
+                        FsHotWatch.Cli.Verdict.Check
+                        root
+                        config
+                        (fun _ -> 0))
                 root
             |> ignore
 
@@ -307,7 +332,13 @@ let private refusedAtLaunch (bracket: DaemonConfiguration -> string -> int) =
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a run interrupted before its beforeRun launches refuses the hook and exits 2`` () =
     refusedAtLaunch (fun config root ->
-        withRunHooksCommandUsingSignals signalledOnInstall FsHotWatch.Cli.Verdict.Check root config (fun _ -> 0))
+        withRunHooksCommandUsingSignals
+            FsHotWatch.Cli.RunRecordOf.Caller.unnamed
+            signalledOnInstall
+            FsHotWatch.Cli.Verdict.Check
+            root
+            config
+            (fun _ -> 0))
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a confirm fast path interrupted before its beforeRun launches refuses the hook and exits 2`` () =
