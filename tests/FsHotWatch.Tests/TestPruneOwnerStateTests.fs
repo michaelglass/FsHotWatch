@@ -579,7 +579,10 @@ let ``a queued impact run whose debt was discharged launches nothing`` () =
     Assert.True(discharged.EvidenceReceipt.Value.InputTreeHash.IsSome, "the isolated root must be a readable tree")
 
     let ctx, intents, claims = launchRecordingCtx SharedClaimed
-    let idle = update ctx handler discharged (Custom ImpactRunRequested)
+
+    let idle =
+        update ctx handler discharged (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+
     Assert.Equal(0, claims ())
     Assert.Empty intents
     Assert.Equal<Set<string>>(Set.empty, idle.PendingForceRunProjects)
@@ -601,7 +604,10 @@ let ``a queued impact run launches when the evidence does not cover the tree, th
 
     for state in [ handler.Init; moved ] do
         let ctx, _, claims = launchRecordingCtx SharedClaimed
-        update ctx handler state (Custom ImpactRunRequested) |> ignore
+
+        update ctx handler state (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+        |> ignore
+
         Assert.Equal(1, claims ())
 
 [<Theory(Timeout = 15000)>]
@@ -621,7 +627,9 @@ let ``a queued impact run launches owed fanout or queues again behind a held key
         { handler.Init with
             PendingForceRunProjects = Set.singleton "ProjA" }
 
-    let next = update ctx handler owed (Custom ImpactRunRequested)
+    let next =
+        update ctx handler owed (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+
     Assert.Equal(1, claims ())
 
     if free then
@@ -657,16 +665,121 @@ let ``a tests run is declared result-first`` () =
         { handler.Init with
             PendingForceRunProjects = Set.singleton "ProjA" }
 
-    update ctx handler owed (Custom ImpactRunRequested) |> ignore
+    update ctx handler owed (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+    |> ignore
+
     let workFor = Assert.Single runs
     Assert.True(PluginWork.isResultFirst (workFor Ready), "the run")
     Assert.True(PluginWork.isResultFirst (workFor (Invalid "stale artifacts")), "the refusal")
+
+/// FSHW-5. A daemon under `tests.runOn: "request"` runs the run `check` asks for, and the
+/// cold scan's file checks land while it runs. The rerun they queue is part of what the
+/// check asked for: holding it, because the session holds runs again once the asked run
+/// concluded, left that run's "7 passed, 0 failed" status failed for symbols nothing
+/// would ever run, and the check graded red with every test passing.
+[<Fact(Timeout = 15000)>]
+let ``a rerun queued behind a run a command asked for launches though the session holds owed runs again`` () =
+    let root = isolatedRoot ()
+    seedBaseline root [ "ProjA" ]
+
+    let handler =
+        create ":memory:" root (Some [ config "ProjA" ]) None None None None []
+
+    let owedWhileHolding =
+        { handler.Init with
+            Mode = RequestedOnly
+            PendingForceRunProjects = Set.singleton "ProjA" }
+
+    let ctx, _, claims = launchRecordingCtx SharedClaimed
+
+    let next =
+        update ctx handler owedWhileHolding (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+
+    Assert.Equal(1, claims ())
+    Assert.False(next.OwedRunHeld, "the rerun the command's run left owed was held")
+
+/// A rerun queued behind a run nobody armed (a `run-tests` in a session that holds owed
+/// runs) is owed like any build's run, and stays held until a command asks.
+[<Fact(Timeout = 15000)>]
+let ``a rerun queued while the session held owed runs stays held`` () =
+    let root = isolatedRoot ()
+    seedBaseline root [ "ProjA" ]
+
+    let handler =
+        create ":memory:" root (Some [ config "ProjA" ]) None None None None []
+
+    let owedWhileHolding =
+        { handler.Init with
+            Mode = RequestedOnly
+            PendingForceRunProjects = Set.singleton "ProjA" }
+
+    let ctx, _, claims = launchRecordingCtx SharedClaimed
+
+    let next =
+        update ctx handler owedWhileHolding (Custom(ImpactRunRequested QueuedRerun.WhileHeld))
+
+    Assert.Equal(0, claims ())
+    Assert.True(next.OwedRunHeld)
+
+/// The rerun a build queues behind a held key says which of the two it is, from the
+/// session's mode while that key is held: a session armed by a command (or one that
+/// always launches owed runs) continues the run, one that holds owed runs holds it too.
+[<Theory(Timeout = 15000)>]
+[<InlineData(true)>]
+[<InlineData(false)>]
+let ``a build landing while tests hold their key queues the rerun as the session's mode decides`` (armed: bool) =
+    let root = isolatedRoot ()
+
+    let handler =
+        create ":memory:" root (Some [ config "ProjA" ]) None None None None []
+
+    let queued = ResizeArray<string * string option * TestPruneMsg>()
+
+    let busy =
+        { recordingCtx () with
+            EnqueueExclusiveIntent =
+                fun key coalescing message ->
+                    queued.Add(key, coalescing, message)
+                    Task.FromResult(())
+            SlotHolder =
+                fun key ->
+                    if key = "tests" then
+                        SlotHolder.LiveRun
+                    else
+                        SlotHolder.Free }
+
+    let state =
+        { handler.Init with
+            Mode =
+                (if armed then
+                     TestMode.armOwedRun RequestedOnly
+                 else
+                     RequestedOnly) }
+
+    update busy handler state (BuildCompleted BuildSucceeded) |> ignore
+
+    let key, coalescing, message = Assert.Single queued
+    Assert.Equal("tests", key)
+
+    match message with
+    | ImpactRunRequested rerun ->
+        let expected =
+            if armed then
+                Some "impact", QueuedRerun.ContinuesOwedRun
+            else
+                Some "impact-held", QueuedRerun.WhileHeld
+
+        Assert.Equal(expected, (coalescing, rerun))
+    | other -> failwithf "a build behind a held key must queue an impact rerun, got %A" other
 
 [<Fact(Timeout = 15000)>]
 let ``a queued impact run without test projects only analyses`` () =
     let handler = create ":memory:" (isolatedRoot ()) None None None None None []
     let ctx, intents, claims = launchRecordingCtx SharedClaimed
-    let next = update ctx handler handler.Init (Custom ImpactRunRequested)
+
+    let next =
+        update ctx handler handler.Init (Custom(ImpactRunRequested QueuedRerun.ContinuesOwedRun))
+
     Assert.Equal(0, claims ())
     Assert.Empty intents
     Assert.Equal(handler.Init.Debt, next.Debt)

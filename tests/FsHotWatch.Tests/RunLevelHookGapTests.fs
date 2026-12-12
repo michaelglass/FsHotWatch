@@ -702,6 +702,7 @@ let ``signal replaces a non-object verdict with its terminal fallback`` () =
         let code =
             withRunHooksCommandUsingSignals
                 (captureSignalFinalizer signalFinalize)
+                noEnvironment
                 FsHotWatch.Cli.Verdict.Check
                 root
                 (hooks None None)
@@ -766,6 +767,7 @@ let private runEndingWithoutVerdict (root: string) (ending: string) (before: str
     Record.Exception(fun () ->
         withRunHooksCommandUsingSignals
             (captureSignalFinalizer signalFinalize)
+            noEnvironment
             FsHotWatch.Cli.Verdict.Check
             root
             (hooks None None)
@@ -985,6 +987,7 @@ let ``every active invocation installs signal finalization even without afterRun
         let code =
             withRunHooksCommandUsingSignals
                 (captureSignalFinalizer installedFinalize)
+                noEnvironment
                 FsHotWatch.Cli.Verdict.Check
                 root
                 config
@@ -1023,6 +1026,7 @@ let ``signal downgrade still wins after ordinary finalization already won the te
         let code =
             withRunHooksCommandUsingSignals
                 (captureSignalFinalizer signalFinalize)
+                noEnvironment
                 FsHotWatch.Cli.Verdict.Check
                 root
                 (hooks None None)

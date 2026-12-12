@@ -1568,3 +1568,7 @@ module VerdictFixtures =
 /// Here, not in `RealTools.fs`, so the wait-floor scan reads it by name in every suite.
 [<Literal>]
 let RealCommandMs = 20_000
+
+/// An environment with no variables set, for the run bracket: the factory's gate runs the
+/// suite with `FSHW_RUN_TRIGGER` set, and a test must not record that as its own trigger.
+let noEnvironment: string -> string = fun _ -> null
