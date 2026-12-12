@@ -151,6 +151,34 @@ let ``a filed analysis is held for the check it was made from, and for no other`
         test <@ AnalysisRecords.keyFor root undescribed = None @>
         test <@ not (AnalysisRecords.holds store root undescribed) @>)
 
+[<Fact>]
+let ``a file outside the checkout is keyed alike from checkouts at different depths`` () =
+    // FSHW-6. A test project compiles xUnit's `DefaultRunnerReporters.fs` from the NuGet
+    // cache. Keyed by its path relative to the root, the key named the checkout's depth, so
+    // a pool workspace never found the record its sibling filed and demanded a live check:
+    // a whole test project in FCS.
+    let shallow = "/checkouts/a"
+    let deep = "/checkouts/pool/ws/b"
+    let outside = "/nuget/xunit/DefaultRunnerReporters.fs"
+
+    let outsideUnder (root: string) =
+        { replayed root "sig-1" with
+            File = AbsFilePath.create outside }
+
+    test <@ AnalysisRecords.keyFor shallow (outsideUnder shallow) = AnalysisRecords.keyFor deep (outsideUnder deep) @>
+
+    test
+        <@
+            (AnalysisRecords.keyFor deep (outsideUnder deep)).Value.Inputs
+            |> List.contains ("file", outside)
+        @>
+    // A file under the root keeps its repository-relative name.
+    test
+        <@
+            (AnalysisRecords.keyFor deep (replayed deep "sig-1")).Value.Inputs
+            |> List.contains ("file", "src/P.fs")
+        @>
+
 /// What xUnit's `[<Fact>]` and `[<Theory>]` carry: `[CallerFilePath]` fills the source file's
 /// absolute path, and `[CallerLineNumber]` its line (AUTOMATION-1697). Beside them, a string
 /// that only looks like a path under the root `/checkouts/a` (`/checkouts/a2/x`) and one outside it, which
