@@ -459,6 +459,35 @@ let ``server half: a gate slower than the watchdog's poll runs to the end while 
         test <@ File.Exists(Path.Combine(ws, "gate-ran")) @>
         test <@ not (output.Contains "connection closed") @>)
 
+/// The load that reddened two factory gates (FSHW-16), made certain by a fake `tool` in the
+/// server's bin that sleeps `seconds` before doing the real thing (`rest`).
+let private slowTool (home: string) (tool: string) (seconds: int) (rest: string) =
+    executable (Path.Combine(home, "bin", tool)) $"#!/usr/bin/env bash\nsleep {seconds}\n{rest}\n"
+
+[<Fact>]
+let ``server half: a log follower slower than the gate still relays the gate's whole output before the exit line`` () =
+    // The follower was given one second after the gate and killed: on a loaded box it had
+    // not yet relayed the gate's last lines (the watchdog's "connection closed" among them).
+    withTempDir "remote-canary-server-slow-tail" (fun home ->
+        let runDir, _ = serverMachine home "echo last words of the gate" ""
+        // `bin` is first on PATH: drop it to reach the real tail.
+        slowTool home "tail" 3 "PATH=${PATH#*:} exec tail \"$@\""
+        let code, output = runServer home runDir None
+        test <@ code = 0 @>
+        test <@ output.Contains "last words of the gate" @>
+        test <@ output.TrimEnd().EndsWith "remote-canary: exit=0" @>)
+
+[<Fact>]
+let ``server half: a memory sample still running when the gate ends prints nothing after the exit line`` () =
+    // The sampler was killed mid-sample: its awk then wrote to a closed pipe and printed
+    // "awk: i/o error" on the script's stderr, after the exit line.
+    withTempDir "remote-canary-server-slow-sample" (fun home ->
+        let runDir, _ = serverMachine home "sleep 6" ""
+        slowTool home "memory_pressure" 4 "echo 'System-wide memory free percentage: 42%'"
+        let code, output = runServer home runDir None
+        test <@ code = 0 @>
+        test <@ output.TrimEnd().EndsWith "remote-canary: exit=0" @>)
+
 /// A gate that leaves two processes behind in the workspace, each identified by a sleep
 /// length no other test uses: one still in the gate's process group, and one that left it
 /// (setpgrp), the way a daemon detaches. The teardown here does nothing, so only the
