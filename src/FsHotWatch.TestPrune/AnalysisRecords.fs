@@ -416,13 +416,21 @@ let projectNameOf (projectFileName: string) : string =
 
 /// The key `result`'s analysis is filed under in a repository at `repoRoot`; None when its
 /// identity cannot be described (`IndexedAnalysis.identityOf`), so it is never filed or read.
+///
+/// The file is named as the record names its paths (`RootedPath`): under the root by its
+/// repository-relative path, anywhere else as it is. A path relative to the root named a
+/// file outside it (xUnit's `DefaultRunnerReporters.fs` in the NuGet cache, compiled into
+/// every test project) by the checkout's depth, so a checkout at another depth never found
+/// the record and demanded a live check: the whole test project in FCS (FSHW-6).
 let keyFor (repoRoot: string) (result: FsHotWatch.Events.FileCheckResult) : ActionKey.ActionKey option =
     IndexedAnalysis.identityOf repoRoot result
     |> Option.map (fun identity ->
-        let relPath =
-            IO.Path.GetRelativePath(repoRoot, FsHotWatch.Events.AbsFilePath.value result.File).Replace('\\', '/')
+        let file =
+            match RootedPath.parse repoRoot (FsHotWatch.Events.AbsFilePath.value result.File) with
+            | UnderRoot relative -> relative.Text
+            | Elsewhere path -> path
 
-        keyOf identity relPath (projectNameOf result.ProjectOptions.ProjectFileName))
+        keyOf identity file (projectNameOf result.ProjectOptions.ProjectFileName))
 
 /// Whether `store` holds a readable analysis for `result`.
 let holds (store: OutcomeRecords.IOutcomeStore) (repoRoot: string) (result: FsHotWatch.Events.FileCheckResult) : bool =
