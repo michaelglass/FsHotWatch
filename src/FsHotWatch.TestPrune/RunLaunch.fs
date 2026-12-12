@@ -270,6 +270,36 @@ module CheckReach =
         | Ok exactFailures -> classify wouldHaveRun exactFailures, measure wouldHaveRun exactFailures
         | Error reason -> ReachUnknown reason, RecallNotMeasurable reason
 
+/// Which run an impact rerun queued behind the "tests" key belongs to, decided by the
+/// session's mode when it was queued. It matters only to a session that launches owed
+/// runs on request (`tests.runOn: "request"`): there the run a command armed concludes
+/// by holding runs again, and the rerun queued behind it would otherwise be held with it.
+[<RequireQualifiedAccess>]
+type QueuedRerun =
+    /// Queued while the session launched owed runs: always (`tests.runOn: "change"`), or
+    /// because a command (`check`'s `set-scope owed`) armed it. The rerun finishes what
+    /// that run was launched for (FSHW-5: the cold scan's file checks land during the
+    /// run `check` asked for), so it launches armed whatever the mode it is delivered into.
+    | ContinuesOwedRun
+    /// Queued while the session held owed runs, behind a run nothing armed (a
+    /// `run-tests`): owed like any build's run, it stays held until a command asks.
+    | WhileHeld
+
+module QueuedRerun =
+    /// The rerun a session in `mode` queues.
+    let queuedUnder (mode: TestMode) =
+        if TestMode.launchesOwedRuns mode then
+            QueuedRerun.ContinuesOwedRun
+        else
+            QueuedRerun.WhileHeld
+
+    /// The intent coalescing key: the two kinds never replace one another, so a held
+    /// rerun queued after a continuing one cannot take its place and its arming.
+    let coalescingKey (rerun: QueuedRerun) =
+        match rerun with
+        | QueuedRerun.ContinuesOwedRun -> "impact"
+        | QueuedRerun.WhileHeld -> "impact-held"
+
 [<NoComparison; NoEquality>]
 type TestPruneMsg =
     | TestsFinished of started: TestRunStarted * completed: TestRunCompleted * launch: TestRunLaunch
@@ -303,7 +333,7 @@ type TestPruneMsg =
         response: (Set<string> -> string)
     /// A run owed after the one holding the "tests" key: queued as an intent behind it,
     /// coalesced, and decided against the state it is delivered into.
-    | ImpactRunRequested
+    | ImpactRunRequested of QueuedRerun
     /// The held launch `id` (`DiffWait`) waited out its bound.
     | DiffWaitExpired of id: Guid
     /// `set-scope`: the mode every later launch runs under.

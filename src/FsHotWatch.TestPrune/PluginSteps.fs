@@ -231,9 +231,13 @@ let internal applyRefresh
 
 /// Owe one impact run after whatever holds the "tests" key. Coalesced: however many
 /// triggers arrive while the key is held, one run is queued, and it decides against
-/// the state it is delivered into (`impactRun`).
-let internal enqueueImpactRun (ctx: PluginCtx<TestPruneMsg>) =
-    ctx.EnqueueExclusiveIntent "tests" (Some "impact") ImpactRunRequested |> ignore
+/// the state it is delivered into (`impactRun`). Queued as the session's mode in
+/// `state` decides (`QueuedRerun.queuedUnder`).
+let internal enqueueImpactRun (ctx: PluginCtx<TestPruneMsg>) (state: TestPruneState) =
+    let rerun = QueuedRerun.queuedUnder state.Mode
+
+    ctx.EnqueueExclusiveIntent "tests" (Some(QueuedRerun.coalescingKey rerun)) (ImpactRunRequested rerun)
+    |> ignore
 
 /// Each configured test project's `.fsproj` and compile-input identity now.
 let internal observeTestInputsOf (testConfigs: TestConfig list option) (ctx: PluginCtx<TestPruneMsg>) =
@@ -1114,7 +1118,7 @@ let internal launchHeldWith
         | None ->
             // A run that claimed the key after the build describes the built tree.
             Logging.info "test-prune" "  ↳ tests slot already held — queueing re-run"
-            enqueueImpactRun ctx
+            enqueueImpactRun ctx state
             state
     | _ -> state
 
@@ -1215,8 +1219,9 @@ let internal launchRequestedWith
             | Some launched -> launched
             | None when joinsFullRun flushed false -> attachToFullRun { flushed with OwedRunHeld = false }
             | None ->
-                enqueueImpactRun ctx
-                { flushed with OwedRunHeld = false }
+                let unheld = { flushed with OwedRunHeld = false }
+                enqueueImpactRun ctx unheld
+                unheld
     | _ -> state
 
 /// The owed run an `ImpactRunRequested` intent stands for, decided against the state it
@@ -1231,6 +1236,11 @@ let internal launchRequestedWith
 /// nothing, and the debt alone cannot show that: a tree moved only by an edit the
 /// symbol diff sees as changing no symbol owes no symbol, yet has no evidence. The
 /// rerun queued behind such a run is what verifies it.
+///
+/// A rerun that continues an armed run (`QueuedRerun.ContinuesOwedRun`) launches armed
+/// (`TestMode.armOwedRun`), so a session that holds owed runs again once the run a
+/// command asked for concluded still finishes that request (FSHW-5). Only its launch is
+/// armed: a rerun that finds nothing to run leaves the session holding.
 let internal impactRunWith
     (flushAndQueryAffectedBounded: StateStep)
     (launchImpactRun: ImpactLauncher)
@@ -1240,6 +1250,7 @@ let internal impactRunWith
     (repoRoot: string)
     (testConfigs: TestConfig list option)
     (tryRepairSchemaDrift: exn -> unit)
+    (rerun: QueuedRerun)
     (ctx: PluginCtx<TestPruneMsg>)
     (state: TestPruneState)
     =
@@ -1275,15 +1286,22 @@ let internal impactRunWith
             Logging.info "test-prune" "Re-running tests (queued during previous run)"
             let fanout = rerunState.PendingForceRunProjects
 
+            let mode =
+                match rerun with
+                | QueuedRerun.ContinuesOwedRun -> TestMode.armOwedRun rerunState.Mode
+                | QueuedRerun.WhileHeld -> rerunState.Mode
+
             let launchState =
                 { rerunState with
+                    Mode = mode
                     PendingForceRunProjects = Set.empty }
 
             match launchImpactRun ctx configs launchState rerunState.LastResults.IsSome fanout with
             | Some launched -> launched
             | None when joinsFullRun rerunState false -> attachToFullRun rerunState
             | None ->
-                enqueueImpactRun ctx
+                // Queued again as it was: the armed mode says so.
+                enqueueImpactRun ctx launchState
                 rerunState
     | _ -> state
 
