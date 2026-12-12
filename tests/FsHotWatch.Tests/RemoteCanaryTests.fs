@@ -34,14 +34,16 @@ let private executable (path: string) (text: string) =
 
 /// Start `bash <script>` in `cwd` with HOME=`home`, TMPDIR=`home`/tmp and `bin` first on PATH.
 /// Standard input stays OPEN until the script prints a line `closeStdinOn` accepts (never,
-/// when None): the server half reads EOF on it as "the releaser is gone".
-let private run
+/// when None): the server half reads EOF on it as "the releaser is gone". `afterExit` runs
+/// once the script has exited, while standard input is still open, and its result is returned.
+let private runThen
     (home: string)
     (cwd: string)
     (scriptPath: string)
     (args: string list)
     (env: (string * string) list)
     (closeStdinOn: (string -> bool) option)
+    (afterExit: unit -> 'a)
     =
     let start = ProcessStartInfo("bash")
     start.WorkingDirectory <- cwd
@@ -85,7 +87,13 @@ let private run
         child.Kill true
 
     test <@ exited @>
-    child.ExitCode, stdout.ToString() + stderr.GetAwaiter().GetResult()
+    let after = afterExit ()
+    child.ExitCode, stdout.ToString() + stderr.GetAwaiter().GetResult(), after
+
+let private run home cwd scriptPath args env closeStdinOn =
+    let code, output, () = runThen home cwd scriptPath args env closeStdinOn ignore
+
+    code, output
 
 // ---------------------------------------------------------------- the releaser's half
 
@@ -458,6 +466,63 @@ let ``server half: a gate slower than the watchdog's poll runs to the end while 
         test <@ code = 0 @>
         test <@ File.Exists(Path.Combine(ws, "gate-ran")) @>
         test <@ not (output.Contains "connection closed") @>)
+
+/// The load that reddened two factory gates (FSHW-16), made certain by a fake `tool` in the
+/// server's bin that sleeps `seconds` before doing the real thing (`rest`).
+let private slowTool (home: string) (tool: string) (seconds: int) (rest: string) =
+    executable (Path.Combine(home, "bin", tool)) $"#!/usr/bin/env bash\nsleep {seconds}\n{rest}\n"
+
+[<Fact>]
+let ``server half: a log follower slower than the gate still relays the gate's whole output before the exit line`` () =
+    // The follower was given one second after the gate and killed: on a loaded box it had
+    // not yet relayed the gate's last lines (the watchdog's "connection closed" among them).
+    withTempDir "remote-canary-server-slow-tail" (fun home ->
+        let runDir, _ = serverMachine home "echo last words of the gate" ""
+        // `bin` is first on PATH: drop it to reach the real tail.
+        slowTool home "tail" 3 "PATH=${PATH#*:} exec tail \"$@\""
+        let code, output = runServer home runDir None
+        test <@ code = 0 @>
+        test <@ output.Contains "last words of the gate" @>
+        test <@ output.TrimEnd().EndsWith "remote-canary: exit=0" @>)
+
+[<Fact>]
+let ``server half: a memory sample still running when the gate ends prints nothing after the exit line`` () =
+    // The sampler was killed mid-sample: its awk then wrote to a closed pipe and printed
+    // "awk: i/o error" on the script's stderr, after the exit line.
+    withTempDir "remote-canary-server-slow-sample" (fun home ->
+        let runDir, _ = serverMachine home "sleep 6" ""
+        slowTool home "memory_pressure" 4 "echo 'System-wide memory free percentage: 42%'"
+        let code, output = runServer home runDir None
+        test <@ code = 0 @>
+        test <@ output.TrimEnd().EndsWith "remote-canary: exit=0" @>)
+
+[<Fact>]
+let ``server half: the watchdog's cat does not outlive the script while the releaser stays connected`` () =
+    // The watchdog was killed before its `cat`, which was then no child of it for `pkill -P`
+    // to find: the `cat` held the releaser's connection open after the script exited.
+    withTempDir "remote-canary-server-cat" (fun home ->
+        let runDir, _ = serverMachine home "touch gate-ran" ""
+        let pidFile = Path.Combine(home, "watchdog-cat.pid")
+        // Only the watchdog runs `cat` with no arguments: that one writes its pid, then becomes
+        // the real `cat` (same pid). Not `exec -a`: a coreutils multicall `cat` reads argv[0].
+        executable
+            (Path.Combine(home, "bin", "cat"))
+            $"#!/usr/bin/env bash\nreal=$(PATH=${{PATH#*:}} command -v cat)\n[ $# -eq 0 ] && echo $$ >'{pidFile}'\nexec \"$real\" \"$@\"\n"
+
+        let alive () =
+            let start = ProcessStartInfo("kill")
+            start.ArgumentList.Add "-0"
+            start.ArgumentList.Add(File.ReadAllText(pidFile).Trim())
+            start.RedirectStandardError <- true
+            use p = Process.Start start
+            p.WaitForExit()
+            p.ExitCode = 0
+
+        let code, _, catAlive =
+            runThen home home (Path.Combine(runDir, "server.sh")) [] [] None alive
+
+        test <@ code = 0 @>
+        test <@ not catAlive @>)
 
 /// A gate that leaves two processes behind in the workspace, each identified by a sleep
 /// length no other test uses: one still in the gate's process group, and one that left it

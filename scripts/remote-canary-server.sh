@@ -112,14 +112,20 @@ tar -xf "$dir/pin.tar" -C "$ws" || { echo "remote-canary: cannot apply the pin c
 echo "remote-canary: workspace $ws at $base on $(hostname -s)"
 
 free_pct() { memory_pressure -Q 2>/dev/null | awk -F': ' '/free percentage/{gsub("%","",$2); print $2}'; }
-(min=101; while sleep 5; do f=$(free_pct); [ -n "$f" ] && [ "$f" -lt "$min" ] && min=$f && echo "$min" >"$dir/min-free-pct"; done) &
+# Its output goes nowhere: killed mid-sample, its awk writes to a closed pipe and says so on
+# stderr, after the exit line (FSHW-16), and its sleep would hold the releaser's pipes open.
+(min=101; while sleep 5; do f=$(free_pct); [ -n "$f" ] && [ "$f" -lt "$min" ] && min=$f && echo "$min" >"$dir/min-free-pct"; done) >/dev/null 2>&1 &
 sampler=$!
 
 # The gate runs in its own process group (set -m), so the watchdog can stop all of it.
 exec 3<&0
 : >"$dir/gate.log"
 set -m
-eval "$(field wrap)"' bash "$dir/server.sh" --inside-wrap </dev/null >"$dir/gate.log" 2>&1 &'
+# This shell's stderr goes nowhere while it starts the gate: when the gate's child sets its own
+# group and execs before this shell's setpgid for it, bash says "child setpgid (…): Operation
+# not permitted", harmlessly (the group is already set), after the exit line (FSHW-16). The
+# gate's own output is redirected to gate.log either way.
+{ eval "$(field wrap)"' bash "$dir/server.sh" --inside-wrap </dev/null >"$dir/gate.log" 2>&1 &'; } 2>/dev/null
 job=$!
 set +m
 # The watchdog blocks on that input until EOF. Not `read -t`: macOS's bash 3.2 returns 1
@@ -132,21 +138,33 @@ set +m
   kill -TERM -- "-$job" 2>/dev/null
   for _ in 1 2 3 4 5 6; do kill -0 "$job" 2>/dev/null || exit 0; sleep 5; done
   kill -KILL -- "-$job" 2>/dev/null
-) &
+) >/dev/null 2>&1 &
 watchdog=$!
 exec 3<&-
-tail -n +1 -f "$dir/gate.log" &
-tailer=$!
-# Only the gate is waited for; the helpers are killed below, and a disowned job's death is
-# not reported (a "Terminated" notice would land after the exit line).
-disown "$sampler" "$watchdog" "$tailer"
+# The follower relays gate.log up to an end marker this script appends once the gate is
+# done, then exits: everything written before the marker is relayed however far the follower
+# lags. A fixed second and a kill lost the last lines on a loaded box (FSHW-16).
+end="remote-canary: end of gate.log $$ $started"
+sh -c 'echo $$ >"$1"; exec tail -n +1 -f "$2"' sh "$dir/tail.pid" "$dir/gate.log" 2>/dev/null \
+  | awk -v end="$end" '{ n = length($0) - length(end) }
+      n >= 0 && substr($0, n + 1) == end { if (n > 0) print substr($0, 1, n); exit }
+      { print; fflush() }' &
+follower=$!
+# Only the gate and the follower are waited for; the helpers are killed below, and a
+# disowned job's death is not reported (a "Terminated" notice would land after the exit line).
+disown "$sampler" "$watchdog"
 wait "$job"
 rc=$?
-# The watchdog first, then its `cat`, which would otherwise outlive this script.
-kill "$watchdog" 2>/dev/null
+# Its `cat` first, then the watchdog: killed first, the watchdog left the `cat` no child of it
+# for `pkill -P` to find, holding the releaser's connection after this script (FSHW-16). With
+# the `cat` gone, the watchdog finds the gate already reaped and exits.
 pkill -P "$watchdog" 2>/dev/null
-sleep 1
-kill "$tailer" "$sampler" 2>/dev/null
+kill "$watchdog" 2>/dev/null
+# The marker follows the gate's last byte, a line without its newline included.
+printf '%s\n' "$end" >>"$dir/gate.log"
+wait "$follower"
+disown "$follower" 2>/dev/null
+kill "$(cat "$dir/tail.pid" 2>/dev/null)" "$sampler" 2>/dev/null
 
 teardown
 sweep

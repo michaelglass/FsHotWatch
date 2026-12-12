@@ -50,6 +50,9 @@ let ``a replayed check with no cached answer is demanded live, and Update sees o
     let seen = ConcurrentQueue<string>()
     let demanded = ConcurrentQueue<string>()
     let file = "/tmp/repo/A.fs"
+    // Checked here, not inside the demand: the shared fixture's first FCS check ran inside
+    // dispatchAndAwait's 5 s wait, which a loaded box outlasted (FSHW-16).
+    let live = TestHelpers.fixtureFullCheck ()
 
     let services =
         { defaultServices with
@@ -57,11 +60,7 @@ let ``a replayed check with no cached answer is demanded live, and Update sees o
                 fun replayed ->
                     async {
                         demanded.Enqueue(AbsFilePath.value replayed.File)
-
-                        return
-                            Some
-                                { replayed with
-                                    CheckResults = TestHelpers.fixtureFullCheck () }
+                        return Some { replayed with CheckResults = live }
                     } }
 
     let registration = registerHandler services (recordingHandler seen)
@@ -306,17 +305,16 @@ let ``a replayed check of a file the plugin never inspects is answered without a
           PrepareCommit = None
           Teardown = None }
 
+    // Checked before the timed dispatch, as in the first test of this file (FSHW-16).
+    let live = TestHelpers.fixtureFullCheck ()
+
     let services =
         { defaultServices with
             DemandCheck =
                 fun replayed ->
                     async {
                         demanded.Enqueue(AbsFilePath.value replayed.File)
-
-                        return
-                            Some
-                                { replayed with
-                                    CheckResults = TestHelpers.fixtureFullCheck () }
+                        return Some { replayed with CheckResults = live }
                     } }
 
     let registration = registerHandler services handler
@@ -464,6 +462,8 @@ let private answeringHandler
 let ``a state that can answer a replayed check gets it in Update, and the rest are demanded`` () =
     let seen = ConcurrentQueue<string>()
     let demanded = ConcurrentQueue<string>()
+    // Checked before the timed dispatch, as in the first test of this file (FSHW-16).
+    let live = TestHelpers.fixtureFullCheck ()
 
     let services =
         { defaultServices with
@@ -471,11 +471,7 @@ let ``a state that can answer a replayed check gets it in Update, and the rest a
                 fun replayed ->
                     async {
                         demanded.Enqueue(AbsFilePath.value replayed.File)
-
-                        return
-                            Some
-                                { replayed with
-                                    CheckResults = TestHelpers.fixtureFullCheck () }
+                        return Some { replayed with CheckResults = live }
                     } }
 
     let registration =
