@@ -149,7 +149,7 @@ type internal EventHandlers =
 /// The run lifecycle steps the fold takes directly (`updateWith`).
 type internal FoldSteps =
     { EndRun: bool -> TestPruneState -> TestPruneState
-      ImpactRun: StateStep
+      ImpactRun: QueuedRerun -> StateStep
       JoinRefresh: StateStep
       LaunchHeld: PluginCtx<TestPruneMsg> -> TestPruneState -> string -> TestPruneState
       LaunchRequested: StateStep
@@ -401,7 +401,7 @@ let internal updateWith
                         { state.Debt with
                             CoverageNotIngested = Map.add project reason state.Debt.CoverageNotIngested } }
 
-        | Custom ImpactRunRequested -> return impactRun ctx state
+        | Custom(ImpactRunRequested rerun) -> return impactRun rerun ctx state
         | Custom(DiffWaitExpired id) ->
             match state.AwaitingDiff with
             | Some held when held.Id = id ->

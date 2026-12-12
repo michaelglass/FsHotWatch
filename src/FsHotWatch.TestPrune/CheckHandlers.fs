@@ -64,7 +64,7 @@ type internal ImpactLauncher =
 /// The plugin's run-launch helpers the check and build handlers share.
 type internal LaunchSteps =
     { AttachToFullRun: TestPruneState -> TestPruneState
-      EnqueueImpactRun: PluginCtx<TestPruneMsg> -> unit
+      EnqueueImpactRun: PluginCtx<TestPruneMsg> -> TestPruneState -> unit
       FlushAndQueryAffectedBounded: StateStep
       JoinsFullRun: TestPruneState -> bool -> bool
       LaunchImpactRun: ImpactLauncher
@@ -278,7 +278,7 @@ let internal onBatchCheckedWith
                             "test-prune"
                             $"BatchChecked: %s{owedDescription flushedState.Debt} still outstanding while a run is in flight — queueing re-run"
 
-                        enqueueImpactRun ctx
+                        enqueueImpactRun ctx flushedState
 
                         return
                             { flushedState with
@@ -446,7 +446,7 @@ let internal onBuildCompletedWith
 
                 // Stash the fanout so the rerun runs it (don't lose a
                 // mid-run dependency change).
-                enqueueImpactRun ctx
+                enqueueImpactRun ctx state
 
                 return
                     { state with
@@ -593,7 +593,7 @@ let internal onBuildCompletedWith
                                 // it, retain the un-consumed fanout.
                                 Logging.info "test-prune" "BuildSucceeded: tests slot already held — queueing re-run"
 
-                                enqueueImpactRun ctx
+                                enqueueImpactRun ctx stateWithAffected
 
                                 return
                                     { stateWithAffected with
