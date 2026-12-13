@@ -1431,15 +1431,15 @@
     ],
     "RepositoryHostMode.fs": [
       {
-        "line": 97,
-        "branch": 83,
-        "reason": "(2026-09-23, revised the same day): measured line=97.4% branch=92.9% (13/14) on macOS over the repository-host test classes. Uncovered on macOS: the SDK probe's `with ex` arm in sdkVersionWithin (no macOS test makes runProcess raise there), and one jump of `enabled`'s null-or-empty match on the FSHW_REPOSITORY_HOST value, taken only one way. Linux instruments neither as uncovered.",
+        "line": 100,
+        "branch": 100,
+        "reason": "Floor = the measured value. Measured on macOS by two full FsHotWatch.Tests runs under fshw (2026-12-13, runs 3e851409 and 7b321fab, FSHW-38): line 100% (182/182), branch 100% (128/128). Was 97/83 (2026-09-23), when the SDK probe's `with ex` arm and one jump of `enabled`'s null-or-empty match were uncovered on macOS.",
         "platform": "macos"
       },
       {
         "line": 100,
-        "branch": 93,
-        "reason": "DISABLED until FSHW-38: lowered from 100 to the measured 93.1% (67/72 branches) on Linux, CI run 49091141893, after cfac0cc4 (the SDK probe reads the version line) left 5 branches untested and turned main red; restore to 100 with tests for those branches. Was: explicit so that a report which drops this file fails coverage-check (CI run 39059935111, commit 3cd92ed9, line 100%, branch 100%).",
+        "branch": 100,
+        "reason": "Explicit so that a report which drops this file fails coverage-check instead of passing (a file with no floor leaves no name to miss). Floor = the measured value. Measured on Linux by CI run 39059935111 (commit 3cd92ed9, coverage-thresholds artifact): line 100%, branch 100%; the file had no Linux entry, so CI already graded it at the 100/100 default and passed. FSHW-38 restored it after cfac0cc4 measured 93.1% (67/72): tests cover the SDK version parser's near-miss lines, and its two array patterns, whose null guards no input reaches, became a length test and a list match.",
         "platform": "linux"
       }
     ],

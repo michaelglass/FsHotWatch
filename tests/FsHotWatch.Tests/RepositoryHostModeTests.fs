@@ -850,6 +850,25 @@ let ``an SDK probe whose dotnet names two versions picks neither`` () =
                     RepositoryHostMode.sdkVersion root env = $"unresolved (`dotnet --version` named more than one version: 10.0.404%s{Environment.NewLine}9.0.100)"
                 @>)
 
+/// Lines that look like a version but are not one: each part of the three must be digits,
+/// there must be exactly three, and a prerelease suffix holds only letters, digits, `.`
+/// and `-`.
+[<Theory(Timeout = 5000)>]
+[<InlineData("10.0")>]
+[<InlineData("10.0.404.1")>]
+[<InlineData("10..404")>]
+[<InlineData("x.0.404")>]
+[<InlineData("10.x.404")>]
+[<InlineData("10.0.x")>]
+[<InlineData("10.0.404-rc 1")>]
+[<InlineData("10.0.404-rc+1")>]
+let ``a line that only looks like a version is not one`` (line: string) =
+    test <@ RepositoryHostMode.versionIn $"%s{line}\n" = Error $"named no version: %s{line}" @>
+
+[<Fact(Timeout = 5000)>]
+let ``a version a wrapper repeats is still one version`` () =
+    test <@ RepositoryHostMode.versionIn "10.0.404\nheavy-run: ran\n10.0.404\n" = Ok "10.0.404" @>
+
 [<Fact(Timeout = 60000)>]
 let ``an SDK probe that does not finish within its bound says so`` () =
     if not (OperatingSystem.IsWindows()) then
