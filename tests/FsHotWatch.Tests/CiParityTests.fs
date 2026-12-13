@@ -19,6 +19,10 @@ open FsHotWatch.Tests.RepoTasks
 let private integrationCommand =
     "dotnet test --project tests/FsHotWatch.IntegrationTests/FsHotWatch.IntegrationTests.fsproj --no-build"
 
+/// How `ci` stops a daemon left running on the workspace before its confirm half (FSHW-25).
+let private stopCommand =
+    "dotnet run --project src/FsHotWatch.Cli --no-build -- stop"
+
 let private ciYml root =
     File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"))
 
@@ -68,7 +72,12 @@ let ``ci runs the confirm CI runs, then the integration suite CI runs`` () =
     // (AUTOMATION-1689). The script runs both halves always; CiHalvesTests pins its contract.
     let confirmCommand = List.last (jobRuns yml "confirm")
 
-    test <@ runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{confirmCommand}' '%s{integrationCommand}'" @>
+    // The third command stops a daemon left on the workspace first (FSHW-25); CI holds none.
+    test
+        <@
+            runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{confirmCommand}' '%s{integrationCommand}' '%s{stopCommand}'"
+        @>
+
     test <@ List.last (jobRuns yml "integration") = integrationCommand @>
 
 // FSHW-22. The reusable workflow stops its Lint step at 15 minutes, and the full-suite confirm

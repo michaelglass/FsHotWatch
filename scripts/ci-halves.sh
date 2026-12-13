@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # Run `mise run ci`'s two halves and say, per half, what ran and what was reused.
 #
-#   bash scripts/ci-halves.sh '<confirm command>' '<integration command>'
+#   bash scripts/ci-halves.sh '<confirm command>' '<integration command>' '<stop command>'
 #
-# The two commands are CI's own, verbatim: the `confirm` job's last step and the `integration`
-# job's test step in .github/workflows/ci.yml. mise.toml passes them in, and CiParityTests
-# pins them to that file, so this script only orders and reports; it never restates either.
+# The first two commands are CI's own, verbatim: the `confirm` job's last step and the
+# `integration` job's test step in .github/workflows/ci.yml. mise.toml passes them in, and
+# CiParityTests pins them to that file, so this script only orders and reports; it never
+# restates either. The third is `fshw stop`, which CI never needs (its checkout holds no
+# daemon).
+#
+# A daemon left running on this workspace is stopped BEFORE the confirm half (FSHW-25).
+# `confirm --run-once` refuses to run beside one (RunOnceBesideDaemon, AUTOMATION-1657), and
+# every agent that ran `fshw check` while working leaves one: a factory check of FSHW-22's
+# attempt 2174 went red on that refusal alone, over a tree that was green. The daemon is the
+# one `.fshw/daemon.pid` names, run only when `kill -0` finds that process; a pid file whose
+# process is gone stops nothing. The stop goes through `fshw stop` (the daemon's own
+# shutdown RPC), never `kill`, so a pid reused by an unrelated process is never signalled.
+# When the daemon outlives the stop, confirm still refuses, and the summary names the
+# refusal and the pid rather than "produced no verdict".
 #
 # The integration half ALWAYS runs, after the confirm half (never beside it: those tests
 # assert on wall-clock behaviour) and whatever the confirm half did. Chained with `&&`, a red
@@ -19,11 +31,16 @@
 #
 #   ci: confirm      ran N tests in run X[; K suite(s) reused from earlier runs: P (run Y), ...]
 #   ci: confirm      REUSED run X (<producedAt>) — this ci ran no confirm tests
+#   ci: confirm      confirm --run-once refused: a daemon (pid P) is running on this workspace — FAILED (exit 2)
 #   ci: confirm      produced no verdict of this run — FAILED (exit N)
 #   ci: integration  ran N tests, F failed
 #   ci: integration  NOT RUN — no test summary in its output (exit N)
 #
-# with " — FAILED (exit N)" appended to a half that failed.
+# with " — FAILED (exit N)" appended to a half that failed, and before them, only when a live
+# daemon was registered, one of
+#
+#   ci: daemon       stopped the fshw daemon (pid P) left running on this workspace
+#   ci: daemon       could not stop the fshw daemon (pid P) left running on this workspace: <why>
 #
 # "Reused" is the rule `fshw` itself applies (AgentEnvelope.reusedBy): the verdict on disk was
 # produced before this confirm started. The confirm fast path leaves verdict.json byte-identical,
@@ -35,14 +52,40 @@
 # half's, else 1. CiHalvesTests drives every case with faked commands.
 set -u
 
-if [ $# -ne 2 ]; then
-  echo "usage: $0 '<confirm command>' '<integration command>'" >&2
+if [ $# -ne 3 ]; then
+  echo "usage: $0 '<confirm command>' '<integration command>' '<stop command>'" >&2
   exit 2
 fi
 
 confirm_cmd=$1
 integration_cmd=$2
+stop_cmd=$3
 verdict=.fshw/verdict.json
+pidfile=.fshw/daemon.pid
+
+# The pid of the daemon registered on this workspace when that process is running; empty
+# otherwise. The pid file holds one positive integer (PidFile.parse); anything else names none.
+live_daemon() {
+  local pid
+  [ -f "$pidfile" ] || return 0
+  pid=$(tr -d '[:space:]' <"$pidfile" 2>/dev/null) || return 0
+  case $pid in '' | *[!0-9]* | 0*) return 0 ;; esac
+  if kill -0 "$pid" 2>/dev/null; then printf '%s' "$pid"; fi
+}
+
+daemon_line=
+daemon_pid=$(live_daemon)
+if [ -n "$daemon_pid" ]; then
+  bash -c "$stop_cmd"
+  stop_rc=$?
+  if [ "$stop_rc" -ne 0 ]; then
+    daemon_line="could not stop the fshw daemon (pid $daemon_pid) left running on this workspace: its stop exited $stop_rc"
+  elif [ -n "$(live_daemon)" ]; then
+    daemon_line="could not stop the fshw daemon (pid $daemon_pid) left running on this workspace: it is still running after its stop"
+  else
+    daemon_line="stopped the fshw daemon (pid $daemon_pid) left running on this workspace"
+  fi
+fi
 
 started=$(date -u +%s)
 bash -c "$confirm_cmd"
@@ -78,6 +121,11 @@ if [ "$verdict_owner" = this-run ]; then
   [ "$confirm_rc" -eq 0 ] || confirm_ok=0
 elif [ "$verdict_owner" = earlier ] && [ "$confirm_rc" -eq 0 ]; then
   confirm_line=$(jq -r '"REUSED run \(.runId) (\(.producedAt)) — this ci ran no confirm tests"' "$verdict")
+elif [ "$confirm_rc" -eq 2 ] && refusing_pid=$(live_daemon) && [ -n "$refusing_pid" ]; then
+  # Exit 2 with a daemon live on the workspace: `confirm --run-once` refused before it ran
+  # anything (RunOnceBesideDaemon). Say so; "no verdict" alone named no cause (FSHW-25).
+  confirm_line="confirm --run-once refused: a daemon (pid $refusing_pid) is running on this workspace$(failed_suffix "$confirm_rc")"
+  confirm_ok=0
 else
   # A failing pre-step (check-msbuild-deps, package floors) exits before confirm writes
   # anything, so an earlier verdict still on disk says nothing about this run.
@@ -102,6 +150,7 @@ else
 fi
 
 echo
+if [ -n "$daemon_line" ]; then echo "ci: daemon       $daemon_line"; fi
 echo "ci: confirm      $confirm_line"
 echo "ci: integration  $integration_line"
 
