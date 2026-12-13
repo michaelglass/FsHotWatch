@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.132 - 2026-12-13
+
+- FSHW-8: a library with reflected definitions has one output identity in every checkout
+
+
 ## 0.10.0-alpha.131 - 2026-11-30
 
 - feat: a finished run record names its `host` (the machine it ran on), as a killed run's already did; `fshw runs`

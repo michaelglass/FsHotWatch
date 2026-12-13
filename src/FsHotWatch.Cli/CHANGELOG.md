@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.168 - 2026-12-13
+
+- FSHW-8: a library with reflected definitions has one output identity in every checkout
+- The SDK probe reads the version line, not a dotnet wrapper's banner (FSHW-23)
+- Merge main into FSHW-15; keep the parsed run Caller over FSHW-5's raw environment reader (FSHW-15)
+- Hand the run bracket its caller, so a gate's environment does not reach test records (FSHW-15)
+- Merge main; the run bracket reads its environment through a reader tests replace (FSHW-5)
+- FSHW-6: key a file outside the checkout by its absolute path in analysis records
+- Launch the rerun queued behind the run check asked for in a request-only session (FSHW-5)
+
+
 ## 0.14.0-alpha.167 - 2026-12-01
 
 - chore: rebuild to bundle updated dependencies
