@@ -78,9 +78,10 @@ let private isSdkVersion (line: string) : bool =
         suffix
         |> Seq.forall (fun c -> Char.IsAsciiLetterOrDigit c || c = '.' || c = '-')
 
-    match core.Split '.' with
-    | [| major; minor; patch |] -> numeric major && numeric minor && numeric patch && suffixOk
-    | _ -> false
+    // A length test, not an `[| major; minor; patch |]` pattern: the compiler guards an array
+    // pattern with a null test `Split` can never fail, a branch no input reaches (FSHW-38).
+    let parts = core.Split '.'
+    parts.Length = 3 && parts |> Array.forall numeric && suffixOk
 
 /// The version in a `dotnet --version` capture. The capture holds stdout and stderr
 /// together, and a `dotnet` reached through a wrapper (the factory's heavy-run shim, FSHW-23)
@@ -89,13 +90,15 @@ let private isSdkVersion (line: string) : bool =
 /// version is the answer.
 // slop: allow line scan over CLI output: `dotnet --version`'s contract is one version line,
 // and ProcessHelper's capture cannot separate the wrapper's stderr from it.
-let private versionIn (output: string) : Result<string, string> =
+let internal versionIn (output: string) : Result<string, string> =
     let lines =
         output.Split('\n', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
 
-    match lines |> Array.filter isSdkVersion |> Array.distinct with
-    | [| version |] -> Ok version
-    | [||] -> Error $"named no version: %s{String.Join(Environment.NewLine, lines)}"
+    // A list, not an array: the compiler guards an array pattern with a null test that
+    // `Array.distinct` can never fail, a branch no input reaches (FSHW-38).
+    match lines |> Array.filter isSdkVersion |> Array.distinct |> List.ofArray with
+    | [ version ] -> Ok version
+    | [] -> Error $"named no version: %s{String.Join(Environment.NewLine, lines)}"
     | several -> Error $"named more than one version: %s{String.Join(Environment.NewLine, several)}"
 
 /// The .NET SDK `root` selects under `env`: `dotnet --version` run there, as that
