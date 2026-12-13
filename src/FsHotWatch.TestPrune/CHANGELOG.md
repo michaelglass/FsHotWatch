@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.130 - 2026-12-13
+
 - fix: a fresh checkout of a tree another checkout already analysed no longer demands a live check of every test
   project (FSHW-6). An analysis record of a file outside the checkout (xUnit's `DefaultRunnerReporters.fs`, compiled
   from the NuGet cache into every xUnit v3 test project) was keyed by its path relative to the checkout root, so a
