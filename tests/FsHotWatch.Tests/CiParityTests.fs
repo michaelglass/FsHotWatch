@@ -28,18 +28,27 @@ let private lintCmd (yml: string) =
     test <@ m.Success @>
     m.Groups[1].Value
 
-/// The `run:` lines of the `integration` job, from its header to the next top-level job.
-let private integrationJobRuns (yml: string) =
-    let lines = yml.Split('\n')
-
-    lines
-    |> Array.skipWhile (fun line -> line <> "  integration:")
+/// The lines of top-level job `job`, from its header to the next top-level job.
+let private jobLines (yml: string) job =
+    yml.Split('\n')
+    |> Array.skipWhile (fun line -> line <> $"  %s{job}:")
     |> Array.skip 1
     |> Array.takeWhile (fun line -> not (Regex.IsMatch(line, @"^  [A-Za-z-]+:\s*$")))
+
+/// The `run:` lines of top-level job `job`, in order.
+let private jobRuns (yml: string) job =
+    jobLines yml job
     |> Array.choose (fun line ->
         let m = Regex.Match(line, @"^\s*(?:- )?run:\s*(.+)$")
         if m.Success then Some(m.Groups[1].Value.Trim()) else None)
     |> Array.toList
+
+/// The `timeout-minutes:` of top-level job `job`.
+let private jobTimeoutMinutes (yml: string) job =
+    jobLines yml job
+    |> Array.pick (fun line ->
+        let m = Regex.Match(line, @"^    timeout-minutes:\s*(\d+)\s*$")
+        if m.Success then Some(int m.Groups[1].Value) else None)
 
 /// The single-line `run = "..."` of a task.
 let private runOf (mise: string) taskName =
@@ -57,8 +66,24 @@ let ``ci runs the confirm CI runs, then the integration suite CI runs`` () =
     // Through scripts/ci-halves.sh and not `confirm && integration`: chained with `&&`, a red
     // confirm skipped the integration half, and nothing said per half what ran or was reused
     // (AUTOMATION-1689). The script runs both halves always; CiHalvesTests pins its contract.
-    test <@ runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{lintCmd yml}' '%s{integrationCommand}'" @>
-    test <@ List.last (integrationJobRuns yml) = integrationCommand @>
+    let confirmCommand = List.last (jobRuns yml "confirm")
+
+    test <@ runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{confirmCommand}' '%s{integrationCommand}'" @>
+    test <@ List.last (jobRuns yml "integration") = integrationCommand @>
+
+// FSHW-22. The reusable workflow stops its Lint step at 15 minutes, and the full-suite confirm
+// took 10.5 to 14.5 minutes there on green runs before one hit the limit (run 49036671469). The
+// confirm runs in a job of its own, whose timeout this repository sets, and the Lint step keeps
+// only what fits in seconds.
+[<Fact>]
+let ``the full-suite confirm runs in its own job, not in the build job's 15-minute Lint step`` () =
+    let yml = ciYml (repoRoot ())
+
+    test <@ not ((lintCmd yml).Contains "confirm") @>
+    test <@ (List.last (jobRuns yml "confirm")).Contains "-- confirm --run-once" @>
+    test <@ jobTimeoutMinutes yml "confirm" >= 30 @>
+    // RepositoryIdentityTests' real-jj case fails rather than skips without jj (AUTOMATION-1025).
+    test <@ jobRuns yml "confirm" |> List.contains "bash scripts/install-jj.sh" @>
 
 [<Fact>]
 let ``the inner loop never runs the integration suite`` () =
