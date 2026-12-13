@@ -784,6 +784,72 @@ let ``an SDK probe whose dotnet fails says how`` () =
 
             test <@ RepositoryHostMode.sdkVersion root env = "unresolved (`dotnet --version` exited 3)" @>)
 
+/// The lines the factory's heavy-run `dotnet` shim writes around the command it admits:
+/// the probe's capture holds stdout and stderr together, so these reach it either way.
+let private heavyRunBanner =
+    "heavy-run: factory-worker: dotnet --version admitted after 0s (priority 6, 3 GB, memory free 59%)\n\
+     HEAVY_EVENT {\"event\":\"Admitted\",\"waited_s\":0}"
+
+[<Theory(Timeout = 60000)>]
+[<InlineData("stdout")>]
+[<InlineData("stderr")>]
+let ``an SDK probe behind a heavy-run shim reports the version, not the shim's banner`` (stream: string) =
+    if not (OperatingSystem.IsWindows()) then
+        withRepository (fun root _ ->
+            let bin = Path.Combine(root, "shim-bin")
+            let redirect = if stream = "stderr" then " >&2" else ""
+
+            writeFakeDotnet
+                bin
+                $"cat <<'EOF'%s{redirect}\n%s{heavyRunBanner}\nEOF\necho 10.0.404\necho 'heavy-run: ended after 0s'%s{redirect}"
+
+            let env =
+                SessionScope.SessionEnvironment.create root (Map.ofList [ "PATH", $"%s{bin}:/usr/bin:/bin" ])
+
+            test <@ RepositoryHostMode.sdkVersion root env = "10.0.404" @>)
+
+[<Fact(Timeout = 60000)>]
+let ``an SDK probe keeps a preview version whole`` () =
+    if not (OperatingSystem.IsWindows()) then
+        withRepository (fun root _ ->
+            let bin = Path.Combine(root, "preview-bin")
+            writeFakeDotnet bin "echo 11.0.100-preview.1.26104.118"
+
+            let env =
+                SessionScope.SessionEnvironment.create root (Map.ofList [ "PATH", $"%s{bin}:/usr/bin:/bin" ])
+
+            test <@ RepositoryHostMode.sdkVersion root env = "11.0.100-preview.1.26104.118" @>)
+
+[<Fact(Timeout = 60000)>]
+let ``an SDK probe whose dotnet names no version says what it said`` () =
+    if not (OperatingSystem.IsWindows()) then
+        withRepository (fun root _ ->
+            let bin = Path.Combine(root, "mute-bin")
+            writeFakeDotnet bin "echo 'no SDK here'"
+
+            let env =
+                SessionScope.SessionEnvironment.create root (Map.ofList [ "PATH", $"%s{bin}:/usr/bin:/bin" ])
+
+            test
+                <@
+                    RepositoryHostMode.sdkVersion root env = "unresolved (`dotnet --version` named no version: no SDK here)"
+                @>)
+
+[<Fact(Timeout = 60000)>]
+let ``an SDK probe whose dotnet names two versions picks neither`` () =
+    if not (OperatingSystem.IsWindows()) then
+        withRepository (fun root _ ->
+            let bin = Path.Combine(root, "twice-bin")
+            writeFakeDotnet bin "echo 10.0.404\necho 9.0.100"
+
+            let env =
+                SessionScope.SessionEnvironment.create root (Map.ofList [ "PATH", $"%s{bin}:/usr/bin:/bin" ])
+
+            test
+                <@
+                    RepositoryHostMode.sdkVersion root env = $"unresolved (`dotnet --version` named more than one version: 10.0.404%s{Environment.NewLine}9.0.100)"
+                @>)
+
 [<Fact(Timeout = 60000)>]
 let ``an SDK probe that does not finish within its bound says so`` () =
     if not (OperatingSystem.IsWindows()) then

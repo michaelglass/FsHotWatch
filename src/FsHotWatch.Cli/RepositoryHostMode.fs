@@ -63,6 +63,41 @@ let enabled (configText: string) (getEnv: string -> string) : bool =
     | "" -> configured configText
     | value -> value.Trim() = "1" || value.Trim().ToLowerInvariant() = "true"
 
+/// True when `line` is an SDK version as `dotnet --version` prints one: three numeric
+/// parts, then an optional prerelease suffix (`10.0.404`, `11.0.100-preview.1.26104.118`).
+let private isSdkVersion (line: string) : bool =
+    let core, suffix =
+        match line.IndexOf '-' with
+        | -1 -> line, ""
+        | at -> line.Substring(0, at), line.Substring(at + 1)
+
+    let numeric (part: string) =
+        part.Length > 0 && part |> Seq.forall Char.IsAsciiDigit
+
+    let suffixOk =
+        suffix
+        |> Seq.forall (fun c -> Char.IsAsciiLetterOrDigit c || c = '.' || c = '-')
+
+    match core.Split '.' with
+    | [| major; minor; patch |] -> numeric major && numeric minor && numeric patch && suffixOk
+    | _ -> false
+
+/// The version in a `dotnet --version` capture. The capture holds stdout and stderr
+/// together, and a `dotnet` reached through a wrapper (the factory's heavy-run shim, FSHW-23)
+/// adds lines of its own around the SDK's, on either stream; those lines change from run to
+/// run, so taken whole they made two probes of one SDK disagree. The one line that is a
+/// version is the answer.
+// slop: allow line scan over CLI output: `dotnet --version`'s contract is one version line,
+// and ProcessHelper's capture cannot separate the wrapper's stderr from it.
+let private versionIn (output: string) : Result<string, string> =
+    let lines =
+        output.Split('\n', StringSplitOptions.TrimEntries ||| StringSplitOptions.RemoveEmptyEntries)
+
+    match lines |> Array.filter isSdkVersion |> Array.distinct with
+    | [| version |] -> Ok version
+    | [||] -> Error $"named no version: %s{String.Join(Environment.NewLine, lines)}"
+    | several -> Error $"named more than one version: %s{String.Join(Environment.NewLine, several)}"
+
 /// The .NET SDK `root` selects under `env`: `dotnet --version` run there, as that
 /// worktree's shell would run it, given at most `bound`. Anything but a clean answer is
 /// reported as such, and never matches a real version.
@@ -75,7 +110,10 @@ let sdkVersionWithin (bound: TimeSpan) (root: string) (env: SessionEnvironment) 
 
         try
             match ProcessHelper.runProcess "dotnet" "--version" root [] (ProcessHelper.ProcessBounds.silent bound) with
-            | ProcessHelper.Succeeded output -> (ProcessHelper.ProcessOutput.text output).Trim()
+            | ProcessHelper.Succeeded output ->
+                match versionIn (ProcessHelper.ProcessOutput.text output) with
+                | Ok version -> version
+                | Error why -> $"unresolved (`dotnet --version` %s{why})"
             | ProcessHelper.Failed(code, _) -> $"unresolved (`dotnet --version` exited %d{code})"
             | _ -> "unresolved (`dotnet --version` did not complete)"
         with ex ->
