@@ -599,7 +599,14 @@ let ``runProcess preserves target exit and output without pumping the caller con
             registry.KillAll()
             Assert.True(thread.Join(TimeSpan.FromSeconds 10.0), "the caller thread did not exit"))
 
-[<Theory(Timeout = SyncHangBackstopMs)>]
+/// How long an exclusive run's retirement may take to reap a child it tracks: the product
+/// gives the killed child `TerminationBudget` to exit and a kill that does not return
+/// `EscalationBudget`, and a `HangWait` covers the rest of the fold. A 5 s wait sat at the
+/// product's own `TerminationBudget` and ran out in a land gate at load 40-55 (FSHW-42).
+let private exclusiveRetireWait =
+    ProcessRegistry.TerminationBudget + ProcessRegistry.EscalationBudget + HangWait
+
+[<Theory(Timeout = 4 * SyncHangBackstopMs)>]
 [<InlineData(false)>]
 [<InlineData(true)>]
 let ``exclusive completion cannot retire before its tracked child exits`` (failWork: bool) =
@@ -665,10 +672,10 @@ let ``exclusive completion cannot retire before its tracked child exits`` (failW
         release.Set()
 
         if not failWork then
-            folded.Task.WaitAsync(TimeSpan.FromSeconds 7.0).GetAwaiter().GetResult()
+            folded.Task.WaitAsync(exclusiveRetireWait).GetAwaiter().GetResult()
 
         Assert.True(
-            SpinWait.SpinUntil((fun () -> not (host.AnyPluginBusy())), TimeSpan.FromSeconds 5.0),
+            SpinWait.SpinUntil((fun () -> not (host.AnyPluginBusy())), exclusiveRetireWait),
             "completion fold must actually retire before child lifetime is inspected"
         )
 
