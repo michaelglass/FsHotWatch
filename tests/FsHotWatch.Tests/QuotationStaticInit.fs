@@ -1,4 +1,5 @@
-/// This assembly's xUnit pipeline startup: isolates the shared cache and state homes,
+/// This assembly's xUnit pipeline startup: isolates the shared cache and state homes, puts
+/// the test runtime's muxer first on PATH (`RuntimeDotnet`),
 /// runs the quotation warm-up (`QuotationWarmup`) once on one thread before xUnit
 /// starts running test classes in parallel, and in a traced run installs the recorder
 /// for sources the compiler service reads itself.
@@ -12,6 +13,8 @@ type QuotationStaticInitStartup() =
         member _.StartAsync(_diagnosticMessageSink) =
             // Before anything a test can start resolves a cache or state home.
             UserHomeIsolation.install ()
+            // Before any test starts a `dotnet`: the runtime's muxer, not a heavy-run shim (FSHW-24).
+            RuntimeDotnet.install ()
             QuotationWarmup.initialise () |> ignore
             QuotationWarmup.ran <- true
             // The one pipeline startup this assembly may have also installs, in a traced

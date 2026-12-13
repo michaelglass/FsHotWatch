@@ -30,6 +30,9 @@
     <!-- Before QuotationStaticInit: its pipeline startup installs the traced-run FCS
          read recorder this defines. -->
     <Compile Include="TraceFcsReads.fs" />
+    <!-- Before QuotationStaticInit: its pipeline startup puts the test runtime's muxer
+         first on PATH, so no test's dotnet child queues behind a heavy-run shim (FSHW-24). -->
+    <Compile Include="RuntimeDotnet.fs" />
     <!-- Registers the xUnit pipeline startup that initialises FSharp.Core's
          quotation statics on one thread before tests run in parallel. See the file. -->
     <Compile Include="QuotationWarmup.fs" />
@@ -47,6 +50,7 @@
          that watches a directory. -->
     <Compile Include="WatchedDir.fs" />
     <Compile Include="TestHelpersTests.fs" />
+    <Compile Include="RuntimeDotnetTests.fs" />
     <Compile Include="TestRootTests.fs" />
     <Compile Include="TraceFcsReadsTests.fs" />
     <Compile Include="HangEvidence.fs" />
