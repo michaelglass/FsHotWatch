@@ -27,7 +27,8 @@ let private library =
 // A record, a union, an inline function (optimization data), an incomplete match (whose
 // failure names this file's absolute path in a method body) and a query, whose quotation
 // `fsc` stores as static data naming this file's absolute path, sized by a value type of
-// its own (AUTOMATION-1582).
+// its own (AUTOMATION-1582). And a reflected definition, whose quotation `fsc` pickles into a
+// `ReflectedDefinitions` resource naming this file's absolute path (FSHW-8).
 let private source =
     """module Lib.A
 
@@ -39,6 +40,8 @@ let describe (shape: Shape) =
     | Circle r -> $"circle {r}"
 let points = [ { X = 1; Y = 2 } ]
 let near = query { for p in points do where (p.X > 0); select p.Y }
+[<ReflectedDefinition>]
+let reflected (p: Point) = p.X + p.Y
 """
 
 let private build clock (root: string) =

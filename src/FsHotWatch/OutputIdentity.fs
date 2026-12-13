@@ -13,9 +13,10 @@
 ///     rank, and no file position (a method's or field's RVA, a resource's offset). The
 ///     value types `fsc` declares only to size a quotation's static data are left out:
 ///     their size is the length of a path (AUTOMATION-1582);
-///   * every manifest resource by name, an F# one inflated where it is compressed, with
-///     each occurrence of the checkout root replaced by a placeholder and the length that
-///     precedes it in the F# pickle re-stated without the root.
+///   * every manifest resource by name, an F# one (signature, optimization or reflected
+///     definitions data) inflated where it is compressed, with each occurrence of the
+///     checkout root replaced by a placeholder and the length that precedes it in the F#
+///     pickle re-stated without the root.
 /// It does not hash method bodies, the `#US` heap they alone read, or the PE and debug
 /// headers: a check reads none of them, and each carries a path or a position that moves
 /// with one. A file that is not a managed assembly keeps its plain content hash.
@@ -226,9 +227,15 @@ let private inflate (bytes: byte[]) =
     deflate.CopyTo output
     output.ToArray()
 
+/// A resource `fsc` pickles, whose strings may name the checkout: the signature and
+/// optimization data, and the quotations of `[<ReflectedDefinition>]` members, which carry
+/// each one's source file by absolute path in a `DebugRange` (FSHW-8). The quotation
+/// pickler writes a string's length as the F# pickler writes an int, so one normalization
+/// serves all three.
 let private isFSharpResource (name: string) =
     name.StartsWith("FSharpSignature", StringComparison.Ordinal)
     || name.StartsWith("FSharpOptimization", StringComparison.Ordinal)
+    || name.StartsWith("ReflectedDefinitions", StringComparison.Ordinal)
 
 /// What a resource of the assembly's own contributes: an F# one inflated where it is
 /// compressed and normalized under each root, longest first; any other as it is.
