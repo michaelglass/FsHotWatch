@@ -1314,6 +1314,19 @@ let RealCheckWaitMs = 30_000
 [<Literal>]
 let RealCheckTestCapMs = 120_000
 
+/// A wait for a test daemon's scan to reach a stage (its preprocessors, its end). Before
+/// that the scan is in-process work with no product bound, and a worker tab at load 30+
+/// held it past 40 s (FSHW-32). A wait on it also ends the moment the scan stops, so only
+/// a scan still running meets this bound.
+[<Literal>]
+let ScanProgressWaitMs = 150_000
+
+/// The xUnit cap for a test that makes one `ScanProgressWaitMs` wait and up to four
+/// `HangWaitMs` waits around it (the child's exit, the held work's return, the reap, the
+/// temp directory's teardown).
+[<Literal>]
+let ScanProgressTestCapMs = 300_000
+
 // ----------------------------------------------------------------------------
 // Gated shell fixtures: a child that waits for the test, and stops waiting on its own.
 //

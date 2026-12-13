@@ -4,6 +4,7 @@ open System
 open System.Diagnostics
 open System.IO
 open System.Threading
+open System.Threading.Tasks
 open Xunit
 open FsHotWatch.Daemon
 open FsHotWatch.Tests.TestHelpers
@@ -27,8 +28,13 @@ open FsHotWatch.Tests.TestHelpers
 /// (`Process.Start` then `ProcessRegistry.track`), from whatever context the
 /// daemon runs preprocessors in, and then HOLDS the preprocessor open until the
 /// test releases it: the child must be observed while its work is still active.
+///
+/// `startDelay` holds the first call before it spawns, as a loaded box holds the scan
+/// before it reaches its preprocessors.
+[<WallClock("simulated work: the start delay stands in for a scan slowed by a loaded box; the test awaits the preprocessor's entry by event, never by the delay")>]
 type private ChildSpawningPreprocessor
-    (entered: ManualResetEventSlim, release: ManualResetEventSlim, returned: ManualResetEventSlim) =
+    (entered: ManualResetEventSlim, release: ManualResetEventSlim, returned: ManualResetEventSlim, startDelay: TimeSpan)
+    =
     let spawned = ResizeArray<Process>()
     // Claimed and tested in one step: the daemon may run preprocessors from a scan and a
     // change batch at the same time, and only the first call may spawn.
@@ -50,6 +56,8 @@ type private ChildSpawningPreprocessor
                     first)
 
             if first then
+                // FSHW-WAIT-001 ok: simulated work, a scan slowed by load; the test awaits `entered`.
+                Thread.Sleep startDelay
                 let psi = ProcessStartInfo("sleep", "120")
                 psi.UseShellExecute <- false
                 let p = Process.Start(psi)
@@ -98,6 +106,23 @@ let private withSpawningDaemon (preprocessor: ChildSpawningPreprocessor) (body: 
         daemon.RegisterPreprocessor(preprocessor)
         body daemon)
 
+/// What a wait on the scan reports when the scan outlives `ScanProgressWaitMs`: the scan
+/// is slow or hung, which says nothing about reaping.
+let private scanStillRunning (stage: string) =
+    TimeoutException
+        $"the daemon's scan was still running after %d{ScanProgressWaitMs} ms and had not %s{stage}: a slow or hung scan, not a reaping failure"
+
+/// Wait for the preprocessor to start its child while `scan` runs. A scan that ends first
+/// never ran it: that fails at once, saying how the scan ended.
+let private awaitPreprocessorEntry (entered: ManualResetEventSlim) (scan: Task<unit>) =
+    WaitHandle.WaitAny([| entered.WaitHandle; (scan :> IAsyncResult).AsyncWaitHandle |], ScanProgressWaitMs)
+    |> ignore
+
+    if not entered.IsSet then
+        match daemonStopped scan () with
+        | Some how -> failwith $"the daemon's scan ended without its preprocessor starting a child: %s{how}"
+        | None -> raise (scanStillRunning "reached its preprocessor")
+
 /// Reap every child the fixture preprocessor started, through the handles it kept.
 let private reapSpawned (preprocessor: ChildSpawningPreprocessor) =
     for child in preprocessor.Spawned do
@@ -109,19 +134,24 @@ let private reapSpawned (preprocessor: ChildSpawningPreprocessor) =
         finally
             child.Dispose()
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = ScanProgressTestCapMs)>]
 let ``a child a finished scan left running is reaped before the scan retires`` () =
     // Released up front: the preprocessor returns at once, leaving its child running,
     // and the scan runs to the end.
     use entered = new ManualResetEventSlim(false)
     use release = new ManualResetEventSlim(true)
     use returned = new ManualResetEventSlim(false)
-    let preprocessor = ChildSpawningPreprocessor(entered, release, returned)
+
+    let preprocessor =
+        ChildSpawningPreprocessor(entered, release, returned, TimeSpan.Zero)
 
     try
         withSpawningDaemon preprocessor (fun daemon ->
             // Dispatch through the daemon's OWN scan machinery — not the test thread.
-            Async.RunSynchronously(daemon.ScanAll(), timeout = 40000)
+            let scan = Async.StartAsTask(daemon.ScanAll())
+
+            if not (scan.Wait ScanProgressWaitMs) then
+                raise (scanStillRunning "finished")
 
             // The scan runs in a child-process scope of its own. Its receipt settles only
             // after that scope has established that every child it tracked has exited.
@@ -133,23 +163,25 @@ let ``a child a finished scan left running is reaped before the scan retires`` (
     finally
         reapSpawned preprocessor
 
-[<Fact(Timeout = 60000)>]
-let ``a child spawned by active daemon work is tracked and reaped on shutdown`` () =
+/// The child the scan's preprocessor spawns while the test holds it open is tracked, and
+/// daemon shutdown reaps it. `startDelay` holds the preprocessor before it spawns.
+let private activeWorkChildIsReaped (startDelay: TimeSpan) =
     use entered = new ManualResetEventSlim(false)
     use release = new ManualResetEventSlim(false)
     use returned = new ManualResetEventSlim(false)
-    let preprocessor = ChildSpawningPreprocessor(entered, release, returned)
+    let preprocessor = ChildSpawningPreprocessor(entered, release, returned, startDelay)
 
     try
         withSpawningDaemon preprocessor (fun daemon ->
             // Dispatch through the daemon's OWN scan machinery — not the test thread.
             //
             // The scan's own receipt is not what this test is about. What must settle is the
-            // preprocessor call the test is holding open.
-            Async.StartAsTask(daemon.ScanAll()) |> ignore
+            // preprocessor call the test is holding open; the receipt only says whether the
+            // scan stopped before making that call.
+            let scan = Async.StartAsTask(daemon.ScanAll())
 
             try
-                Assert.True(entered.Wait(TimeSpan.FromSeconds 40.0), "the daemon's preprocessor must start its child")
+                awaitPreprocessorEntry entered scan
                 let child = Assert.Single(preprocessor.Spawned)
                 Assert.False(child.HasExited)
 
@@ -169,3 +201,13 @@ let ``a child spawned by active daemon work is tracked and reaped on shutdown`` 
                     Assert.True(returned.Wait(HangWait), "the held preprocessor must return once released"))
     finally
         reapSpawned preprocessor
+
+[<Fact(Timeout = ScanProgressTestCapMs)>]
+let ``a child spawned by active daemon work is tracked and reaped on shutdown`` () =
+    activeWorkChildIsReaped TimeSpan.Zero
+
+/// What a loaded worker tab does to the scan (FSHW-32): it reaches the preprocessor after
+/// the 40 s the test once allowed. A slow scan is not a reaping failure, so the test waits.
+[<Fact(Timeout = ScanProgressTestCapMs)>]
+let ``a scan that reaches its preprocessor late still has its child reaped`` () =
+    activeWorkChildIsReaped (TimeSpan.FromSeconds 45.0)
