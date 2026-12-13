@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.130 - 2026-12-13
+
+- fix: a fresh checkout of a tree another checkout already analysed no longer demands a live check of every test
+  project (FSHW-6). An analysis record of a file outside the checkout (xUnit's `DefaultRunnerReporters.fs`, compiled
+  from the NuGet cache into every xUnit v3 test project) was keyed by its path relative to the checkout root, so a
+  checkout at another depth (a pool workspace beside the main one) never found it. Test-prune then demanded a live check
+  of that last file, which type-checks the whole project in FCS. The key now names a file outside the root by its
+  absolute path, as the record already names its paths; a file under the root keeps its repository-relative key, so
+  no record filed under the root is re-keyed.
+
 ## 0.13.0-alpha.129 - 2026-12-01
 
 - Box baseline: a file added since T is covered by the working tree

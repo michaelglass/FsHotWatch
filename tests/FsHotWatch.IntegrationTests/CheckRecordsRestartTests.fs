@@ -330,3 +330,130 @@ let ``a file compiled into three projects of one tier is replayed after a restar
         // checked, unpublished, in the other two projects, so each has its own record and
         // the Lib.fs after it there is keyed by it (AUTOMATION-1606): 9 replays, no FCS check.
         assertTallyWith 2 (9, 0) log found |> ignore)
+
+[<Fact(Timeout = 900000)>]
+let ``a fresh checkout of the same tree replays every file from the records another checkout filed`` () =
+    // FSHW-6. A pool workspace (a jj workspace, a git worktree) starts with an empty `.fshw/`,
+    // so its first daemon is cold however warm the repository's other checkouts are. Check
+    // records are filed in the box-wide store under keys that name no checkout path
+    // (AUTOMATION-1478), so a second checkout of the same tree must answer its scan from the
+    // records the first one filed: no check in FCS, and no plugin demanding one because its
+    // own task cache, which lives in the fresh `.fshw/`, holds no answer.
+    let clock = budget ()
+
+    withTempDir "fshw-check-records-checkout" (fun root ->
+        prepare clock root |> ignore
+
+        let first, firstLog =
+            withDaemonOutput true clock root (fun cli -> check clock root cli)
+
+        assertGreen first
+        let _, startedFirst, _ = tally firstLog
+        Assert.True(startedFirst >= 3, firstLog)
+        Assert.NotEmpty(checkRecordsOnFile clock root)
+
+        withTempDir "fshw-check-records-sibling" (fun parent ->
+            let sibling = Path.Combine(parent, "sibling")
+            git clock root [ "worktree"; "add"; "--quiet"; "--detach"; sibling; "HEAD" ]
+
+            let second, secondLog =
+                withDaemonOutput true clock sibling (fun cli -> check clock sibling cli)
+
+            assertGreen second
+            let _, _, firstVerdict = first
+            let _, _, secondVerdict = second
+            Assert.Equal<(string * string) list>(outcomes firstVerdict, outcomes secondVerdict)
+            assertTally (4, 0) secondLog (tally secondLog) |> ignore))
+
+[<Fact(Timeout = 900000)>]
+let ``a fresh checkout replays the files after a quotation fixture whose library has reflected definitions`` () =
+    // FSHW-8. Intelligence's pool workspaces missed every record "behind" the same early files
+    // (tests/Shared/QuotationRuntimeFixture.fs, first in its test projects) on every cold daemon.
+    // A library with a `[<ReflectedDefinition>]` member pickles its quotation, naming its source
+    // file by absolute path, into a `ReflectedDefinitions` resource. The library's output identity
+    // hashed that resource raw, so it named the checkout, and every file of each project
+    // referencing the library was keyed by a `project-outputs` no other checkout shares: the first
+    // file missed and every file after it was unknown behind it.
+    let clock = budget ()
+
+    withTempDir "fshw-check-records-quoted" (fun root ->
+        let quoted = Path.Combine(root, "src", "Quoted")
+        Directory.CreateDirectory quoted |> ignore
+
+        File.WriteAllText(
+            Path.Combine(quoted, "Quoted.fsproj"),
+            """<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Lib.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+  </ItemGroup>
+</Project>
+"""
+        )
+
+        File.WriteAllText(
+            Path.Combine(quoted, "Lib.fs"),
+            "module Quoted.Lib\n[<ReflectedDefinition>]\nlet doubled (x: int) = x * 2\n"
+        )
+
+        Directory.CreateDirectory(Path.Combine(root, "tests", "Shared")) |> ignore
+
+        File.WriteAllText(
+            Path.Combine(root, "tests", "Shared", "QuotationFixture.fs"),
+            "module Shared.QuotationFixture\nlet evaluated () = Quoted.Lib.doubled 1\n"
+        )
+
+        let directory = prepare clock root
+        let replay = Path.Combine(directory, "Replay.fsproj")
+
+        File.WriteAllText(
+            replay,
+            File
+                .ReadAllText(replay)
+                .Replace(
+                    """    <Compile Include="Value.fs" />""",
+                    """    <Compile Include="../Shared/QuotationFixture.fs" Link="QuotationFixture.fs" />
+    <Compile Include="Value.fs" />"""
+                )
+                .Replace(
+                    "</Project>",
+                    """  <ItemGroup>
+    <ProjectReference Include="../../src/Quoted/Quoted.fsproj" />
+  </ItemGroup>
+</Project>"""
+                )
+        )
+
+        commit clock root "a test project whose first file is behind a library with reflected definitions"
+
+        let first, firstLog =
+            withDaemonOutput true clock root (fun cli -> check clock root cli)
+
+        assertGreen first
+        let _, startedFirst, _ = tally firstLog
+        Assert.True(startedFirst >= 5, firstLog)
+
+        // A sibling whose path differs in length too, so every pickled length before it moves.
+        withTempDir "fshw-check-records-quoted-sibling" (fun parent ->
+            let sibling = Path.Combine(parent, "sibling-" + String.replicate 40 "w")
+            git clock root [ "worktree"; "add"; "--quiet"; "--detach"; sibling; "HEAD" ]
+            // Built before its daemon starts, as the first checkout was when it filed: a check
+            // made while Quoted.dll is still missing types against Quoted's sources, an input
+            // the first checkout never filed a record for, and that race is not this case.
+            let code, text =
+                run clock sibling "dotnet" [ "build"; "tests/Replay/Replay.fsproj"; "--disable-build-servers" ]
+
+            Assert.True((code = 0), text)
+
+            let second, secondLog =
+                withDaemonOutput true clock sibling (fun cli -> check clock sibling cli)
+
+            assertGreen second
+            // Quoted's Lib.fs, then Replay's QuotationFixture.fs, Value.fs, Middle.fs, Tests.fs and
+            // the package's DefaultRunnerReporters.fs: every one replayed, none checked in FCS.
+            assertTally (6, 0) secondLog (tally secondLog) |> ignore))

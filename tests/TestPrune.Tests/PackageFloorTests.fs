@@ -47,9 +47,23 @@ let private writePackage directory (id: string) (dependencies: (string * string)
 </metadata></package>"""
     )
 
+// The muxer of the runtime this test runs on (…/shared/Microsoft.NETCore.App/<v>/ → three levels
+// up), not the `dotnet` first on PATH: a factory worker's PATH leads with the heavy-run shim, which
+// writes its admission line to the stderr these tests assert is empty (FSHW-20).
+let private dotnetMuxer () =
+    let executable =
+        if OperatingSystem.IsWindows() then
+            "dotnet.exe"
+        else
+            "dotnet"
+
+    Path.GetFullPath(
+        Path.Combine(Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", executable)
+    )
+
 let private runCheck propsPath packageDir =
     let root = repoRoot ()
-    let start = ProcessStartInfo("dotnet")
+    let start = ProcessStartInfo(dotnetMuxer ())
     start.WorkingDirectory <- root
     start.UseShellExecute <- false
     start.RedirectStandardOutput <- true
@@ -154,7 +168,7 @@ let ``the package floor check runs in mise ci and GitHub CI`` () =
     let command = "dotnet fsi scripts/check-package-floors.fsx -- pack"
     let workflowRunsCheck = workflow.Contains command
 
-    // `mise run ci`'s command is CI's lint step plus the integration suite (CiParityTests), so the
+    // `mise run ci`'s command is CI's confirm job plus the integration suite (CiParityTests), so the
     // check rides in that command rather than in `depends`.
     let ciTask =
         mise.Split('\n')

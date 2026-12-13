@@ -25,15 +25,36 @@ type Ending =
     /// The action threw.
     | Threw of message: string
 
-/// The run's trigger: what the caller named in `FSHW_RUN_TRIGGER`, else the verb's own
-/// (`check` → check, `confirm` → gate). A name this build does not know is not a trigger.
-let triggerOf (getEnv: string -> string) (command: Verdict.Command) : Trigger =
-    let named =
-        match getEnv Trigger.EnvVar with
-        | null -> None
-        | text -> Trigger.tryParse (text.Trim().ToLowerInvariant())
+/// What the process that started the run said about it: the trigger it named in
+/// `FSHW_RUN_TRIGGER` and the wait it reported in `FSHW_QUEUE_WAIT_MS`. Read once, where
+/// the CLI starts the run, and handed to the bracket (FSHW-15): read inside the bracket, a
+/// test host started by a gate inherited `FSHW_RUN_TRIGGER=gate` and recorded the checks
+/// its tests drive as the gate's.
+type Caller =
+    {
+        /// `None` when the caller named no trigger this build knows: the verb's own applies.
+        Trigger: Trigger option
+        /// `None` when the caller reported no wait.
+        WaitMs: int64 option
+    }
 
-    match named, command with
+module Caller =
+    /// The caller as the environment names it. A name this build does not know is not a
+    /// trigger.
+    let ofEnvironment (getEnv: string -> string) : Caller =
+        { Trigger =
+            match getEnv Trigger.EnvVar with
+            | null -> None
+            | text -> Trigger.tryParse (text.Trim().ToLowerInvariant())
+          WaitMs = QueueWait.callerOf getEnv }
+
+    /// A caller that named nothing: the verb's own trigger, no reported wait.
+    let unnamed: Caller = { Trigger = None; WaitMs = None }
+
+/// The run's trigger: what the caller named, else the verb's own (`check` → check,
+/// `confirm` → gate).
+let triggerOf (caller: Caller) (command: Verdict.Command) : Trigger =
+    match caller.Trigger, command with
     | Some trigger, _ -> trigger
     | None, Verdict.Check -> Trigger.Check
     | None, Verdict.Confirm -> Trigger.Gate
@@ -239,14 +260,20 @@ let recordKilled (repoRoot: string) (now: DateTime) : unit =
             | Error why -> Logging.warn "runs" $"could not record a killed run in %s{RelativePath}: %s{why}"
 
 /// Append this invocation's record. Never throws: a run must not fail over its record.
-let record (repoRoot: string) (command: Verdict.Command) (invocation: Verdict.Invocation) (ending: Ending) : unit =
+let record
+    (repoRoot: string)
+    (caller: Caller)
+    (command: Verdict.Command)
+    (invocation: Verdict.Invocation)
+    (ending: Ending)
+    : unit =
     try
         let finished =
             build
                 repoRoot
                 Environment.MachineName
-                (triggerOf Environment.GetEnvironmentVariable command)
-                (QueueWait.callerOf Environment.GetEnvironmentVariable)
+                (triggerOf caller command)
+                caller.WaitMs
                 command
                 invocation
                 DateTime.UtcNow

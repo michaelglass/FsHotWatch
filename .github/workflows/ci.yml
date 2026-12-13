@@ -36,62 +36,96 @@ jobs:
       # all of them (MTP also refuses a run given both). The workflow's test step runs every
       # tests/**/*.Tests.fsproj and checks every coverage-ratchet-*.json: FsHotWatch,
       # TestPrune and TestPrune.Trace.
-      # `confirm --run-once` runs the FULL suite and confirms `check` told the truth,
-      # and that is what CI runs — not `check` itself.
-      #
-      # The difference is the whole point. `check` keeps impact filtering: it answers
-      # "did my change break anything it plausibly touches?", which is a latency
-      # optimization for the inner dev loop. `confirm` answers "is the suite green?",
-      # which is a correctness claim, and it will not make that claim from a filtered
-      # run: it disables impact filtering, RUNS the full suite (forcing it if the scan
-      # did not already provoke one), and refuses a green verdict — exit 3,
-      # `UnearnedScope` — from anything less. See -117.
-      #
-      # WHY THIS IS NOT MERELY COSMETIC. CI used to run `check --run-once`, and it
-      # happened to run the whole suite anyway, because a CI checkout starts with a
-      # COLD impact DB and a cold DB selects everything. That is an accident of the
-      # environment, not a property of the tool: cache the `.fshw` state between runs,
-      # restore the DB, or optimise CI at all, and the same green would silently start
-      # coming from a SUBSET, with nothing in the output to say so. `confirm` makes the
-      # full-suite scope a checked precondition of the exit code instead of a lucky
-      # side effect — and `--run-once` is what makes it reachable here at all, since it
-      # is the only path that needs no daemon.
-      #
-      # NOTE ON "FULL SUITE": it means every test project `.fshw.json` knows about,
-      # which today is FsHotWatch.Tests, FsHotWatch.Bench.Tests, TestPrune.Tests and
-      # TestPrune.Trace.Tests: TestPrune is gated by fshw built from this source, not by a
-      # released pin (AUTOMATION-1367). FsHotWatch.IntegrationTests is in the
-      # solution and is DECLARED OUT of that scope — `.fshw.json`'s `tests.excluded`
-      # carries the project and the reason, the config load prints it, and the verdict
-      # records it under `scope.excluded`. Since an unlisted test project became a config error, the
-      # omission cannot be silent: a solution test project that is neither gated nor excluded-with-a-reason
-      # is a `config error` and this step exits 2 before any suite runs, exactly like the
-      # analyzer-path guard below. The integration suite is NOT covered by the reusable
-      # workflow: its test step runs `tests/**/*.Tests.fsproj` only, a pattern
-      # FsHotWatch.IntegrationTests.fsproj does not match. The `integration` job below
-      # runs it.
-      #
-      # This is ALSO how the repo's own convention rules run in CI
-      # (analyzers/FsHotWatch.Rules → FSHW-CLAIM-001, FSHW-CLOCK-001): the
-      # solution build above compiles them (they are a member of FsHotWatch.slnx),
-      # and `.fshw.json` points `analyzers.paths` at their Debug bin. If that bin
-      # is missing, the daemon does NOT silently skip them — `analyzerPathFailures`
-      # raises `config error: Analyzer path(s) loaded 0 analyzers` and this step
-      # exits 2. An unloaded analyzer and a clean one must never look alike.
-      #
-      # `check-msbuild-deps` RUNS HERE, not only in `mise run ci`.
-      # `Microsoft.NET.StringTools` is a TRANSITIVE dependency of the CLI that nothing
-      # in this repo names; an unrelated bump once moved it backwards, MSBuild project
-      # loading threw for EVERY project in the consuming repository, and the CLI was
-      # published and adopted before anyone noticed. The first version of that guard was
-      # a mise `depends` entry, and mise is not what CI runs — so the guard existed and
-      # the publish path never touched it. It is a prefix on this command instead, which
-      # is the string CI actually executes, and `&&` means a downgrade stops the job
-      # before `confirm` is reached. The solution build above supplies the
-      # `FsHotWatch.Cli.deps.json` it reads. This is also what puts the guard on the
-      # PUBLISH path: the tagger requires a green run of this workflow before it will
-      # cut the tag that `release.yml` publishes from.
-      lint-cmd: 'dotnet fsi scripts/check-msbuild-deps.fsx && dotnet fsi scripts/check-package-floors.fsx -- pack && dotnet run --project src/FsHotWatch.Cli --no-build -- confirm --run-once'
+      # The Lint step runs only `check-msbuild-deps`, over the Release build the step before it
+      # made: the deps.json `release.yml` packs. The full-suite `confirm` that used to run here
+      # is the `confirm` job below (FSHW-22): the reusable workflow stops this step at 15
+      # minutes, and the confirm took 10.5 to 14.5 minutes in it on green runs before one
+      # reached the limit (run 49036671469). Its own job takes a timeout this repository sets,
+      # and runs beside this one instead of adding to its wall-clock.
+      lint-cmd: 'dotnet fsi scripts/check-msbuild-deps.fsx'
+
+  # `confirm --run-once` runs the FULL suite and confirms `check` told the truth,
+  # and that is what CI runs — not `check` itself. Its last step MUST stay identical to
+  # the confirm half of `mise run ci` (`CiParityTests` pins it).
+  #
+  # The difference is the whole point. `check` keeps impact filtering: it answers
+  # "did my change break anything it plausibly touches?", which is a latency
+  # optimization for the inner dev loop. `confirm` answers "is the suite green?",
+  # which is a correctness claim, and it will not make that claim from a filtered
+  # run: it disables impact filtering, RUNS the full suite (forcing it if the scan
+  # did not already provoke one), and refuses a green verdict — exit 3,
+  # `UnearnedScope` — from anything less. See -117.
+  #
+  # WHY THIS IS NOT MERELY COSMETIC. CI used to run `check --run-once`, and it
+  # happened to run the whole suite anyway, because a CI checkout starts with a
+  # COLD impact DB and a cold DB selects everything. That is an accident of the
+  # environment, not a property of the tool: cache the `.fshw` state between runs,
+  # restore the DB, or optimise CI at all, and the same green would silently start
+  # coming from a SUBSET, with nothing in the output to say so. `confirm` makes the
+  # full-suite scope a checked precondition of the exit code instead of a lucky
+  # side effect — and `--run-once` is what makes it reachable here at all, since it
+  # is the only path that needs no daemon.
+  #
+  # NOTE ON "FULL SUITE": it means every test project `.fshw.json` knows about,
+  # which today is FsHotWatch.Tests, FsHotWatch.Bench.Tests, TestPrune.Tests and
+  # TestPrune.Trace.Tests: TestPrune is gated by fshw built from this source, not by a
+  # released pin (AUTOMATION-1367). FsHotWatch.IntegrationTests is in the
+  # solution and is DECLARED OUT of that scope — `.fshw.json`'s `tests.excluded`
+  # carries the project and the reason, the config load prints it, and the verdict
+  # records it under `scope.excluded`. Since an unlisted test project became a config error, the
+  # omission cannot be silent: a solution test project that is neither gated nor excluded-with-a-reason
+  # is a `config error` and this job exits 2 before any suite runs, exactly like the
+  # analyzer-path guard below. The integration suite is NOT covered by the reusable
+  # workflow: its test step runs `tests/**/*.Tests.fsproj` only, a pattern
+  # FsHotWatch.IntegrationTests.fsproj does not match. The `integration` job below
+  # runs it.
+  #
+  # This is ALSO how the repo's own convention rules run in CI
+  # (analyzers/FsHotWatch.Rules → FSHW-CLAIM-001, FSHW-CLOCK-001): this job's
+  # solution build compiles them (they are a member of FsHotWatch.slnx),
+  # and `.fshw.json` points `analyzers.paths` at their Debug bin. If that bin
+  # is missing, the daemon does NOT silently skip them — `analyzerPathFailures`
+  # raises `config error: Analyzer path(s) loaded 0 analyzers` and this job
+  # exits 2. An unloaded analyzer and a clean one must never look alike.
+  #
+  # `check-msbuild-deps` RUNS HERE, not only in `mise run ci`, and in the build job's Lint step.
+  # `Microsoft.NET.StringTools` is a TRANSITIVE dependency of the CLI that nothing
+  # in this repo names; an unrelated bump once moved it backwards, MSBuild project
+  # loading threw for EVERY project in the consuming repository, and the CLI was
+  # published and adopted before anyone noticed. The first version of that guard was
+  # a mise `depends` entry, and mise is not what CI runs — so the guard existed and
+  # the publish path never touched it. It is a prefix on this command instead, which
+  # is the string CI actually executes, and `&&` means a downgrade stops the job
+  # before `confirm` is reached. This job's solution build supplies the
+  # `FsHotWatch.Cli.deps.json` it reads. This is also what puts the guard on the
+  # PUBLISH path: the tagger requires a green run of this workflow before it will
+  # cut the tag that `release.yml` publishes from.
+  confirm:
+    runs-on: ubuntu-latest
+    # The suite took 10.5 to 14.5 minutes on green runs as the build job's Lint step, and a
+    # cold build, restore and tool restore come before it here. 40 leaves room for a slow
+    # runner without letting a hung suite hold the job for the runner's six hours.
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-dotnet@v5
+        with:
+          # Same band as global.json and the build job above.
+          dotnet-version: '10.0.4xx'
+      - name: Cache NuGet packages
+        uses: actions/cache@v5
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.fsproj', '**/*.csproj', '.config/dotnet-tools.json') }}
+          restore-keys: nuget-${{ runner.os }}-
+      # jj for RepositoryIdentityTests' real-jj case, which on CI fails rather than skips
+      # when jj is missing (AUTOMATION-1025).
+      - run: bash scripts/install-jj.sh
+      - run: dotnet tool restore
+      - run: dotnet restore
+      - run: dotnet build --no-restore
+      - name: Full-suite confirm
+        run: dotnet fsi scripts/check-msbuild-deps.fsx && dotnet fsi scripts/check-package-floors.fsx -- pack && dotnet run --project src/FsHotWatch.Cli --no-build -- confirm --run-once
 
   # The end-to-end suite `.fshw.json` keeps out of the daemon's test slot (see its
   # `tests.excluded` reason). Its own job rather than a step of `build`: it runs in
