@@ -373,8 +373,8 @@ description = "Run the full-suite confirm (single pass, no daemon), then the int
 # optimization for the inner loop and not the basis for a merge decision.
 #
 # The command is two halves, and each MUST stay identical to what CI runs for it: the
-# confirm half to `lint-cmd` in .github/workflows/ci.yml, the integration half to the
-# `integration` job's test step there. A local `ci` that runs a different command from
+# confirm half to the `confirm` job's last step in .github/workflows/ci.yml, the integration
+# half to the `integration` job's test step there. A local `ci` that runs a different command from
 # the real CI is a local `ci` that can go green on work CI will reject — the drift is the
 # bug. `CiParityTests` pins both.
 #
@@ -406,7 +406,7 @@ description = "Run the full-suite confirm (single pass, no daemon), then the int
 #
 # The `check-msbuild-deps` prefix is here, in the COMMAND, rather than in `depends`
 # below: `depends` is a mise concept and remote CI does not run mise — it runs the
-# confirm string (ci.yml's `lint-cmd`). Hung off `depends` alone the guard fired only
+# confirm string (the last step of ci.yml's `confirm` job). Hung off `depends` alone the guard fired only
 # when a human ran `mise run ci`, which is not the path a package reaches NuGet by.
 run = "bash scripts/ci-halves.sh 'dotnet fsi scripts/check-msbuild-deps.fsx && dotnet fsi scripts/check-package-floors.fsx -- pack && dotnet run --project src/FsHotWatch.Cli --no-build -- confirm --run-once' 'dotnet test --project tests/FsHotWatch.IntegrationTests/FsHotWatch.IntegrationTests.fsproj --no-build'"
 # `sync-docs-check`: the examples are compiled (they are members of FsHotWatch.slnx),
@@ -420,7 +420,7 @@ run = "bash scripts/ci-halves.sh 'dotnet fsi scripts/check-msbuild-deps.fsx && d
 depends = ["compile", "lint-project", "tp-example-build", "sync-docs-check", "check-commit-messages", "fantomas-check"]
 
 [tasks.ci-linux]
-description = "Run GitHub Actions' CI jobs (build, integration, lint-project) in a local Linux container. Required before every push to main."
+description = "Run GitHub Actions' CI jobs (every job ci.yml defines or calls) in a local Linux container. Required before every push to main."
 # `ci` above runs on THIS machine, which is macOS for every maintainer here, and every
 # FsHotWatch CI red inspected 2026-10-05..28 (14 runs) passed on macOS and failed only on
 # GitHub's Linux runner: Linux coverage floors, a real-process test, wall-clock and

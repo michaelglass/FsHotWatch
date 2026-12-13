@@ -3,7 +3,7 @@
 #
 #   bash scripts/ci-halves.sh '<confirm command>' '<integration command>'
 #
-# The two commands are CI's own, verbatim: the build job's `lint-cmd` and the `integration`
+# The two commands are CI's own, verbatim: the `confirm` job's last step and the `integration`
 # job's test step in .github/workflows/ci.yml. mise.toml passes them in, and CiParityTests
 # pins them to that file, so this script only orders and reports; it never restates either.
 #
