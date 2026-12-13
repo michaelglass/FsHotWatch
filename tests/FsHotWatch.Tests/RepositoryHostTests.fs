@@ -140,7 +140,7 @@ let private sessionCall (host: RepositoryHost) (id: SessionId) =
 // Attaching
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``two worktrees attach as two sessions, each routed to its own daemon`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -166,7 +166,7 @@ let ``two worktrees attach as two sessions, each routed to its own daemon`` () =
         test <@ roots = List.sort [ fx.Primary.Root.Value; fx.Secondary.Root.Value ] @>
         test <@ listed["hostPid"].GetValue<int>() = Environment.ProcessId @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``status --repository carries each session's own admission counts`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         attachVia host (requestFrom fx.Primary "a") |> attachedId |> ignore
@@ -215,7 +215,7 @@ let ``status --repository carries each session's own admission counts`` () =
                 |> Map.forall (fun root granted -> before[root] <= granted && granted <= after[root])
             @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``status --repository carries each session's own publication counts`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         attachVia host (requestFrom fx.Primary "a") |> attachedId |> ignore
@@ -257,7 +257,7 @@ let ``status --repository carries each session's own publication counts`` () =
 // AUTOMATION-681 slice 3 (ADR-045): each session owns its snapshot epoch. A's saves advance
 // A's epoch and manifest only, B's stay where they were, and each save hashes exactly the
 // files its cohort carried.
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a session's saves advance only its own snapshot epoch`` () =
     let callbacks =
         System.Collections.Concurrent.ConcurrentDictionary<string, Events.FileChangeKind -> unit>()
@@ -288,10 +288,7 @@ let ``a session's saves advance only its own snapshot epoch`` () =
         let rootB = fx.Secondary.Root.Value
 
         Assert.True(
-            SpinWait.SpinUntil(
-                (fun () -> callbacks.ContainsKey rootA && callbacks.ContainsKey rootB),
-                TimeSpan.FromSeconds 10.0
-            ),
+            SpinWait.SpinUntil((fun () -> callbacks.ContainsKey rootA && callbacks.ContainsKey rootB), HangWait),
             "each session must build its watcher"
         )
 
@@ -311,7 +308,7 @@ let ``a session's saves advance only its own snapshot epoch`` () =
                 (fun () ->
                     session.Daemon.Snapshot().Epoch = SnapshotEpoch.SnapshotEpoch epoch
                     && not session.Daemon.Host.WorkSnapshot.IsBusy),
-                TimeSpan.FromSeconds 15.0
+                HangWait
             )
 
         let epochOf (session: WorktreeSession) =
@@ -373,7 +370,7 @@ let ``a session's saves advance only its own snapshot epoch`` () =
         test <@ reported[rootA] = (2L, sa.Daemon.Snapshot().Id) @>
         test <@ reported[rootB] = (1L, sb.Daemon.Snapshot().Id) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a claimed root that does not resolve is refused, and starts nothing`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let request =
@@ -399,7 +396,7 @@ let private unwritable (path: string) =
     if opens then
         Assert.Skip "this process opens any file for writing (running as root)"
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a lock file that cannot be opened is an error, not another holder`` () =
     if OperatingSystem.IsWindows() then
         Assert.Skip "POSIX permissions"
@@ -424,7 +421,7 @@ let ``a lock file that cannot be opened is an error, not another holder`` () =
             |> ignore)
         |> ignore)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``attaching again with the same configuration rejoins the same session`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let first = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -433,7 +430,7 @@ let ``attaching again with the same configuration rejoins the same session`` () 
         | AttachedReply(again, AttachDisposition.Rejoined, _) -> test <@ again = first @>
         | other -> failwith $"%A{other}")
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a changed configuration reloads that session as a new incarnation, and the old one is void`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let oldA = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -466,7 +463,7 @@ let private assertSiblingUntouched (host: RepositoryHost) (b: SessionId) (daemon
     test <@ obj.ReferenceEquals((host.Registry.TryGet b).Value.Daemon, daemonB) @>
     test <@ not (host.Registry.TryGet b).Value.Ended.IsCompleted @>
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a client from a different binary is refused, and the attached session is untouched`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let b = attachedId (attachVia host (requestFrom fx.Secondary "b"))
@@ -486,7 +483,7 @@ let ``a client from a different binary is refused, and the attached session is u
         test <@ host.Registry.TryGetWorktree fx.Primary.Worktree |> Option.isNone @>
         assertSiblingUntouched host b daemonB)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a client speaking another protocol version is refused before anything else is read`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let b = attachedId (attachVia host (requestFrom fx.Secondary "b"))
@@ -500,7 +497,7 @@ let ``a client speaking another protocol version is refused before anything else
 
         assertSiblingUntouched host b daemonB)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a worktree of another repository is refused`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         withTempDir "other-repo" (fun other ->
@@ -508,7 +505,7 @@ let ``a worktree of another repository is refused`` () =
             let reply = attachVia host (requestFrom (resolved other) "x")
             test <@ refusalKind reply = "wrong-repository" @>))
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``an unreadable attach request is answered with a refusal, not silence`` () =
     withHost settingsFor daemonFactory (fun _ host ->
         match decodeResponse (host.Handlers.Attach "{\"schema\":\"fshw.attach\",\"protocol\":2}") with
@@ -519,7 +516,7 @@ let ``an unreadable attach request is answered with a refusal, not silence`` () 
 // Refusals that leave a worktree on its own daemon
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a client whose MSBuild environment differs is refused, and nothing is taken`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let request =
@@ -533,7 +530,7 @@ let ``a client whose MSBuild environment differs is refused, and nothing is take
         use relock = (tryLockWorktree fx.Primary.Root.Value).Value
         test <@ not (File.Exists(HostSessionRecord.path fx.Primary.Root.Value)) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a worktree selecting another SDK is refused, and nothing is taken`` () =
     let settings fx =
         { settingsFor fx with
@@ -555,7 +552,7 @@ let ``a worktree selecting another SDK is refused, and nothing is taken`` () =
 // T9: the host and a worktree's own daemon never serve one worktree at once
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a worktree whose own daemon holds its lock is refused, naming that daemon`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         // What `fshw start` holds for a per-worktree daemon's lifetime.
@@ -567,9 +564,10 @@ let ``a worktree whose own daemon holds its lock is refused, naming that daemon`
         test <@ AttachRefusal.fallsBackToOwnDaemon (refusalKind reply) @>
         test <@ host.Registry.TryGetWorktree fx.Primary.Worktree |> Option.isNone @>)
 
-[<Fact(Timeout = 60000)>]
-let ``a worktree the host serves cannot be locked by its own daemon, and says who serves it`` () =
-    withHost settingsFor daemonFactory (fun fx host ->
+/// The host serves the primary through a session `factory` builds: its own daemon cannot
+/// lock the worktree, and the record names the host.
+let private servedWorktreeIsNotLockable (factory: SessionFactory) =
+    withHost settingsFor factory (fun fx host ->
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
         test <@ tryLockWorktree fx.Primary.Root.Value |> Option.isNone @>
 
@@ -581,7 +579,25 @@ let ``a worktree the host serves cannot be locked by its own daemon, and says wh
                       Session = a }
             @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
+let ``a worktree the host serves cannot be locked by its own daemon, and says who serves it`` () =
+    servedWorktreeIsNotLockable daemonFactory
+
+/// `daemonFactory`, held before it builds the daemon: a session build a loaded box stalls.
+[<WallClock("simulated work: the hold stands in for a session build slowed by a loaded box; the attach that waits on it is synchronous, so only the test's cap can end it")>]
+let private slowDaemonFactory (hold: TimeSpan) : SessionFactory =
+    fun spec ->
+        // FSHW-WAIT-001 ok: simulated work, a session build slowed by load; the attach returns after it.
+        Thread.Sleep hold
+        daemonFactory spec
+
+[<Fact(Timeout = HostedSessionTestCapMs)>]
+let ``a worktree the host serves cannot be locked by its own daemon, even when its session took past 60 s to build``
+    ()
+    =
+    servedWorktreeIsNotLockable (slowDaemonFactory (TimeSpan.FromSeconds 65.0))
+
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a detached session hands its worktree back: lock released, record gone`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -589,7 +605,7 @@ let ``a detached session hands its worktree back: lock released, record gone`` (
         use relock = (tryLockWorktree fx.Primary.Root.Value).Value
         test <@ not (File.Exists(HostSessionRecord.path fx.Primary.Root.Value)) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a record naming a dead host is stale`` () =
     withRepository (fun fx ->
         let dead =
@@ -655,7 +671,7 @@ let ``processAlive tells a live pid from a gone one`` () =
 // Sessions that cannot start, or have not yet begun serving
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a session that cannot be built is refused, and its worktree is handed back`` () =
     withHost settingsFor (fun _ -> invalidOp "no projects discovered") (fun fx host ->
         let reply = attachVia host (requestFrom fx.Primary "a")
@@ -665,7 +681,7 @@ let ``a session that cannot be built is refused, and its worktree is handed back
         use relock = (tryLockWorktree fx.Primary.Root.Value).Value
         test <@ not (File.Exists(HostSessionRecord.path fx.Primary.Root.Value)) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a call for a session the host never had is refused as unknown`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let never =
@@ -680,7 +696,7 @@ let ``a call for a session the host never had is refused as unknown`` () =
                 | _ -> false
             @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a call for a session that has not begun serving is refused once the bound passes`` () =
     withRepository (fun fx ->
         let neverServes: SessionRun =
@@ -700,7 +716,7 @@ let ``a call for a session that has not begun serving is refused once the bound 
                 | _ -> false
             @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a configuration change the host sees ends that session, and only that one`` () =
     let reload = Collections.Concurrent.ConcurrentDictionary<string, unit -> unit>()
 
@@ -717,14 +733,14 @@ let ``a configuration change the host sees ends that session, and only that one`
         let sessionA = (host.Registry.TryGet a).Value
         reload[fx.Primary.Root.Value]()
         test <@ sessionA.Ended.Wait(HangWait) @>
-        test <@ waitUntilTrue (fun () -> (host.Registry.TryGet a).IsNone) 5000 @>
+        test <@ waitUntilTrue (fun () -> (host.Registry.TryGet a).IsNone) HangWaitMs @>
         test <@ (host.Registry.TryGet b).IsSome @>)
 
 // ---------------------------------------------------------------------------
 // Retiring
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 120000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``an attach in flight keeps the host from retiring`` () =
     // An attach builds its session before the registry holds it — on a real host that
     // includes a `dotnet --version` probe of up to 30s. A host that read "no session"
@@ -786,14 +802,27 @@ let ``the idle watch exits only once the grace has passed and the host agrees to
 // The endpoint, end to end
 // ---------------------------------------------------------------------------
 
+/// How long a host's stop may take with `sessions` attached: it waits for each session to
+/// end, up to the product's `DetachBound` apiece, and a `HangWait` covers the rest.
+let private hostStopWait (sessions: int) =
+    TimeSpan.FromTicks(DetachBound.Ticks * int64 sessions) + HangWait
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the hosted-session cap sits above two sessions' stop and two minutes of building them`` () =
+    test
+        <@
+            TimeSpan.FromMilliseconds(float HostedSessionTestCapMs)
+            >= hostStopWait 2 + TimeSpan.FromMinutes 2.0
+        @>
+
 let private runHost (settings: HostSettings) (idleGrace: TimeSpan) (cts: CancellationTokenSource) =
     let run =
         Task.Run(fun () -> RepositoryHost.run settings daemonFactory idleGrace cts)
 
-    test <@ waitUntilTrue (fun () -> RepositoryIpc.isRunning settings.Control.Endpoint) 20000 @>
+    test <@ waitUntilTrue (fun () -> RepositoryIpc.isRunning settings.Control.Endpoint) HangWaitMs @>
     run
 
-[<Fact(Timeout = 120000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``over the endpoint: attach, call a session, list the host, and stop it`` () =
     withRepository (fun fx ->
         let settings = settingsFor fx
@@ -849,7 +878,7 @@ let ``over the endpoint: attach, call a session, list the host, and stop it`` ()
         |> Result.defaultWith (exchangeException >> raise)
         |> ignore
 
-        test <@ run.Wait(TimeSpan.FromSeconds 60.0) @>
+        test <@ run.Wait(hostStopWait 2) @>
         test <@ run.Result = HostRun.Stopped @>
         // Every worktree is handed back when the host stops.
         use relockA = (tryLockWorktree fx.Primary.Root.Value).Value
@@ -873,9 +902,9 @@ let ``a second host for the same repository finds the first, and leaves it servi
 
         test <@ RepositoryIpc.isRunning settings.Control.Endpoint @>
         cts.Cancel()
-        test <@ run.Wait(TimeSpan.FromSeconds 60.0) @>)
+        test <@ run.Wait(HangWait) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a host refuses to start while its virtual root exists, and holds nothing`` () =
     withRepository (fun fx ->
         let settings = settingsFor fx
@@ -915,7 +944,7 @@ let ``a malformed preamble is refused, and the host keeps serving`` () =
         use pipe =
             new Pipes.NamedPipeClientStream(".", settings.Control.Endpoint, Pipes.PipeDirection.InOut)
 
-        pipe.Connect 5000
+        pipe.Connect HangWaitMs
 
         let written =
             (writeFrame pipe "{\"schema\":\"something-else\"}" CancellationToken.None).Result
@@ -937,7 +966,7 @@ let ``a malformed preamble is refused, and the host keeps serving`` () =
         use big =
             new Pipes.NamedPipeClientStream(".", settings.Control.Endpoint, Pipes.PipeDirection.InOut)
 
-        big.Connect 5000
+        big.Connect HangWaitMs
 
         let header =
             BitConverter.GetBytes(Net.IPAddress.HostToNetworkOrder(MaxFrameBytes + 1))
@@ -955,9 +984,9 @@ let ``a malformed preamble is refused, and the host keeps serving`` () =
 
         test <@ RepositoryIpc.isRunning settings.Control.Endpoint @>
         cts.Cancel()
-        test <@ run.Wait(TimeSpan.FromSeconds 60.0) @>)
+        test <@ run.Wait(HangWait) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a session releasing its worktree deletes only its own record`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -974,7 +1003,7 @@ let ``a session releasing its worktree deletes only its own record`` () =
         test <@ host.Registry.Detach a @>
         test <@ HostSessionRecord.tryReadLive (fun _ -> true) fx.Primary.Root.Value = Some later @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a reload the host refuses leaves the worktree unattached, and says why`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -989,7 +1018,7 @@ let ``a reload the host refuses leaves the worktree unattached, and says why`` (
         use relock = (tryLockWorktree fx.Primary.Root.Value).Value
         ())
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a daemon lock with an unreadable pid is still its own daemon's`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         use legacyLock = (tryLockWorktree fx.Primary.Root.Value).Value
@@ -1016,7 +1045,7 @@ let ``a record nobody can read reads as no record`` () =
             finally
                 File.SetUnixFileMode(record, UnixFileMode.UserRead ||| UnixFileMode.UserWrite))
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a host lock held without a pid says only that a host is running`` () =
     withRepository (fun fx ->
         let settings = settingsFor fx
@@ -1028,7 +1057,7 @@ let ``a host lock held without a pid says only that a host is running`` () =
         use cts = new CancellationTokenSource()
         test <@ RepositoryHost.run settings daemonFactory DefaultIdleGrace cts = HostRun.AlreadyRunning None @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``what a session leaves in the host process is released when it ends, and only then`` () =
     let released = Collections.Concurrent.ConcurrentDictionary<string, int>()
 
@@ -1054,7 +1083,7 @@ let ``what a session leaves in the host process is released when it ends, and on
         test <@ count = 1 @>
         test <@ not (released.ContainsKey fx.Secondary.Root.Value) @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a session that fails to start releases what it was given`` () =
     let released = ref 0
 
@@ -1085,7 +1114,7 @@ let private checkingFactory: SessionFactory =
                 VanishedRootCheckEvery = TimeSpan.FromMilliseconds 100.0 }
             inertWatcher
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``an attach never answered ends the session it started, and a rejoin's session stays`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let answer = host.Handlers.Attach(encodeRequest (requestFrom fx.Primary "a"))
@@ -1105,7 +1134,7 @@ let ``an attach never answered ends the session it started, and a rejoin's sessi
         // A refusal started nothing, and undoing it does nothing.
         host.Handlers.Undelivered(host.Handlers.Attach "{\"schema\":\"fshw.attach\",\"protocol\":2}"))
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``an unanswered configuration change ends the incarnation it started, and an unreadable answer ends nothing`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let first = attachedId (attachVia host (requestFrom fx.Primary "a"))
@@ -1132,7 +1161,7 @@ let ``an unanswered configuration change ends the incarnation it started, and an
 // The orphaned-host incident: a test's temporary repository was deleted under a host
 // that still held a session for it. Nothing ended that session, so the idle exit never
 // began counting, and the host watched a deleted directory for 11 hours.
-[<Fact(Timeout = 120000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a host whose only worktree is deleted ends that session, and then exits idle`` () =
     withRepository (fun fx ->
         let settings = settingsFor fx
@@ -1170,7 +1199,7 @@ let ``a host whose only worktree is deleted ends that session, and then exits id
 
             let session = (registry.Task.Result.TryGet id).Value
 
-            test <@ deleteWhileWritten fx.Primary.Root.Value 10000 @>
+            test <@ deleteWhileWritten fx.Primary.Root.Value HangWaitMs @>
 
             // The deletion ends the session: the event, not a wait for time to pass.
             test <@ session.Ended.Wait(HangWait) @>
@@ -1183,13 +1212,13 @@ let ``a host whose only worktree is deleted ends that session, and then exits id
             test <@ running.Result = HostRun.Stopped @>
         finally
             cts.Cancel()
-            running.Wait(TimeSpan.FromSeconds 30.0) |> ignore)
+            running.Wait(HangWait) |> ignore)
 
 // The attach answers once the session is started, not once it runs: its run is queued,
 // and on a loaded box the client can delete the worktree before the run begins. The
 // root must already be the session's by then, or the deletion is never noticed and the
 // host never goes idle (AUTOMATION-1486). The run is held here until the root is gone.
-[<Fact(Timeout = 120000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a worktree deleted before its session's run begins still ends that session`` () =
     withRepository (fun fx ->
         let mayRun = TaskCompletionSource()
@@ -1209,7 +1238,7 @@ let ``a worktree deleted before its session's run begins still ends that session
         let id = attachedId (attachVia host (requestFrom fx.Primary "a"))
         let session = (registry.TryGet id).Value
 
-        test <@ deleteWhileWritten fx.Primary.Root.Value 10000 @>
+        test <@ deleteWhileWritten fx.Primary.Root.Value HangWaitMs @>
         mayRun.SetResult()
 
         test <@ session.Ended.Wait(HangWait) @>
@@ -1224,7 +1253,7 @@ let private lifecycleOf (host: RepositoryHost) =
 
 let private count (node: JsonNode) (name: string) = node[name].GetValue<int64>()
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``the host lists its footprint, when it started, and when each session attached`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         let before = DateTime.UtcNow
@@ -1249,7 +1278,7 @@ let ``the host lists its footprint, when it started, and when each session attac
         let latest = DateTime.UtcNow
         test <@ attachedAt >= earliest && attachedAt <= latest @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``the host counts each attach by its disposition and each refusal by its kind`` () =
     withHost settingsFor daemonFactory (fun fx host ->
         attachedId (attachVia host (requestFrom fx.Primary "a")) |> ignore
@@ -1271,9 +1300,9 @@ let ``the host counts each attach by its disposition and each refusal by its kin
         test <@ count lifecycle "reloaded" = 1L @>
         test <@ count lifecycle["refused"] "binary-mismatch" = 1L @>
         // The reload replaced the first incarnation: that one ended, stopped.
-        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "stopped" = 1L) 10000 @>)
+        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "stopped" = 1L) HangWaitMs @>)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``the host counts a detached session as stopped, a faulted one as faulted, and a lost answer as undelivered`` () =
     withRepository (fun fx ->
         let faulting: SessionRun =
@@ -1292,15 +1321,15 @@ let ``the host counts a detached session as stopped, a faulted one as faulted, a
 
         let a = attachedId (attachVia host (requestFrom fx.Primary "a"))
         attachedId (attachVia host (requestFrom fx.Secondary "b")) |> ignore
-        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "faulted" = 1L) 20000 @>
+        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "faulted" = 1L) HangWaitMs @>
         test <@ registry.Detach a @>
-        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "stopped" = 1L) 10000 @>
+        test <@ waitUntilTrue (fun () -> count ((lifecycleOf host)["ended"]) "stopped" = 1L) HangWaitMs @>
 
         let answer = host.Handlers.Attach(encodeRequest (requestFrom fx.Primary "a"))
         host.Handlers.Undelivered answer
         test <@ count (lifecycleOf host) "undelivered" = 1L @>)
 
-[<Fact(Timeout = 120000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``a running host records its start, each attach and its stop in the repository's event log`` () =
     withRepository (fun fx ->
         let settings = settingsFor fx
@@ -1321,7 +1350,7 @@ let ``a running host records its start, each attach and its stop in the reposito
         |> Result.defaultWith (exchangeException >> raise)
         |> ignore
 
-        test <@ run.Wait(TimeSpan.FromSeconds 60.0) @>
+        test <@ run.Wait(hostStopWait 1) @>
 
         let events =
             File.ReadAllLines log
@@ -1363,7 +1392,7 @@ let ``a host that exits idle says so in its event log`` () =
 // A session waiting after a VCS operation (AUTOMATION-1705)
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = HostedSessionTestCapMs)>]
 let ``status --repository shows a session waiting for a client after a VCS operation, never a hung one`` () =
     let at (commit: char) =
         VcsPosition.Position.GitBranch("refs/heads/main", VcsPosition.GitRef.Points(String(commit, 40)))

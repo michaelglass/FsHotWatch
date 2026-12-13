@@ -27,17 +27,13 @@ let private settleBuild (tmpDir: string) (dbPath: string) (configs: TestConfig l
     host.RegisterHandler(createWithScope resolve dbPath tmpDir (Some configs) None None None None [])
     let terminal = beginAwaitNextTerminal host "test-prune"
     host.EmitBuildCompleted(BuildSucceeded)
-    Assert.True(terminal.Wait(HangWait), "test-prune never reported a terminal status")
-    waitForQuiescent host 20000
+    Assert.True(terminal.Wait(PluginRunWait), "test-prune never reported a terminal status")
+    waitForQuiescent host HangWaitMs
     host
 
-[<Theory(Timeout = SyncHangBackstopMs)>]
-[<InlineData(true, "separate integration gate", false)>]
-[<InlineData(false, "separate integration gate", false)>]
-[<InlineData(true, null, true)>]
-[<InlineData(true, "", true)>]
-[<InlineData(true, "   ", true)>]
-let ``declared exclusions retire only governed covering debt`` (mixed: bool) (reason: string) (remainsOwed: bool) =
+/// `mixed`: configured P1 covers the symbol too. `firstRunHold`: P1's first run waits this
+/// long before it passes, as a loaded box holds a run.
+let private declaredExclusionsRetire (mixed: bool) (reason: string) (remainsOwed: bool) (firstRunHold: TimeSpan) =
     withTempDir "tp-declared-scope" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
         let db = Database.create dbPath
@@ -58,8 +54,12 @@ let ``declared exclusions retire only governed covering debt`` (mixed: bool) (re
 
         PendingVerification.save tmpDir (Set.singleton "Lib.shared")
 
+        let held = Path.Combine(tmpDir, "P1-held")
+
         let configs =
-            [ PendingQueueHelpers.flagConfig tmpDir "P1" (Path.Combine(tmpDir, "never")) ]
+            [ { PendingQueueHelpers.flagConfig tmpDir "P1" (Path.Combine(tmpDir, "never")) with
+                  Args =
+                      $"-c \"if [ ! -f {held} ]; then touch {held}; sleep {int firstRunHold.TotalSeconds}; fi; exit 0\"" } ]
 
         let run exclusions =
             let host = settleBuild tmpDir dbPath configs (fun () -> exclusions)
@@ -83,7 +83,20 @@ let ``declared exclusions retire only governed covering debt`` (mixed: bool) (re
             PendingVerification.save tmpDir (Set.singleton "Lib.shared")
             Assert.Contains("Lib.shared", run Map.empty))
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Theory(Timeout = 2 * PluginRunTestCapMs)>]
+[<InlineData(true, "separate integration gate", false)>]
+[<InlineData(false, "separate integration gate", false)>]
+[<InlineData(true, null, true)>]
+[<InlineData(true, "", true)>]
+[<InlineData(true, "   ", true)>]
+let ``declared exclusions retire only governed covering debt`` (mixed: bool) (reason: string) (remainsOwed: bool) =
+    declaredExclusionsRetire mixed reason remainsOwed TimeSpan.Zero
+
+[<Fact(Timeout = 2 * PluginRunTestCapMs)>]
+let ``declared exclusions retire governed covering debt when the covering run takes past 60 s`` () =
+    declaredExclusionsRetire true "separate integration gate" false (TimeSpan.FromSeconds 65.0)
+
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a configured project stays required even when an exclusion names it`` () =
     withTempDir "tp-configured-excluded" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
@@ -103,7 +116,7 @@ let ``a configured project stays required even when an exclusion names it`` () =
         finally
             host.Teardown())
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``scope resolution failure at completion settles owned work and retains debt`` () =
     withTempDir "tp-scope-failure" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
@@ -141,7 +154,7 @@ let ``scope resolution failure at completion settles owned work and retains debt
         finally
             host.Teardown())
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a declared exclusion writes debt off on the record, naming the project`` () =
     withTempDir "tp-declared-report" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
@@ -203,8 +216,8 @@ let private settleBuildOver (tmpDir: string) (dbPath: string) (configs: TestConf
     host.RegisterHandler(createWithScope (fun () -> Map.empty) dbPath tmpDir (Some configs) None None None None [])
     let terminal = beginAwaitNextTerminal host "test-prune"
     host.EmitBuildCompleted(BuildSucceeded)
-    Assert.True(terminal.Wait(HangWait), "test-prune never reported a terminal status")
-    waitForQuiescent host 20000
+    Assert.True(terminal.Wait(PluginRunWait), "test-prune never reported a terminal status")
+    waitForQuiescent host HangWaitMs
     host
 
 /// `Lib.shared` is covered by configured P1 and by Sim, and is owed.
@@ -221,7 +234,7 @@ let private failedMessage (host: PluginHost) =
     | Some(PluginStatus.Failed(message, _, _)) -> Some message
     | _ -> None
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a covering project absent from the current tree owes nothing, and a green run is green`` () =
     withTempDir "tp-absent-coverer" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
@@ -234,7 +247,7 @@ let ``a covering project absent from the current tree owes nothing, and a green 
         finally
             host.Teardown())
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a covering project the current tree has but does not run still owes`` () =
     // Control: Sim is in the tree, unconfigured and undeclared, so nothing here can run it.
     withTempDir "tp-present-coverer" (fun tmpDir ->
@@ -250,7 +263,7 @@ let ``a covering project the current tree has but does not run still owes`` () =
         finally
             host.Teardown())
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``with no model to say what the tree holds, an unrunnable coverer still owes`` () =
     // No inventory is no evidence of absence: the obligation stands.
     withTempDir "tp-no-model-coverer" (fun tmpDir ->
@@ -263,7 +276,7 @@ let ``with no model to say what the tree holds, an unrunnable coverer still owes
         finally
             host.Teardown())
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a covering project the inventory does not name but whose test sources are here still owes`` () =
     // Control: a script's tests, or a project outside the discovery roots, are named by no
     // `.fsproj` in the inventory. Their sources in the tree are evidence enough that they exist.
@@ -287,7 +300,7 @@ let private completedSummary (host: PluginHost) =
     | Some(PluginStatus.Completed(_, verdict)) -> verdict.Summary
     | other -> failwith $"expected a completed test-prune run, got %A{other}"
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a run with an absent coverer names it in the run's summary`` () =
     withTempDir "tp-absent-summary" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")
@@ -299,7 +312,7 @@ let ``a run with an absent coverer names it in the run's summary`` () =
         finally
             host.Teardown())
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
+[<Fact(Timeout = PluginRunTestCapMs)>]
 let ``a run with no absent coverer carries no absence note`` () =
     withTempDir "tp-no-absent-summary" (fun tmpDir ->
         let dbPath = Path.Combine(tmpDir, "tp.db")

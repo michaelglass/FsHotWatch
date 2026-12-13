@@ -1327,6 +1327,31 @@ let ScanProgressWaitMs = 150_000
 [<Literal>]
 let ScanProgressTestCapMs = 300_000
 
+/// A wait for a plugin run to settle, over in-process work and trivial children, which has
+/// no product bound to sit above. A factory land gate at load 40-55 on 12 cores held a
+/// TestPrune run over one `sh` child past a 60 s cap (FSHW-42).
+[<Literal>]
+let PluginRunWaitMs = 150_000
+
+/// `PluginRunWaitMs` for the `Wait(TimeSpan)` overloads.
+let PluginRunWait = TimeSpan.FromMilliseconds(float PluginRunWaitMs)
+
+/// The xUnit cap for a test that settles one plugin run: one `PluginRunWaitMs` wait and up
+/// to four `HangWaitMs` waits around it (quiescence, the host's teardown, the temp
+/// directory's teardown, one more of the test's own). A test that settles n runs takes
+/// n times this cap.
+[<Literal>]
+let PluginRunTestCapMs = 300_000
+
+/// The xUnit cap for a test whose repository host starts sessions. Building a session is
+/// in-process work with no product bound, and ending one waits up to the product's
+/// `SessionRegistry.DetachBound` (60 s) per session, so a 60 s cap sat AT a product bound;
+/// a factory land gate at load 40-55 on 12 cores cancelled one such test there (FSHW-42).
+/// This cap is above two sessions' `DetachBound`, the temp directory's `HangWaitMs`
+/// teardown, and two minutes of session building (`RepositoryHostTests` pins it).
+[<Literal>]
+let HostedSessionTestCapMs = 300_000
+
 // ----------------------------------------------------------------------------
 // Gated shell fixtures: a child that waits for the test, and stops waiting on its own.
 //
