@@ -168,7 +168,7 @@ let ``the package floor check runs in mise ci and GitHub CI`` () =
     let command = "dotnet fsi scripts/check-package-floors.fsx -- pack"
     let workflowRunsCheck = workflow.Contains command
 
-    // `mise run ci`'s command is CI's lint step plus the integration suite (CiParityTests), so the
+    // `mise run ci`'s command is CI's confirm job plus the integration suite (CiParityTests), so the
     // check rides in that command rather than in `depends`.
     let ciTask =
         mise.Split('\n')
