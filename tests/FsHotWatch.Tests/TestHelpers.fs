@@ -959,6 +959,53 @@ let withTempDirOutsideRepositorySdk (prefix: string) (body: string -> 'a) =
 
     body root.Path
 
+/// The muxer of the runtime this test host runs on (…/shared/Microsoft.NETCore.App/<v>/ →
+/// three levels up), for a test that starts a real `dotnet` child itself. Not the `dotnet`
+/// first on PATH: a factory worker's PATH leads with the heavy-run shim, which queues a
+/// `dotnet` started outside the slot behind every other job on the box, so a test bounding
+/// its child would be bounding that queue wait instead (FSHW-24; FSHW-20 for the same rule
+/// in TestPrune.Tests).
+let dotnetMuxer () : string =
+    let executable =
+        if OperatingSystem.IsWindows() then
+            "dotnet.exe"
+        else
+            "dotnet"
+
+    Path.GetFullPath(
+        Path.Combine(Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory(), "..", "..", "..", executable)
+    )
+
+/// Run `body` with a stand-in heavy-run shim first on the session PATH: a `dotnet` that
+/// records that it was asked, waits 30 s (an admission queue on a loaded box), then runs
+/// the real one. `body` is given the record's path; the file exists once anything started
+/// `dotnet` from PATH. The PATH is a session environment's (`SessionEnvironment.install`,
+/// an async-local scope), not this process's, so no other test's spawns see the shim.
+let withSlowDotnetShimOnPath (body: string -> 'a) : 'a =
+    withTempDir "slow-shim" (fun dir ->
+        let marker = Path.Combine(dir, "asked")
+        let shim = Path.Combine(dir, "dotnet")
+
+        File.WriteAllText(shim, $"#!/bin/sh\ntouch '%s{marker}'\nsleep 30\nexec '%s{dotnetMuxer ()}' \"$@\"\n")
+
+        File.SetUnixFileMode(shim, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+        let variables =
+            FsHotWatch.SessionScope.SessionEnvironment.ofProcess dir
+            |> FsHotWatch.SessionScope.SessionEnvironment.variables
+
+        let path =
+            match Map.tryFind "PATH" variables with
+            | Some rest -> $"%s{dir}%c{Path.PathSeparator}%s{rest}"
+            | None -> dir
+
+        use _ =
+            FsHotWatch.SessionScope.SessionEnvironment.install (
+                FsHotWatch.SessionScope.SessionEnvironment.create dir (Map.add "PATH" path variables)
+            )
+
+        body marker)
+
 /// The daemon's own checker, shared: its options decide which symbol data a check keeps.
 let daemonChecker = lazy (FsHotWatch.Daemon.Daemon.createChecker ())
 

@@ -97,16 +97,21 @@ open Xunit
 let ``add adds`` () = Assert.Equal(3, Lib.add 1 2)
 """
 
+/// The scenario's configuration. Its commands start the test runtime's muxer, not the
+/// `dotnet` on PATH, so the run's three-minute wait is the builds' and tests' own time, not
+/// a heavy-run shim's queue wait on a loaded box (FSHW-24).
 let private config =
-    """{
-  "build": { "command": "dotnet", "args": "build --no-restore" },
+    let dotnet = Text.Json.JsonSerializer.Serialize(dotnetMuxer ())
+
+    $$"""{
+  "build": { "command": {{dotnet}}, "args": "build --no-restore" },
   "format": false,
   "lint": true,
   "tests": {
     "projects": [
       {
         "project": "Lib.Tests",
-        "command": "dotnet",
+        "command": {{dotnet}},
         "args": "run --project tests/Lib.Tests --no-build --",
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " "
@@ -163,9 +168,11 @@ let private writeWorktree (root: string) : bool =
     else
 
         // Normal verbosity: a restore that stalls says in its tail which step it stalled in.
+        // The test runtime's muxer, so the bound is the restore's own run time, not a
+        // heavy-run shim's queue wait (FSHW-24).
         match
             ProcessHelper.runProcess
-                "dotnet"
+                (dotnetMuxer ())
                 $"restore \"%s{fsproj}\" --verbosity normal"
                 root
                 []
@@ -755,6 +762,13 @@ let ``divergent key inputs name the entry and the label, and nothing that agrees
         <@ divergentKeyInputs legacy [] = [ "build: dotnet-toolchain"; "build: inputs"; "test-prune--repo:x: source" ] @>
 
     test <@ keyedWith "build" "inputs" legacy = set [ "a"; "b" ] @>
+
+[<Fact(Timeout = 600000)>]
+let ``the fixture's restore starts no dotnet from PATH, so a heavy-run shim's queue wait is outside its bound`` () =
+    withTempDir "parity-shim" (fun dir ->
+        withSlowDotnetShimOnPath (fun asked ->
+            test <@ writeWorktree (Path.Combine(dir, "w")) @>
+            test <@ not (File.Exists asked) @>))
 
 [<Fact(Timeout = 900000)>]
 let ``a legacy daemon, a hosted session, and one sharing its checker observe the same run`` () =

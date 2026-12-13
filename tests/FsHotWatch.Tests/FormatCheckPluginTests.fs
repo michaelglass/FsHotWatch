@@ -539,17 +539,28 @@ let ``format-check and the preprocessor agree with a direct pinned fantomas --ch
         test <@ summaryOf host = $"format OK (1 checked) — %s{evidenceFor dir thisRepoPin.Version}" @>
         test <@ (unformattedCount host).Contains("\"count\": 0") @>)
 
+/// `dotnet tool run fantomas --version` in `dir`, bounded by the tool's own run time: it
+/// starts the test runtime's muxer, so a heavy-run shim's queue wait is not inside the bound.
+let private pinnedToolVersion (dir: string) : ProcessOutcome =
+    runProcess (dotnetMuxer ()) "tool run fantomas --version" dir [] (ProcessBounds.silent (TimeSpan.FromSeconds 60.0))
+
 [<Fact(Timeout = RealFantomasTestCapMs)>]
 let ``the pinned tool the plugin runs reports the version the manifest pins`` () =
     // `dotnet tool run` resolves the version from the manifest by construction; this
     // pins that construction against the binary's own answer, so a future resolver
     // change (a global fallback, a roll-forward) would surface here.
     withPinnedRepo "fmt-version" (fun dir ->
-        match
-            runProcess "dotnet" "tool run fantomas --version" dir [] (ProcessBounds.silent (TimeSpan.FromSeconds 60.0))
-        with
+        match pinnedToolVersion dir with
         | Succeeded output -> test <@ (ProcessOutput.text output).Contains $"v%s{thisRepoPin.Version}" @>
         | other -> failwith $"fantomas --version failed: %A{other}")
+
+[<Fact(Timeout = RealFantomasTestCapMs)>]
+let ``the version check starts no dotnet from PATH, so a heavy-run shim's queue wait is outside its bound`` () =
+    withPinnedRepo "fmt-version-shim" (fun dir ->
+        withSlowDotnetShimOnPath (fun asked ->
+            match pinnedToolVersion dir with
+            | Succeeded _ -> test <@ not (File.Exists asked) @>
+            | other -> failwith $"fantomas --version failed: %A{other}"))
 
 // ---------------------------------------------------------------------------
 // Behaviour over the real pinned tool
