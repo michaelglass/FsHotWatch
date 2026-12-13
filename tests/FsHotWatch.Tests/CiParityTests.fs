@@ -19,6 +19,10 @@ open FsHotWatch.Tests.RepoTasks
 let private integrationCommand =
     "dotnet test --project tests/FsHotWatch.IntegrationTests/FsHotWatch.IntegrationTests.fsproj --no-build"
 
+/// How `ci` stops a daemon left running on the workspace before its confirm half (FSHW-25).
+let private stopCommand =
+    "dotnet run --project src/FsHotWatch.Cli --no-build -- stop"
+
 let private ciYml root =
     File.ReadAllText(Path.Combine(root, ".github", "workflows", "ci.yml"))
 
@@ -57,7 +61,12 @@ let ``ci runs the confirm CI runs, then the integration suite CI runs`` () =
     // Through scripts/ci-halves.sh and not `confirm && integration`: chained with `&&`, a red
     // confirm skipped the integration half, and nothing said per half what ran or was reused
     // (AUTOMATION-1689). The script runs both halves always; CiHalvesTests pins its contract.
-    test <@ runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{lintCmd yml}' '%s{integrationCommand}'" @>
+    // The third command stops a daemon left on the workspace first (FSHW-25); CI holds none.
+    test
+        <@
+            runOf (miseToml root) "ci" = $"bash scripts/ci-halves.sh '%s{lintCmd yml}' '%s{integrationCommand}' '%s{stopCommand}'"
+        @>
+
     test <@ List.last (integrationJobRuns yml) = integrationCommand @>
 
 [<Fact>]

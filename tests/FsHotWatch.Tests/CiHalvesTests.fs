@@ -7,7 +7,12 @@
 /// tests" and its config notice "NOT RUN — tests/FsHotWatch.IntegrationTests", then exited
 /// 0. The integration suite HAD run (151 passed, macOS); the notice was the declared
 /// exclusion. Nothing in the log said which half ran what, so a reader could not tell. Each
-/// test below fakes the two commands, so it pins the script's contract, not the suites.
+/// test below fakes the commands, so it pins the script's contract, not the suites.
+///
+/// FSHW-25: a third command stops an fshw daemon left running on the workspace before the
+/// confirm half, because `confirm --run-once` refuses to run beside one (RunOnceBesideDaemon).
+/// A factory check of FSHW-22's attempt 2174 went red on exactly that refusal, and the
+/// summary said only "produced no verdict of this run", so the rejection named no cause.
 module FsHotWatch.Tests.CiHalvesTests
 
 open System
@@ -18,8 +23,8 @@ open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
 open FsHotWatch.Tests.TestHelpers
 
-/// Run the script in `dir` with the two commands; the exit code and everything it printed.
-let private runHalves (dir: string) (confirm: string) (integration: string) =
+/// Run the script in `dir` with the three commands; the exit code and everything it printed.
+let private runHalvesStopping (dir: string) (confirm: string) (integration: string) (stop: string) =
     let start = ProcessStartInfo("bash")
     start.WorkingDirectory <- dir
     start.UseShellExecute <- false
@@ -28,11 +33,20 @@ let private runHalves (dir: string) (confirm: string) (integration: string) =
     start.ArgumentList.Add(Path.Combine(repoRoot (), "scripts", "ci-halves.sh"))
     start.ArgumentList.Add confirm
     start.ArgumentList.Add integration
+    start.ArgumentList.Add stop
     use child = Process.Start start
     let stdout = child.StandardOutput.ReadToEndAsync()
     let stderr = child.StandardError.ReadToEndAsync()
     child.WaitForExit()
     child.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult()
+
+/// A stop command that only leaves a marker: the script must not run it unless a live daemon
+/// is registered, and these tests register none.
+let private stopThatMarks = "touch stop-ran"
+
+/// Run the script with `stopThatMarks` as its stop command.
+let private runHalves (dir: string) (confirm: string) (integration: string) =
+    runHalvesStopping dir confirm integration stopThatMarks
 
 /// The summary line the script prints for `half`.
 let private summaryOf (half: string) (output: string) =
@@ -158,3 +172,80 @@ let ``an integration half that reports no tests is NOT RUN, and the run is red``
 
         test
             <@ summaryOf "integration" output = [ "ci: integration  NOT RUN — no test summary in its output (exit 0)" ] @>)
+
+/// A real process standing in for a daemon: `.fshw/daemon.pid` in `dir` names it. Killed
+/// when the test ends, whatever the script did to it.
+let private withRegisteredDaemon (dir: string) (body: int -> unit) =
+    let start = ProcessStartInfo("sleep", "300")
+    start.UseShellExecute <- false
+    use daemon = Process.Start start
+    Directory.CreateDirectory(Path.Combine(dir, ".fshw")) |> ignore
+    File.WriteAllText(Path.Combine(dir, ".fshw", "daemon.pid"), string daemon.Id)
+
+    try
+        body daemon.Id
+    finally
+        if not daemon.HasExited then
+            daemon.Kill()
+
+        daemon.WaitForExit()
+
+[<Fact>]
+let ``a daemon left running on the workspace is stopped before the confirm half runs`` () =
+    withTempDir "ci-halves-stops-daemon" (fun dir ->
+        withRegisteredDaemon dir (fun pid ->
+            let verdict = verdictJson "a5c98de0" "PRODUCED_AT" [ suite "FsHotWatch.Tests" 10 ]
+            // The fake confirm refuses as `confirm --run-once` does while the daemon lives.
+            let confirm =
+                $"kill -0 %d{pid} 2>/dev/null && exit 2; %s{confirmThatRuns dir verdict 0}"
+
+            // Like `fshw stop`, the fake returns once the process has left (bounded at 10 s).
+            let stop =
+                $"kill %d{pid} && for _ in $(seq 200); do kill -0 %d{pid} 2>/dev/null || break; sleep 0.05; done; touch stop-ran"
+
+            let code, output = runHalvesStopping dir confirm (integrationThatRuns 151 0) stop
+
+            test <@ code = 0 @>
+            test <@ File.Exists(Path.Combine(dir, "stop-ran")) @>
+
+            test
+                <@
+                    summaryOf "daemon" output = [ $"ci: daemon       stopped the fshw daemon (pid %d{pid}) left running on this workspace" ]
+                @>
+
+            test <@ summaryOf "confirm" output = [ "ci: confirm      ran 10 tests in run a5c98de0" ] @>))
+
+[<Fact>]
+let ``a confirm refused beside a daemon that outlived the stop names the daemon, not a missing verdict`` () =
+    withTempDir "ci-halves-refused-beside-daemon" (fun dir ->
+        withRegisteredDaemon dir (fun pid ->
+            let code, output =
+                runHalvesStopping dir "exit 2" (integrationThatRuns 151 0) "exit 1"
+
+            test <@ code = 2 @>
+            test <@ File.Exists(Path.Combine(dir, "integration-ran")) @>
+
+            test
+                <@
+                    summaryOf "daemon" output = [ $"ci: daemon       could not stop the fshw daemon (pid %d{pid}) left running on this workspace: its stop exited 1" ]
+                @>
+
+            test
+                <@
+                    summaryOf "confirm" output = [ $"ci: confirm      confirm --run-once refused: a daemon (pid %d{pid}) is running on this workspace — FAILED (exit 2)" ]
+                @>))
+
+[<Fact>]
+let ``a pid file naming a process that is gone stops nothing`` () =
+    withTempDir "ci-halves-stale-pid" (fun dir ->
+        let gone = Process.Start(ProcessStartInfo("true", UseShellExecute = false))
+        gone.WaitForExit()
+        Directory.CreateDirectory(Path.Combine(dir, ".fshw")) |> ignore
+        File.WriteAllText(Path.Combine(dir, ".fshw", "daemon.pid"), string gone.Id)
+        earlierVerdict dir (verdictJson "6bf6c9ad" "2026-11-14T05:47:00.0000000Z" [ suite "FsHotWatch.Tests" 1 ])
+
+        let code, output = runHalves dir "true" (integrationThatRuns 151 0)
+
+        test <@ code = 0 @>
+        test <@ not (File.Exists(Path.Combine(dir, "stop-ran"))) @>
+        test <@ summaryOf "daemon" output = [] @>)

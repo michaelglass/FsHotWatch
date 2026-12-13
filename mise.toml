@@ -404,11 +404,15 @@ description = "Run the full-suite confirm (single pass, no daemon), then the int
 # above); read alone, those two lines made a passing spot check look like it had skipped
 # the integration suite when it had run it (AUTOMATION-1689). Read the summary lines.
 #
+# Its third argument stops a daemon left running on this workspace before the confirm half
+# (FSHW-25): `confirm --run-once` refuses to run beside one, and an agent that ran `fshw check`
+# while working leaves one behind. ci-halves.sh says why it runs the stop only then.
+#
 # The `check-msbuild-deps` prefix is here, in the COMMAND, rather than in `depends`
 # below: `depends` is a mise concept and remote CI does not run mise — it runs the
 # confirm string (ci.yml's `lint-cmd`). Hung off `depends` alone the guard fired only
 # when a human ran `mise run ci`, which is not the path a package reaches NuGet by.
-run = "bash scripts/ci-halves.sh 'dotnet fsi scripts/check-msbuild-deps.fsx && dotnet fsi scripts/check-package-floors.fsx -- pack && dotnet run --project src/FsHotWatch.Cli --no-build -- confirm --run-once' 'dotnet test --project tests/FsHotWatch.IntegrationTests/FsHotWatch.IntegrationTests.fsproj --no-build'"
+run = "bash scripts/ci-halves.sh 'dotnet fsi scripts/check-msbuild-deps.fsx && dotnet fsi scripts/check-package-floors.fsx -- pack && dotnet run --project src/FsHotWatch.Cli --no-build -- confirm --run-once' 'dotnet test --project tests/FsHotWatch.IntegrationTests/FsHotWatch.IntegrationTests.fsproj --no-build' 'dotnet run --project src/FsHotWatch.Cli --no-build -- stop'"
 # `sync-docs-check`: the examples are compiled (they are members of FsHotWatch.slnx),
 # and the README/docs code blocks are SOURCED from them via syncdocs `src=` regions.
 # Compiling the example proves the code is real; only this check proves the block a
