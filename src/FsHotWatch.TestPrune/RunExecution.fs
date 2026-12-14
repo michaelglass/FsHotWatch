@@ -157,6 +157,7 @@ let internal ingestRunCoverage
 
     let coverageOutcome =
         ingestAndEmitCoverageForProjects
+            FsHotWatch.IdleExit.readPressure
             db
             repoRoot
             (runId.ToString("N"))
