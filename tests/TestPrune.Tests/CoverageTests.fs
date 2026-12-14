@@ -1,5 +1,6 @@
 module TestPrune.Tests.CoverageTests
 
+open System
 open Xunit
 open Swensen.Unquote
 open Microsoft.Data.Sqlite
@@ -555,3 +556,133 @@ module ``Edge cases`` =
             db.RebuildProjects([ AnalysisResult.Create([ normal; ext2 ], [], []) ])
 
             test <@ db.GetFileCoverage "Foo.fs" = [ (15, 3) ] @>)
+
+/// A Cobertura document produced on demand, never held: `classes` `<class>` blocks of
+/// `linesPerClass` lines each, served as the reader asks for them. `Served` counts the
+/// bytes handed out, so a test can see how far ahead of its rows a reader has read.
+type private GeneratedCoberturaStream(classes: int64, linesPerClass: int) =
+    inherit IO.Stream()
+
+    let header =
+        Text.Encoding.UTF8.GetBytes "<?xml version=\"1.0\"?><coverage><packages><package name=\"p\"><classes>"
+
+    let footer =
+        Text.Encoding.UTF8.GetBytes "</classes></package></packages></coverage>"
+
+    let classBlock (index: int64) =
+        let lines =
+            Seq.init linesPerClass (fun n -> $"<line number=\"%d{n + 1}\" hits=\"%d{n % 3}\" />")
+            |> String.concat ""
+
+        Text.Encoding.UTF8.GetBytes
+            $"<class filename=\"src/F%d{index}.fs\" name=\"F%d{index}\"><lines>%s{lines}</lines></class>"
+
+    let chunks =
+        (seq {
+            yield header
+
+            for index in 0L .. classes - 1L do
+                yield classBlock index
+
+            yield footer
+        })
+            .GetEnumerator()
+
+    let mutable current: byte array = [||]
+    let mutable offset = 0
+    let mutable served = 0L
+
+    member _.Served = served
+
+    override _.CanRead = true
+    override _.CanSeek = false
+    override _.CanWrite = false
+    override _.Length = raise (NotSupportedException())
+
+    override _.Position
+        with get () = served
+        and set _ = raise (NotSupportedException())
+
+    override _.Flush() = ()
+    override _.Seek(_, _) = raise (NotSupportedException())
+    override _.SetLength _ = raise (NotSupportedException())
+    override _.Write(_, _, _) = raise (NotSupportedException())
+
+    override _.Read(buffer: byte array, start: int, count: int) =
+        let rec next () =
+            if offset < current.Length then
+                true
+            elif chunks.MoveNext() then
+                current <- chunks.Current
+                offset <- 0
+                next ()
+            else
+                false
+
+        if next () then
+            let n = min count (current.Length - offset)
+            Array.blit current offset buffer start n
+            offset <- offset + n
+            served <- served + int64 n
+            n
+        else
+            0
+
+module ``Streaming Cobertura read (FSHW-48)`` =
+
+    // A full intelligence suite's reports reached a 39 GB daemon when each was read
+    // whole, parsed into a document and listed. A streamed read hands out rows as it
+    // reaches them: it has read only a reader buffer past the last row it gave.
+    [<Fact>]
+    let ``readCobertura yields the first rows of a 2 GB document having read under 1 MB of it`` () =
+        // 200,000 classes of 300 lines: about 2 GB of XML, never written anywhere.
+        use stream = new GeneratedCoberturaStream(200_000L, 300)
+        use reader = new IO.StreamReader(stream)
+
+        let firstRows = readCobertura reader |> Seq.take 3 |> Seq.toList
+
+        test <@ firstRows = [ ("src/F0.fs", 1, 0); ("src/F0.fs", 2, 1); ("src/F0.fs", 3, 2) ] @>
+        test <@ stream.Served < 1_000_000L @>
+
+    [<Fact>]
+    let ``readCobertura reads the same rows parseCobertura parses`` () =
+        let xml =
+            "<?xml version=\"1.0\"?><coverage><packages><package name=\"p\"><classes>"
+            + "<class filename=\"Foo.fs\" name=\"Foo\"><methods><method name=\"m\"><lines><line number=\"3\" hits=\"1\" /></lines></method></methods>"
+            + "<lines><line /><line number=\"3\" hits=\"2\" /><line number=\"x\" hits=\"1\" /></lines></class>"
+            + "<class filename=\"Empty.fs\" name=\"Empty\" />"
+            + "<class filename=\"Bar.fs\" name=\"Bar\"><lines><line number=\"7\" hits=\"0\" /></lines></class>"
+            + "</classes></package></packages></coverage>"
+
+        use reader = new IO.StringReader(xml)
+
+        test <@ readCobertura reader |> Seq.toList = [ ("Foo.fs", 3, 1); ("Foo.fs", 3, 2); ("Bar.fs", 7, 0) ] @>
+        test <@ parseCobertura xml = [ ("Foo.fs", 3, 1); ("Foo.fs", 3, 2); ("Bar.fs", 7, 0) ] @>
+
+    [<Fact>]
+    let ``readCobertura of an empty or blank report has no rows`` () =
+        use empty = new IO.StringReader ""
+        use blank = new IO.StringReader "  \n "
+        test <@ readCobertura empty |> Seq.isEmpty @>
+        test <@ readCobertura blank |> Seq.isEmpty @>
+
+    [<Fact>]
+    let ``readCoberturaFile re-reads the file on each enumeration`` () =
+        let path = IO.Path.GetTempFileName()
+
+        try
+            IO.File.WriteAllText(
+                path,
+                "<coverage><packages><package><classes><class filename=\"A.fs\"><lines><line number=\"1\" hits=\"4\" /></lines></class></classes></package></packages></coverage>"
+            )
+
+            let rows = readCoberturaFile path
+            test <@ Seq.toList rows = [ ("A.fs", 1, 4) ] @>
+            test <@ Seq.toList rows = [ ("A.fs", 1, 4) ] @>
+        finally
+            IO.File.Delete path
+
+    [<Fact>]
+    let ``readCobertura raises on a malformed report`` () =
+        use reader = new IO.StringReader "<coverage><not-closed>"
+        raises<Xml.XmlException> <@ readCobertura reader |> Seq.toList @>

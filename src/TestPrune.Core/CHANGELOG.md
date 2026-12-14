@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: `readCobertura` (a `TextReader`) and `readCoberturaFile` (a path) read a Cobertura report's rows as a lazy
+  stream, never holding the document; `ingestCoberturaRows` and `ingestRuntimeCoverageRows` ingest such rows
+  (FSHW-48). `parseCobertura`, `ingestCobertura` and `ingestRuntimeCoverage` keep their signatures and read through
+  the same streaming reader. A report's `<!DOCTYPE>` is ignored, never fetched, and whitespace before its XML
+  declaration is no longer an error.
+
 ## 17.1.0 - 2026-11-18
 
 - feat: `AttributeArgs.write` stores parsed attribute arguments again: for arguments `parse` read from a payload

@@ -8,11 +8,13 @@ open System.IO
 open System.Security.Cryptography
 open System.Text.Json
 open System.Threading
+open System.Xml
 open System.Xml.Linq
 open FSharp.Compiler.Diagnostics
 open FsHotWatch.Events
 open FsHotWatch
 open FsHotWatch.FcsSuppression
+open FsHotWatch.IdleExit
 open FsHotWatch.Logging
 open FsHotWatch.ProcessHelper
 open FsHotWatch.PluginActivity
@@ -36,18 +38,15 @@ let private ProjectRatchetMetadataTable = "fshw_project_ratchet_metadata"
 [<Literal>]
 let private ProjectRatchetSchemaVersion = 1
 
-/// A covered line, stored relative to the TestPrune.Core symbol OCCURRENCE (one per
-/// declaring file) that it falls under, so the point follows that declaration's moves
-/// and is deleted with it.
-type private ProjectRatchetCoveragePoint =
-    { OccurrenceId: int64
-      LineOffset: int
-      Hits: int }
+/// How many of a report's covered lines mapped to a symbol occurrence (`Ingested`) and how
+/// many had none to anchor to (`Skipped`). The mapped points themselves are max-merged in
+/// SQLite as they are read, never held in the daemon (FSHW-48).
+type private ProjectRatchetCoverageMapping = { Ingested: int; Skipped: int }
 
-type private ProjectRatchetCoverageMapping =
-    { Points: ProjectRatchetCoveragePoint list
-      Ingested: int
-      Skipped: int }
+/// The connection-private (`temp`) table a report's mapped points are max-merged into
+/// before they replace or merge into the project's ratchet rows.
+[<Literal>]
+let private IncomingRatchetPointsTable = "fshw_ratchet_incoming"
 
 /// A ratchet table an older fshw created keyed on `symbol_id`, with no `occurrence_id`. A
 /// TestPrune.Core schema bump rebuilds only core's own tables, so the table outlives the
@@ -138,13 +137,14 @@ let private invalidateLegacyRatchetOutput (db: Database) (coverageOutput: string
 
         pending
 
+/// Map each row to its symbol occurrence and max-merge it into the temp table
+/// `IncomingRatchetPointsTable`, which the caller has created empty in `transaction`.
 let private mapProjectRatchetCoverage
     (conn: Microsoft.Data.Sqlite.SqliteConnection)
     (transaction: Microsoft.Data.Sqlite.SqliteTransaction)
     (repoRoot: string)
-    (xml: string)
-    =
-    let rows = parseCobertura xml
+    (rows: seq<string * int * int>)
+    : ProjectRatchetCoverageMapping =
     use lookup = conn.CreateCommand()
     lookup.Transaction <- transaction
 
@@ -166,49 +166,85 @@ let private mapProjectRatchetCoverage
            ORDER BY line_start DESC
            LIMIT 1;"""
 
-    let points, ingested, skipped =
-        ((Map.empty, 0, 0), rows)
-        ||> List.fold (fun (points, ingested, skipped) (filename, line, hits) ->
-            let sourceFile = normalizeSourceFile filename
-            lookup.Parameters.Clear()
-            lookup.Parameters.AddWithValue("@file", sourceFile) |> ignore
-            lookup.Parameters.AddWithValue("@line", line) |> ignore
+    let file = lookup.Parameters.Add("@file", Microsoft.Data.Sqlite.SqliteType.Text)
+    let line = lookup.Parameters.Add("@line", Microsoft.Data.Sqlite.SqliteType.Integer)
 
-            use reader = lookup.ExecuteReader()
+    use merge = conn.CreateCommand()
+    merge.Transaction <- transaction
 
-            if reader.Read() then
-                let key = reader.GetInt64(0), reader.GetInt32(1)
-                let prior = Map.tryFind key points |> Option.defaultValue 0
-                Map.add key (max prior hits) points, ingested + 1, skipped
-            else
-                points, ingested, skipped + 1)
+    merge.CommandText <-
+        $"""INSERT INTO temp.%s{IncomingRatchetPointsTable} (occurrence_id, line_offset, hits)
+            VALUES (@occurrence, @offset, @hits)
+            ON CONFLICT(occurrence_id, line_offset) DO UPDATE SET hits = MAX(hits, excluded.hits);"""
 
-    { Points =
-        points
-        |> Map.toList
-        |> List.map (fun ((occurrenceId, lineOffset), hits) ->
-            { OccurrenceId = occurrenceId
-              LineOffset = lineOffset
-              Hits = hits })
-      Ingested = ingested
-      Skipped = skipped }
+    let occurrence =
+        merge.Parameters.Add("@occurrence", Microsoft.Data.Sqlite.SqliteType.Integer)
+
+    let offset =
+        merge.Parameters.Add("@offset", Microsoft.Data.Sqlite.SqliteType.Integer)
+
+    let hitsParameter =
+        merge.Parameters.Add("@hits", Microsoft.Data.Sqlite.SqliteType.Integer)
+
+    rows
+    |> Seq.fold
+        (fun (tally: ProjectRatchetCoverageMapping) (filename, lineNumber, hits) ->
+            file.Value <- normalizeSourceFile filename
+            line.Value <- lineNumber
+
+            let anchor =
+                use reader = lookup.ExecuteReader()
+
+                if reader.Read() then
+                    Some(reader.GetInt64 0, reader.GetInt32 1)
+                else
+                    None
+
+            match anchor with
+            | Some(occurrenceId, lineOffset) ->
+                occurrence.Value <- occurrenceId
+                offset.Value <- lineOffset
+                hitsParameter.Value <- hits
+                merge.ExecuteNonQuery() |> ignore
+
+                { tally with
+                    Ingested = tally.Ingested + 1 }
+            | None ->
+                { tally with
+                    Skipped = tally.Skipped + 1 })
+        { Ingested = 0; Skipped = 0 }
 
 let internal persistProjectRatchetCoverageWithMapped
     (afterMapped: unit -> unit)
     (db: Database)
     (repoRoot: string)
     (input: CoverageInput)
-    (xml: string)
+    (rows: seq<string * int * int>)
     =
     use conn = db.OpenConnection()
     ensureProjectRatchetCoverageTable conn
-    // The ids `mapProjectRatchetCoverage` returns are foreign keys into
+    // The occurrence ids `mapProjectRatchetCoverage` maps lines to are foreign keys into
     // `symbol_occurrences`. Look them up inside the same IMMEDIATE (write-locked)
     // transaction that persists them: on a separate read, a concurrent graph rebuild
     // could delete a mapped occurrence before the write, and the insert then fails with
     // SQLite error 19 (FOREIGN KEY constraint).
     use transaction = conn.BeginTransaction(deferred = false)
-    let mapped = mapProjectRatchetCoverage conn transaction repoRoot xml
+    // A pooled connection can come back holding an earlier ingest's table: start empty.
+    use scratch = conn.CreateCommand()
+    scratch.Transaction <- transaction
+
+    scratch.CommandText <-
+        $"""CREATE TEMP TABLE IF NOT EXISTS %s{IncomingRatchetPointsTable} (
+                occurrence_id INTEGER NOT NULL,
+                line_offset INTEGER NOT NULL,
+                hits INTEGER NOT NULL,
+                PRIMARY KEY (occurrence_id, line_offset)
+            );
+            DELETE FROM temp.%s{IncomingRatchetPointsTable};"""
+
+    scratch.ExecuteNonQuery() |> ignore
+
+    let mapped = mapProjectRatchetCoverage conn transaction repoRoot rows
     afterMapped ()
 
     let replaceFull =
@@ -227,24 +263,28 @@ let internal persistProjectRatchetCoverageWithMapped
         use upsert = conn.CreateCommand()
         upsert.Transaction <- transaction
 
+        // `WHERE true`: SQLite's grammar needs it to read an upsert's ON CONFLICT after a
+        // SELECT.
         upsert.CommandText <-
             $"""INSERT INTO %s{ProjectRatchetCoverageTable} (project, occurrence_id, line_offset, hits)
-                VALUES (@project, @occurrence, @offset, @hits)
+                SELECT @project, occurrence_id, line_offset, hits FROM temp.%s{IncomingRatchetPointsTable} WHERE true
                 ON CONFLICT(project, occurrence_id, line_offset)
                 DO UPDATE SET hits = MAX(hits, excluded.hits);"""
 
-        for point in mapped.Points do
-            upsert.Parameters.Clear()
-            upsert.Parameters.AddWithValue("@project", input.Project) |> ignore
-            upsert.Parameters.AddWithValue("@occurrence", point.OccurrenceId) |> ignore
-            upsert.Parameters.AddWithValue("@offset", point.LineOffset) |> ignore
-            upsert.Parameters.AddWithValue("@hits", point.Hits) |> ignore
-            upsert.ExecuteNonQuery() |> ignore
+        upsert.Parameters.AddWithValue("@project", input.Project) |> ignore
+        upsert.ExecuteNonQuery() |> ignore
 
+    scratch.CommandText <- $"DROP TABLE temp.%s{IncomingRatchetPointsTable};"
+    scratch.ExecuteNonQuery() |> ignore
     transaction.Commit()
 
-let private persistProjectRatchetCoverage (db: Database) (repoRoot: string) (input: CoverageInput) (xml: string) =
-    persistProjectRatchetCoverageWithMapped ignore db repoRoot input xml
+let private persistProjectRatchetCoverage
+    (db: Database)
+    (repoRoot: string)
+    (input: CoverageInput)
+    (rows: seq<string * int * int>)
+    =
+    persistProjectRatchetCoverageWithMapped ignore db repoRoot input rows
 
 let private removeProjectRatchetCoverage (db: Database) (project: string) =
     use conn = db.OpenConnection()
@@ -277,83 +317,112 @@ let private pruneProjectRatchetCoverage (db: Database) (enabledProjects: Set<str
         delete.Parameters.AddWithValue("@project", project) |> ignore
         delete.ExecuteNonQuery())
 
-let private projectRatchetCobertura (db: Database) : string option =
+/// Write the ratchet projects' aggregate Cobertura to `out`, streamed from the database a
+/// file's lines at a time (FSHW-48: built as one document, a full suite's aggregate was
+/// another copy of every line in the daemon). Written beside `out` and moved over it, so a
+/// reader never sees half a report. False, writing nothing, when no project holds a point.
+let private writeProjectRatchetCobertura (db: Database) (out: string) : bool =
     use conn = db.OpenConnection()
     ensureProjectRatchetCoverageTable conn
-    use cmd = conn.CreateCommand()
+    // One read transaction: the totals on the root and the lines below it are one snapshot.
+    use snapshot = conn.BeginTransaction(deferred = true)
 
-    cmd.CommandText <-
-        $"""SELECT o.source_file,
+    let points =
+        $"""SELECT o.source_file AS source_file,
                    o.line_start + c.line_offset AS absolute_line,
-                   MAX(c.hits)
+                   MAX(c.hits) AS hits
             FROM %s{ProjectRatchetCoverageTable} c
             JOIN symbol_occurrences o ON o.id = c.occurrence_id
-            GROUP BY o.source_file, o.line_start + c.line_offset
-            ORDER BY o.source_file, absolute_line;"""
+            GROUP BY o.source_file, o.line_start + c.line_offset"""
 
-    use reader = cmd.ExecuteReader()
-    let points = ResizeArray<string * int * int>()
+    use query = conn.CreateCommand()
+    query.Transaction <- snapshot
 
-    while reader.Read() do
-        points.Add(reader.GetString(0), reader.GetInt32(1), reader.GetInt32(2))
+    let total, covered =
+        query.CommandText <- $"SELECT COUNT(*), COALESCE(SUM(hits > 0), 0) FROM (%s{points});"
+        use reader = query.ExecuteReader()
+        reader.Read() |> ignore
+        reader.GetInt64 0, reader.GetInt64 1
 
-    if points.Count = 0 then
-        None
+    if total = 0L then
+        false
     else
-        let element name = XElement(XName.Get name)
+        let dir = Path.GetDirectoryName(out)
 
-        let setAttr name value (node: XElement) =
-            node.SetAttributeValue(XName.Get name, value)
+        if not (String.IsNullOrEmpty dir) then
+            Directory.CreateDirectory(dir) |> ignore
 
-        let root = element "coverage"
-        let packages = element "packages"
-        let package = element "package"
-        let classes = element "classes"
-        let total = points.Count
-        let covered = points |> Seq.filter (fun (_, _, hits) -> hits > 0) |> Seq.length
+        let partial = out + ".partial"
 
-        let rate = (float covered / float total).ToString("R", CultureInfo.InvariantCulture)
+        let text (value: int64) =
+            value.ToString(CultureInfo.InvariantCulture)
 
-        setAttr "line-rate" rate root
-        setAttr "branch-rate" "0" root
-        setAttr "lines-covered" covered root
-        setAttr "lines-valid" total root
-        setAttr "name" "runtime" package
-        setAttr "line-rate" rate package
-        setAttr "branch-rate" "0" package
+        let rate (coveredLines: int64) (lines: int64) =
+            (float coveredLines / float lines).ToString("R", CultureInfo.InvariantCulture)
 
-        points
-        |> Seq.groupBy (fun (file, _, _) -> file)
-        |> Seq.iter (fun (file, filePoints) ->
-            let filePoints = filePoints |> Seq.toList
-            let classNode = element "class"
-            let linesNode = element "lines"
+        do
+            use writer =
+                XmlWriter.Create(
+                    partial,
+                    XmlWriterSettings(OmitXmlDeclaration = true, Encoding = Text.UTF8Encoding false)
+                )
 
-            let fileCovered =
-                filePoints |> List.filter (fun (_, _, hits) -> hits > 0) |> List.length
+            writer.WriteStartElement "coverage"
+            writer.WriteAttributeString("line-rate", rate covered total)
+            writer.WriteAttributeString("branch-rate", "0")
+            writer.WriteAttributeString("lines-covered", text covered)
+            writer.WriteAttributeString("lines-valid", text total)
+            writer.WriteStartElement "packages"
+            writer.WriteStartElement "package"
+            writer.WriteAttributeString("name", "runtime")
+            writer.WriteAttributeString("line-rate", rate covered total)
+            writer.WriteAttributeString("branch-rate", "0")
+            writer.WriteStartElement "classes"
 
-            let fileRate =
-                (float fileCovered / float filePoints.Length).ToString("R", CultureInfo.InvariantCulture)
+            let writeClass (file: string) (lines: ResizeArray<struct (int * int)>) =
+                let fileCovered =
+                    lines |> Seq.filter (fun struct (_, hits) -> hits > 0) |> Seq.length |> int64
 
-            setAttr "name" file classNode
-            setAttr "filename" file classNode
-            setAttr "line-rate" fileRate classNode
-            setAttr "branch-rate" "0" classNode
+                writer.WriteStartElement "class"
+                writer.WriteAttributeString("name", file)
+                writer.WriteAttributeString("filename", file)
+                writer.WriteAttributeString("line-rate", rate fileCovered (int64 lines.Count))
+                writer.WriteAttributeString("branch-rate", "0")
+                writer.WriteStartElement "lines"
 
-            for _, line, hits in filePoints do
-                let lineNode = element "line"
-                setAttr "number" line lineNode
-                setAttr "hits" hits lineNode
-                setAttr "branch" "false" lineNode
-                linesNode.Add lineNode
+                for struct (line, hits) in lines do
+                    writer.WriteStartElement "line"
+                    writer.WriteAttributeString("number", text (int64 line))
+                    writer.WriteAttributeString("hits", text (int64 hits))
+                    writer.WriteAttributeString("branch", "false")
+                    writer.WriteEndElement()
 
-            classNode.Add linesNode
-            classes.Add classNode)
+                writer.WriteEndElement()
+                writer.WriteEndElement()
 
-        package.Add classes
-        packages.Add package
-        root.Add packages
-        Some(XDocument(root).ToString(SaveOptions.DisableFormatting))
+            query.CommandText <- $"%s{points} ORDER BY source_file, absolute_line;"
+            use reader = query.ExecuteReader()
+            // One file's lines at a time: its line-rate is written before its lines.
+            let lines = ResizeArray<struct (int * int)>()
+            let mutable file = ""
+
+            while reader.Read() do
+                let rowFile = reader.GetString 0
+
+                if rowFile <> file && lines.Count > 0 then
+                    writeClass file lines
+                    lines.Clear()
+
+                file <- rowFile
+                lines.Add(struct (reader.GetInt32 1, reader.GetInt32 2))
+
+            // The totals counted at least one point, so the last file has lines.
+            writeClass file lines
+
+            writer.WriteEndDocument()
+
+        File.Move(partial, out, true)
+        true
 
 /// Whether `project` holds any runtime-coverage row (a source file its tests reached).
 let private holdsRuntimeCoverage (db: Database) (project: string) =
@@ -378,11 +447,12 @@ let private holdsRuntimeCoverage (db: Database) (project: string) =
 let internal coverageMissingFromFullReceipt
     (db: Database)
     (input: CoverageInput)
-    (xml: string)
+    (rows: seq<string * int * int>)
     : CoverageIngestFailure option =
+    // Reads only as far as the first line.
     let holdsNoLines () =
         try
-            List.isEmpty (parseCobertura xml)
+            Seq.isEmpty rows
         with :? System.Xml.XmlException ->
             false
 
@@ -402,7 +472,80 @@ let internal invalidateCoverageReceiptFailure (db: Database) (failure: CoverageI
     db.InvalidateRuntimeCoverage failure.Project
     removeProjectRatchetCoverage db failure.Project |> ignore
 
+/// What became of one project's receipt.
+[<RequireQualifiedAccess>]
+type private ProjectIngest =
+    /// Ingested; with the ratchet's tally when the project is in the ratchet.
+    | Ingested of ratchet: CoverageIngestSummary option
+    /// A full receipt that measured nothing for a project holding runtime coverage: not
+    /// ingested, its prior rows kept (`coverageMissingFromFullReceipt`).
+    | MeasuredNothing of CoverageIngestFailure
+    /// Not read, the machine being critically short of memory (FSHW-48).
+    | Refused of CoverageIngestFailure
+
+/// Whether a memory-pressure reading refuses a coverage ingest: the macOS kernel's
+/// critical level (4), or, with no kernel level, the GC's high-load mark. Not the kernel's
+/// warning level (2), which idle-exit counts as pressure: a busy build machine sits at
+/// warning for long stretches, a streamed ingest takes a few MB, and refusing there would
+/// turn every check on that machine red for coverage it could have ingested (FSHW-48).
+let internal refusesIngest (reading: PressureReading) : bool =
+    match reading with
+    | PressureReading.KernelLevel level -> level >= 4
+    | PressureReading.GcHighLoad crossed -> crossed
+
+/// Ingest one project's receipt, unless the machine is critically short of memory.
+let private ingestProject
+    (readPressure: unit -> PressureReading)
+    (db: Database)
+    (repoRoot: string)
+    (runId: string)
+    (enabledRatchetProjects: Set<string>)
+    (input: CoverageInput)
+    : ProjectIngest =
+    let reading = readPressure ()
+
+    if refusesIngest reading then
+        // The daemon must not grow on a machine critically short of memory: the receipt is
+        // refused, and the project is owed a run that ingests, as for any receipt that did
+        // not ingest (FSHW-48).
+        let refused =
+            { Project = input.Project
+              Reason =
+                $"runtime coverage ingest refused under memory pressure (%s{PressureReading.describe reading}), so the daemon does not grow further" }
+
+        Logging.warn "test-prune" $"%s{input.Project}: %s{refused.Reason}"
+
+        // A full receipt was to replace the project's evidence; keeping the old rows would
+        // let a stale baseline stand in for this run.
+        if input.Scope = CoverageRunScope.Full then
+            invalidateCoverageReceiptFailure db refused
+
+        ProjectIngest.Refused refused
+    else
+        PostRunStep.timed runId $"coverage ingest %s{input.Project}" (fun () ->
+            // Read from the file by each step that needs it, never held (FSHW-48).
+            let rows = readCoberturaFile input.RawPath
+
+            match coverageMissingFromFullReceipt db input rows with
+            | Some missing ->
+                Logging.warn "test-prune" $"%s{input.Project}: %s{missing.Reason}; its prior runtime coverage is kept"
+                ProjectIngest.MeasuredNothing missing
+            | None ->
+                // Runtime selection needs every configured project's provenance, including
+                // projects excluded from the consumer ratchet.
+                ingestRuntimeCoverageRows db (Some repoRoot) input.Project input.Scope runId rows
+                |> ignore
+
+                if input.IncludeInRatchet && Set.contains input.Project enabledRatchetProjects then
+                    let result = ingestCoberturaRows db (Some repoRoot) rows
+                    persistProjectRatchetCoverage db repoRoot input rows
+                    ProjectIngest.Ingested(Some result)
+                else
+                    removeProjectRatchetCoverage db input.Project |> ignore
+                    ProjectIngest.Ingested None)
+
 let internal ingestAndEmitCoverageForProjects
+    (readPressure: unit -> PressureReading)
     (db: Database)
     (repoRoot: string)
     (runId: string)
@@ -423,32 +566,10 @@ let internal ingestAndEmitCoverageForProjects
         (([], [], []), existing)
         ||> List.fold (fun (accepted, failures, coverageMissing) input ->
             try
-                PostRunStep.timed runId $"coverage ingest %s{input.Project}" (fun () ->
-                    let xml = File.ReadAllText input.RawPath
-
-                    match coverageMissingFromFullReceipt db input xml with
-                    | Some missing ->
-                        Logging.warn
-                            "test-prune"
-                            $"%s{input.Project}: %s{missing.Reason}; its prior runtime coverage is kept"
-
-                        accepted, failures, missing :: coverageMissing
-                    | None ->
-                        // Runtime selection needs every configured project's provenance,
-                        // including projects excluded from the consumer ratchet.
-                        ingestRuntimeCoverage db (Some repoRoot) input.Project input.Scope runId xml
-                        |> ignore
-
-                        let ratchetResult =
-                            if input.IncludeInRatchet && Set.contains input.Project enabledRatchetProjects then
-                                let result = ingestCobertura db (Some repoRoot) xml
-                                persistProjectRatchetCoverage db repoRoot input xml
-                                Some result
-                            else
-                                removeProjectRatchetCoverage db input.Project |> ignore
-                                None
-
-                        (input, ratchetResult) :: accepted, failures, coverageMissing)
+                match ingestProject readPressure db repoRoot runId enabledRatchetProjects input with
+                | ProjectIngest.Ingested ratchetResult -> (input, ratchetResult) :: accepted, failures, coverageMissing
+                | ProjectIngest.MeasuredNothing missing -> accepted, failures, missing :: coverageMissing
+                | ProjectIngest.Refused refused -> accepted, refused :: failures, coverageMissing
             with ex ->
                 // A malformed FULL receipt has the same replacement semantics as
                 // a missing one: neither runtime selection nor the consumer ratchet
@@ -499,24 +620,18 @@ let internal ingestAndEmitCoverageForProjects
                     "test-prune"
                     $"coverage: only %d{totalIngested} of %d{totalIngested + totalSkipped} lines mapped to a symbol — symbol graph still indexing; skipping emit to avoid a partial snapshot (will emit once warm)."
             | Some out ->
-                match projectRatchetCobertura db with
-                | Some xml ->
-                    let dir = Path.GetDirectoryName(out)
+                let written = writeProjectRatchetCobertura db out
 
-                    if not (String.IsNullOrEmpty dir) then
-                        Directory.CreateDirectory(dir) |> ignore
-
-                    File.WriteAllText(out, xml)
-                | None when
-                    legacyOutputInvalidated
-                    || Set.isEmpty enabledRatchetProjects
-                    || removedContributions > 0
-                    ->
-                    // An old shared file has no project identity. Once the eligible set
-                    // shrinks, preserving that file would preserve the removed project's
-                    // contribution. Absence is the only honest empty aggregate.
+                // An old shared file has no project identity. Once the eligible set
+                // shrinks, preserving that file would preserve the removed project's
+                // contribution. Absence is the only honest empty aggregate.
+                if
+                    not written
+                    && (legacyOutputInvalidated
+                        || Set.isEmpty enabledRatchetProjects
+                        || removedContributions > 0)
+                then
                     File.Delete out
-                | None -> ()
         with ex ->
             Logging.error "test-prune" $"coverage emission failed: %s{ex.Message}")
 
@@ -524,6 +639,7 @@ let internal ingestAndEmitCoverageForProjects
       CoverageMissing = List.rev coverageMissing }
 
 let internal ingestAndEmitCoverage
+    (readPressure: unit -> PressureReading)
     (db: Database)
     (repoRoot: string)
     (runId: string)
@@ -535,4 +651,4 @@ let internal ingestAndEmitCoverage
         |> List.choose (fun input -> if input.IncludeInRatchet then Some input.Project else None)
         |> Set.ofList
 
-    ingestAndEmitCoverageForProjects db repoRoot runId enabledProjects coverageOutput inputs
+    ingestAndEmitCoverageForProjects readPressure db repoRoot runId enabledProjects coverageOutput inputs
