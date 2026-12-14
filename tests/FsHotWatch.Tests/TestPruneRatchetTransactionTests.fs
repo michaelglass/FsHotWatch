@@ -76,7 +76,7 @@ let ``ratchet mapping retains symbol ownership until its coverage write commits`
 
         let outcome =
             try
-                persistProjectRatchetCoverageWithMapped removeMappedSymbol db directory input xml
+                persistProjectRatchetCoverageWithMapped removeMappedSymbol db directory input (parseCobertura xml)
                 Ok()
             with :? SqliteException as failure ->
                 Error failure
@@ -164,6 +164,7 @@ let ``a ratchet table left in its symbol-keyed shape by an older fshw is rebuilt
 
         let outcome =
             ingestAndEmitCoverageForProjects
+                noMemoryPressure
                 db
                 directory
                 "run-1"
@@ -287,7 +288,8 @@ let ``a coverage write queued behind an indexer's write lock persists once the i
         let release = holdWriteLock dbPath
 
         let writer =
-            Threading.Tasks.Task.Run(fun () -> persistProjectRatchetCoverageWithMapped ignore db directory input xml)
+            Threading.Tasks.Task.Run(fun () ->
+                persistProjectRatchetCoverageWithMapped ignore db directory input (parseCobertura xml))
 
         Threading.Thread.Sleep 1500
         Assert.False(writer.IsCompleted, "the writer must wait for the indexer's lock, not race it")
@@ -318,7 +320,7 @@ let ``a holder that outlasts the writer's busy bound fails the write as a held l
         try
             let failure =
                 Assert.ThrowsAny<SqliteException>(fun () ->
-                    persistProjectRatchetCoverageWithMapped ignore db directory input xml)
+                    persistProjectRatchetCoverageWithMapped ignore db directory input (parseCobertura xml))
 
             Assert.Equal(5, failure.SqliteErrorCode)
         finally

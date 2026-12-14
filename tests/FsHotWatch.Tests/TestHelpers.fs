@@ -1606,3 +1606,9 @@ module VerdictFixtures =
 /// Here, not in `RealTools.fs`, so the wait-floor scan reads it by name in every suite.
 [<Literal>]
 let RealCommandMs = 20_000
+
+/// A memory-pressure reading that is not pressure (the macOS kernel's level 1, normal):
+/// for tests about what a coverage ingest stores, which must not depend on the test box's
+/// own memory (FSHW-48).
+let noMemoryPressure () =
+    FsHotWatch.IdleExit.PressureReading.KernelLevel 1

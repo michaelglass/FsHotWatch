@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- fix: the post-run coverage ingest no longer grows the daemon with the size of the coverage reports (FSHW-48). Each
+  project's report was read whole, parsed into an XML document and listed, up to four times, and the shared
+  `coverage.cobertura.xml` was built as one more document: a nightly replay of a full consumer suite grew a daemon to
+  39 GB. The ingest now streams each report from its file and max-merges the ratchet points in a SQLite temp table,
+  and the shared report is written as it is read from the database. On a 12 MB report the live heap's peak fell from
+  170 MB to 3.4 MB. When the machine is critically short of memory (the macOS kernel's critical level, not warning; else
+  the GC's high-load mark), a project's coverage is not ingested: the refusal is logged, a full receipt's prior evidence
+  is revoked, and the project is owed a run that ingests, as for any receipt that did not ingest.
+
 ## 0.13.0-alpha.130 - 2026-12-13
 
 - fix: a fresh checkout of a tree another checkout already analysed no longer demands a live check of every test

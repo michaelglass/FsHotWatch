@@ -4762,7 +4762,13 @@ let ``ingestAndEmitCoverage ingests covered lines and emits the single shared co
         let sharedOut = Path.Combine(dir, "coverage", "coverage.cobertura.xml")
         File.WriteAllText(rawPath, mkCobertura "Foo.dll" absFile [ (10, 3); (11, 1); (12, 0) ])
 
-        ingestAndEmitCoverage db repoRoot "run-1" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+        ingestAndEmitCoverage
+            noMemoryPressure
+            db
+            repoRoot
+            "run-1"
+            (Some sharedOut)
+            [ coverageInput "Tests" true rawPath ]
         |> ignore
 
         test <@ File.Exists sharedOut @>
@@ -4787,6 +4793,7 @@ let ``collect-only coverage stays project-attributed and out of ratchet output``
         File.WriteAllText(impactRaw, mkCobertura "RuntimeTests" absFile [ (11, 9) ])
 
         ingestAndEmitCoverage
+            noMemoryPressure
             db
             repoRoot
             "run-1"
@@ -4815,6 +4822,7 @@ let ``disabling a formerly ratcheted project removes its persisted contribution`
         File.WriteAllText(integrationRaw, mkCobertura "IntegrationTests" absFile [ (11, 7) ])
 
         ingestAndEmitCoverageForProjects
+            noMemoryPressure
             db
             repoRoot
             "run-enabled"
@@ -4834,6 +4842,7 @@ let ``disabling a formerly ratcheted project removes its persisted contribution`
         File.WriteAllText(integrationRaw, mkCobertura "IntegrationTests" absFile [ (11, 9) ])
 
         ingestAndEmitCoverageForProjects
+            noMemoryPressure
             db
             repoRoot
             "run-collect-only"
@@ -4867,6 +4876,7 @@ let ``first project-attributed ingest invalidates a legacy projectless ratchet``
         File.WriteAllText(integrationRaw, mkCobertura "IntegrationTests" absFile [ (11, 9) ])
 
         ingestAndEmitCoverageForProjects
+            noMemoryPressure
             db
             repoRoot
             "first-attributed-run"
@@ -5125,6 +5135,7 @@ let ``malformed full receipt invalidates prior runtime evidence and denies green
 
         let outcome =
             ingestAndEmitCoverage
+                noMemoryPressure
                 db
                 dir
                 "new-run"
@@ -5200,7 +5211,13 @@ let ``ingestAndEmitCoverage with an empty raw cobertura does NOT clobber an exis
         let rawPath = Path.Combine(dir, "coverage.baseline.cobertura.xml")
         File.WriteAllText(rawPath, "<?xml version=\"1.0\"?><coverage><packages /></coverage>")
 
-        ingestAndEmitCoverage db repoRoot "run-1" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+        ingestAndEmitCoverage
+            noMemoryPressure
+            db
+            repoRoot
+            "run-1"
+            (Some sharedOut)
+            [ coverageInput "Tests" true rawPath ]
         |> ignore
 
         // The empty raw still counts as an input on disk, so the DB is emitted — but
@@ -5229,7 +5246,13 @@ let ``a green full run with an empty coverage report keeps the project's coverag
         File.WriteAllText(rawPath, mkCobertura "Foo.dll" absFile [ (10, 3); (11, 1) ])
 
         let first =
-            ingestAndEmitCoverage db repoRoot "run-good" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+            ingestAndEmitCoverage
+                noMemoryPressure
+                db
+                repoRoot
+                "run-good"
+                (Some sharedOut)
+                [ coverageInput "Tests" true rawPath ]
 
         test <@ first.Failures.IsEmpty && first.CoverageMissing.IsEmpty @>
         test <@ db.GetRuntimeCoverageProjects([ "src/Foo.fs" ]) = [ "Tests" ] @>
@@ -5241,7 +5264,13 @@ let ``a green full run with an empty coverage report keeps the project's coverag
         )
 
         let outcome =
-            ingestAndEmitCoverage db repoRoot "run-empty" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+            ingestAndEmitCoverage
+                noMemoryPressure
+                db
+                repoRoot
+                "run-empty"
+                (Some sharedOut)
+                [ coverageInput "Tests" true rawPath ]
 
         test <@ db.GetRuntimeCoverageProjects([ "src/Foo.fs" ]) = [ "Tests" ] @>
         test <@ File.ReadAllText sharedOut = emittedBefore @>
@@ -5267,7 +5296,7 @@ let ``an empty full coverage report from a project with no runtime coverage rows
         File.WriteAllText(rawPath, "<?xml version=\"1.0\"?><coverage><packages /></coverage>")
 
         let outcome =
-            ingestAndEmitCoverage db repoRoot "run-empty" None [ coverageInput "Tests" true rawPath ]
+            ingestAndEmitCoverage noMemoryPressure db repoRoot "run-empty" None [ coverageInput "Tests" true rawPath ]
 
         test <@ outcome.Failures.IsEmpty && outcome.CoverageMissing.IsEmpty @>
 
@@ -5291,7 +5320,13 @@ let ``ingestAndEmitCoverage with no inputs leaves a prior emitted cobertura unto
         // A raw path that does not exist on disk — filtered out, no emit.
         let missingRaw = Path.Combine(dir, "coverage.baseline.cobertura.xml")
 
-        ingestAndEmitCoverage db repoRoot "run-1" (Some sharedOut) [ coverageInput "Tests" true missingRaw ]
+        ingestAndEmitCoverage
+            noMemoryPressure
+            db
+            repoRoot
+            "run-1"
+            (Some sharedOut)
+            [ coverageInput "Tests" true missingRaw ]
         |> ignore
 
         test <@ File.ReadAllText sharedOut = priorGood @>)
@@ -5321,7 +5356,13 @@ let ``ingestAndEmitCoverage does NOT clobber prior coverage when the symbol grap
         let rawPath = Path.Combine(dir, "coverage.baseline.cobertura.xml")
         File.WriteAllText(rawPath, mkCobertura "Intelligence.dll" absFile [ (10, 3); (11, 3); (12, 1) ])
 
-        ingestAndEmitCoverage db repoRoot "run-1" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+        ingestAndEmitCoverage
+            noMemoryPressure
+            db
+            repoRoot
+            "run-1"
+            (Some sharedOut)
+            [ coverageInput "Tests" true rawPath ]
         |> ignore
 
         test <@ File.ReadAllText sharedOut = priorGood @>)
@@ -5338,7 +5379,13 @@ let ``ingestAndEmitCoverage emits when the symbol graph maps the bulk of lines (
         let rawPath = Path.Combine(dir, "coverage.baseline.cobertura.xml")
         File.WriteAllText(rawPath, mkCobertura "Intelligence.dll" absFile [ (10, 3); (11, 1); (12, 0) ])
 
-        ingestAndEmitCoverage db repoRoot "run-1" (Some sharedOut) [ coverageInput "Tests" true rawPath ]
+        ingestAndEmitCoverage
+            noMemoryPressure
+            db
+            repoRoot
+            "run-1"
+            (Some sharedOut)
+            [ coverageInput "Tests" true rawPath ]
         |> ignore
 
         test <@ File.Exists sharedOut @>
