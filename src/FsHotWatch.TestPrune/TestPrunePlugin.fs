@@ -478,7 +478,33 @@ let internal createWithShadow
                           ShapesNow = inputs.ObservedShapes
                           Dependents = AdditiveShadow.dependentsIn ctx.ProjectGraph
                           FileKeys = db.GetFileKeys()
-                          UsesNow = fun path -> AdditiveShadow.coreUses (db.GetDependenciesFromFile path) }) }
+                          UsesNow = fun path -> AdditiveShadow.coreUses (db.GetDependenciesFromFile path) })
+              KpFailures =
+                fun ctx ->
+                    match evidence |> Option.bind (fun wiring -> wiring.Outcomes) with
+                    | None -> []
+                    | Some wired ->
+                        // The outcome store and the index are disk boundaries: a read that throws
+                        // re-selects nothing, as a launch did before AUTOMATION-2211.
+                        try
+                            let fullKeys =
+                                currentOutcomeKeys ctx.ProjectGraph
+                                |> Map.toList
+                                |> List.choose (fun (project, key) ->
+                                    ActionKey.KeyValue.tryParse key |> Option.map (fun value -> project, value))
+                                |> Map.ofList
+
+                            KpFailures.atLaunch
+                                wired.Store
+                                (fun projects ->
+                                    db.GetTestMethodsInProjects projects |> List.map _.TestClass |> Set.ofList)
+                                fullKeys
+                        with ex ->
+                            Logging.warn
+                                "test-prune"
+                                $"failures filed at the current K_P not read: %s{ex.GetType().Name}: %s{ex.Message}"
+
+                            [] }
           BumpSeedAges =
             fun symbols -> Volatile.Write(&pendingAgeRef, bumpSeedAges (Volatile.Read(&pendingAgeRef)) symbols) }
 

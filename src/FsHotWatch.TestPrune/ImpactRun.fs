@@ -96,6 +96,20 @@ let internal runTestsWithImpactWith
     async {
         do! awaitDiscoveryBeforeLaunch ctx
 
+        // A failure a full run filed at a project's current K_P, which no run there has passed
+        // since, is owed like this checkout's own reds, even when another checkout found it
+        // (AUTOMATION-2211). It is launch input only: the ledger never holds it.
+        let inputs =
+            match env.Launch.KpFailures ctx with
+            | [] -> inputs
+            | fromKp ->
+                Logging.info
+                    "test-prune"
+                    $"%d{fromKp.Length} failure(s) a full run filed at these inputs, not passed there since, are re-selected: %s{OutstandingFailure.summarize fromKp}"
+
+                { inputs with
+                    OutstandingFailures = KpFailures.merge inputs.OutstandingFailures fromKp }
+
         let mutable emittedStart: TestRunStarted option = None
 
         // The lifecycle a zero-affected skip opened by running `beforeRun` before emitting

@@ -84,6 +84,7 @@
     <Compile Include="FailureReports.fs" />
     <Compile Include="RunnerArgs.fs" />
     <Compile Include="TestReports.fs" />
+    <Compile Include="KpFailures.fs" />
     <Compile Include="PluginQueries.fs" />
     <Compile Include="TestPruneReplies.fs" />
     <Compile Include="PluginCommands.fs" />
