@@ -2676,6 +2676,33 @@ let serialize (v: Verdict) : string =
 
     JsonSerializer.Serialize(payload, jsonOptions)
 
+/// `tryOpen`, retried while it throws an `IOException` (the lock is held elsewhere) and
+/// `now` is before `deadline`, pausing with `pause` between tries; past the deadline the
+/// `IOException` propagates. The retry runs after the handler has returned, never from
+/// inside it: a handler that retried by recursing kept every caught throw's frames on the
+/// stack, and a signal's finalizer waiting out another writer overflowed its thread's
+/// stack (FSHW-68).
+let internal retryWhileLocked
+    (now: unit -> DateTime)
+    (deadline: DateTime)
+    (pause: unit -> unit)
+    (tryOpen: unit -> 'T)
+    : 'T =
+    let rec attempt () =
+        let opened =
+            try
+                Some(tryOpen ())
+            with :? IOException when now () < deadline ->
+                None
+
+        match opened with
+        | Some handle -> handle
+        | None ->
+            pause ()
+            attempt ()
+
+    attempt ()
+
 /// Every write to the verdict file — the publisher's, the wrapper's
 /// augmentation, a terminal fallback — happens under this lock, so two CLI
 /// invocations in the same repo cannot interleave a read-then-write on it. The
@@ -2689,14 +2716,10 @@ let private withWriteLock (repoRoot: string) (action: unit -> 'T) : 'T =
     // lock does not spend it.
     let deadline = HostClock.awakeUtc () + TimeSpan.FromSeconds 5.0
 
-    let rec acquire () =
-        try
-            new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
-        with :? IOException when HostClock.awakeUtc () < deadline ->
-            Threading.Thread.Sleep 10
-            acquire ()
+    use _lock =
+        retryWhileLocked HostClock.awakeUtc deadline (fun () -> Threading.Thread.Sleep 10) (fun () ->
+            new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
 
-    use _lock = acquire ()
     action ()
 
 /// Write the verdict ATOMICALLY (temp file + rename). A partial read must be

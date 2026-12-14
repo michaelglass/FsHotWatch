@@ -2514,14 +2514,23 @@ let internal makeRunOnce (run: unit -> unit) : unit -> unit =
 /// the record by the time it sees the hook end: a run interrupted in a hook exits
 /// with the signal's code, never with the hook-failure code it would otherwise race
 /// the handler to `exit` with.
+/// Whether a signal is the run's first, whose handler tears the run down, or one that
+/// arrived after it (FSHW-68).
+[<RequireQualifiedAccess>]
+type internal SignalArrival =
+    | First
+    | AfterFirst
+
 [<Sealed>]
 type internal RunSignal() =
     let mutable code = 0
     let finalized = new ManualResetEventSlim(false)
 
     /// Record `signalCode`; the first signal wins, a later one changes nothing.
-    member _.Record(signalCode: int) : unit =
-        Interlocked.CompareExchange(&code, signalCode, 0) |> ignore
+    member _.Record(signalCode: int) : SignalArrival =
+        match Interlocked.CompareExchange(&code, signalCode, 0) with
+        | 0 -> SignalArrival.First
+        | _ -> SignalArrival.AfterFirst
 
     /// The recorded exit code, if the run has been signalled.
     member _.Code: int option =
@@ -2542,20 +2551,26 @@ type internal RunSignal() =
             finalized.Wait()
             signalCode
 
-/// What a run-level signal handler does: record `code` on `signal`, run `afterRun`
-/// (once, via the shared latch the caller wove into it), then `exitWith code`.
+/// What a run-level signal handler does: record `code` on `signal`, run `afterRun`,
+/// then `exitWith code`. Only the FIRST signal runs `afterRun`: a later one (a group
+/// signal and the one a parent forwards, or SIGTERM then SIGHUP) waits for that teardown
+/// to finish and exits with the first signal's code, the one its verdict records. Run
+/// again concurrently, the teardown published the verdict twice and the second
+/// publisher waited on the first one's lock (FSHW-68); exiting at once would end the
+/// process under the first one's write.
 /// Extracted from the registration lambdas so the contract is unit-testable WITHOUT
 /// delivering a real OS signal, which in a test host could trip the runner's own
 /// signal handling. `128 + signum` is the shell convention for "killed by signal N".
 let internal onRunSignal (signal: RunSignal) (afterRun: unit -> unit) (exitWith: int -> unit) (code: int) : unit =
-    signal.Record code
+    match signal.Record code with
+    | SignalArrival.First ->
+        try
+            afterRun ()
+        finally
+            signal.MarkFinalized()
 
-    try
-        afterRun ()
-    finally
-        signal.MarkFinalized()
-
-    exitWith code
+        exitWith code
+    | SignalArrival.AfterFirst -> exitWith (signal.Settle code)
 
 /// Install SIGINT (via `Console.CancelKeyPress`), SIGTERM and SIGHUP (via POSIX
 /// `PosixSignalRegistration`) handlers that run `onRunSignal signal afterRun exitWith` — a
@@ -2650,7 +2665,7 @@ let internal onDaemonSignal
     (stop: DaemonStop.StopCause -> unit)
     (received: DaemonStop.DaemonSignal)
     : unit =
-    signal.Record(DaemonStop.DaemonSignal.exitCode received)
+    signal.Record(DaemonStop.DaemonSignal.exitCode received) |> ignore
 
     try
         let registries = registries ()

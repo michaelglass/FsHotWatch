@@ -7757,3 +7757,45 @@ let ``a verdict cites the re-check receipt filed for its tree, and reads it back
 let ``a verdict with no re-check says so`` () =
     let v = build (greenVerdict "abc" 1)
     test <@ isNull (Nodes.JsonNode.Parse(Verdict.serialize v)).["suspectRecheck"] @>
+
+// ---------------------------------------------------------------------------
+// The verdict writer lock's retry (FSHW-68)
+// ---------------------------------------------------------------------------
+
+/// A signal's finalizer waiting out another writer's lock retried by recursing from
+/// inside its `IOException` handler, so every caught throw stayed on the stack and the
+/// wait overflowed it. Each try must start at the same stack depth.
+[<Fact>]
+let ``retrying a held lock does not grow the stack`` () =
+    let depths = ResizeArray<int>()
+    let start = DateTime(2026, 12, 14, 15, 0, 0, DateTimeKind.Utc)
+
+    let opened =
+        Verdict.retryWhileLocked (fun () -> start) (start.AddSeconds 5.0) ignore (fun () ->
+            depths.Add(Diagnostics.StackTrace().FrameCount)
+
+            if depths.Count < 200 then
+                raise (IOException "held by another writer")
+
+            "the lock")
+
+    test <@ opened = "the lock" @>
+    test <@ depths.Count = 200 @>
+    test <@ depths |> Seq.distinct |> Seq.length = 1 @>
+
+/// Past its deadline the retry gives up with the lock's own `IOException`, which the
+/// verdict's writers report as a verdict they could not publish.
+[<Fact>]
+let ``retrying a held lock gives up with the IOException at the deadline`` () =
+    let start = DateTime(2026, 12, 14, 15, 0, 0, DateTimeKind.Utc)
+    let mutable now = start
+    let mutable tries = 0
+
+    let attempt () : string =
+        Verdict.retryWhileLocked (fun () -> now) (start.AddSeconds 5.0) (fun () -> now <- now.AddSeconds 1.0) (fun () ->
+            tries <- tries + 1
+            raise (IOException "held by another writer"))
+
+    raises<IOException> <@ attempt () @>
+    // Tries at 0 s .. 5 s: the one at the deadline is the last.
+    test <@ tries = 6 @>
