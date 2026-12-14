@@ -1872,6 +1872,11 @@
       "branch": 91,
       "reason": "new file (AUTOMATION-1444, ADR-059 §25: a K_P full fail the check re-ran green). Explicit so that a report which drops this file fails coverage-check. Floor = the measured value rounded down. Measured 2026-11-02 on macOS by a coverage run of TestFailureClearanceTests + ShadowKpSupersessionTests: line 100% (53/53), branch 91.2% (31/34). Uncovered: compiler-generated arms only (the `use` disposal null check and the non-JsonException arm of the `with :? JsonException` filter). Pure apart from store reads, so platform-neutral."
     },
+    "KpFailures.fs": {
+      "line": 100,
+      "branch": 85,
+      "reason": "new file (AUTOMATION-2211: a check re-selects the failures a full run filed at its current K_P). Explicit so that a report which drops this file fails coverage-check. Floor = the measured value rounded down. Measured 2026-12-14 on macOS by the fshw land-check run 718902ddea53498d95cf6ec3261410f3: line 100% (27/27), branch 85.7%. Uncovered: compiler-generated arms only (the enumerator arms of the nested `for` list comprehension in atLaunch, lines 52-53, 3/4 each). Pure apart from store reads, so platform-neutral."
+    },
     "LookupVerdict.fs": {
       "line": 100,
       "branch": 100,

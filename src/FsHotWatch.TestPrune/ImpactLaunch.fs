@@ -102,6 +102,10 @@ type internal RunLaunchSupport =
         /// The additive-model shadow line for a launch with an evidence gap (`AdditiveShadow`,
         /// AUTOMATION-1900). Logged only: nothing it says reaches the selection.
         AdditiveShadow: PluginCtx<TestPruneMsg> -> TestRunInputs -> string
+        /// The failures a full run filed at each project's current K_P that no run there has
+        /// passed since, another checkout's included (`KpFailures.atLaunch`, AUTOMATION-2211).
+        /// The launch re-selects them beside its own outstanding failures.
+        KpFailures: PluginCtx<TestPruneMsg> -> OutstandingFailure list
     }
 
 /// What an impact run reads from the plugin that launches it, grouped: its configuration,
