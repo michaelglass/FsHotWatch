@@ -90,7 +90,11 @@ let ``every outcome, scope and trigger reads back`` () =
 
     let scopes = [ TestScope.Full 9; TestScope.Unknown "no reply" ]
 
-    let triggers = [ Trigger.Edit; Trigger.Land; Trigger.ColdStart; Trigger.ForcedScan ]
+    let triggers =
+        [ Trigger.Edit
+          Trigger.Land
+          Trigger.ColdStart FsHotWatch.DaemonLifecycle.StartCause.FirstStart
+          Trigger.ForcedScan ]
 
     for outcome in outcomes do
         roundTrips (RunRecord.Finished { green with Outcome = outcome })

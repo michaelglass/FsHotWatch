@@ -1828,6 +1828,32 @@ let internal tryInvalidateWithoutDaemon (repoRoot: string) : bool =
             ((CacheResidency.openPersistedStores repoRoot).Routed :> TaskCache.ITaskCache).Clear()
             true
 
+/// Stop a listening daemon `ensureDaemon` is restarting: say why, leave that reason for
+/// the next daemon's cold start (FSHW-1) before the plain Shutdown that the daemon would
+/// otherwise record as a stop on request, then kill it if it is still there.
+let internal stopForRestart
+    (fileOps: FileOps)
+    (processOps: ProcessOps)
+    (ipc: IpcOps)
+    (repoRoot: string)
+    (pipeName: string)
+    (restart: RunningDaemonAction)
+    (reason: FsHotWatch.DaemonLifecycle.ExitReason)
+    : unit =
+    restartReasonLine restart |> Option.iter (eprintfn "%s")
+
+    match FsHotWatch.DaemonLifecycle.leave repoRoot reason with
+    | Ok() -> ()
+    | Error message -> FsHotWatch.Logging.debug "daemon" $"could not leave the restart reason: %s{message}"
+
+    try
+        ipc.Shutdown pipeName |> Async.RunSynchronously |> ignore
+        Thread.Sleep(1000)
+    with ex ->
+        eprintfn "  Shutdown request failed: %s" ex.Message
+
+    killStaleDaemonWith fileOps processOps repoRoot
+
 /// `ensureDaemonWith`, with the clock its waits read and the pause between their probes
 /// injected.
 let internal ensureDaemonOn
@@ -1908,21 +1934,16 @@ let internal ensureDaemonOn
         // recorded an identity needs no cooperation to be found stale; it reads as
         // `NotRecorded`, which restarts it. So a new CLI can never silently "verify"
         // anything through an old daemon.
-        match decideRunningDaemonAction (DaemonIdentity.verdictFor repoRoot) storedHash currentHash with
-        | Reuse -> EnsureOutcome.Reused
-        | restart ->
-            restartReasonLine restart |> Option.iter (eprintfn "%s")
-
-            try
-                ipc.Shutdown pipeName |> Async.RunSynchronously |> ignore
-                Thread.Sleep(1000)
-            with ex ->
-                eprintfn "  Shutdown request failed: %s" ex.Message
-
-            killStaleDaemonWith fileOps processOps repoRoot
+        let restartWith (restart: RunningDaemonAction) (reason: FsHotWatch.DaemonLifecycle.ExitReason) =
+            stopForRestart fileOps processOps ipc repoRoot pipeName restart reason
 
             startFreshDaemonOn now sleep fileOps ipc repoRoot pipeName extraArgs logDirName startupTimeoutSeconds
             |> EnsureOutcome.ofStart
+
+        match decideRunningDaemonAction (DaemonIdentity.verdictFor repoRoot) storedHash currentHash with
+        | Reuse -> EnsureOutcome.Reused
+        | RestartStaleBinary _ as restart -> restartWith restart FsHotWatch.DaemonLifecycle.ExitReason.BinaryChanged
+        | RestartConfigChanged -> restartWith RestartConfigChanged FsHotWatch.DaemonLifecycle.ExitReason.ConfigChanged
 
 /// Make sure a daemon serves `repoRoot` (injectable file and process operations).
 let internal ensureDaemonWith

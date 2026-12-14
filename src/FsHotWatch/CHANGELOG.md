@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- FSHW-1: a `cold-start` run record names why the daemon started (`startCause`): a first start, an idle exit, a
+  crash or kill, a config or binary change, a stop on request, a signal, and the daemon's own stops. Each daemon
+  marks `.fshw/daemon-lifecycle.json` running as it starts and leaves its reason there as it stops; a CLI restarting
+  it for a changed config or binary leaves its reason first. `RunRecords.Trigger.ColdStart` now carries the cause,
+  `scanRun` takes a `ScanTrigger`, and `FSHW_RUN_TRIGGER=cold-start` is no longer a caller's trigger.
+
 ## 0.10.0-alpha.132 - 2026-12-13
 
 - FSHW-8: a library with reflected definitions has one output identity in every checkout

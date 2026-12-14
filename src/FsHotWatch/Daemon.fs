@@ -1896,6 +1896,10 @@ type internal BatchContext =
         BeforeScanPublication: (FileCheckResult -> unit) ref
         /// What this daemon does differently as a session of a repository host.
         Seams: DaemonHosting.HostingSeams
+        /// Why this daemon started, named on its cold scan's run record (FSHW-1). `NoDaemon`
+        /// until `RunWith` reads the lifecycle file as it starts serving: a daemon that is
+        /// scanned but never served is a one-shot run.
+        StartCause: DaemonLifecycle.StartCause ref
     }
 
 /// One cohort of watcher changes, and the `fshw format` requests flushed with it.
@@ -3781,7 +3785,10 @@ type Daemon
         beforeScanPublication: (FileCheckResult -> unit) ref,
         // What lint reads of the task-cache entries its writes displaced, for the nightly shadow
         // (AUTOMATION-1816 step 2b; `DisplacementCapturingTaskCache`).
-        displacement: TaskCache.DisplacementCapture
+        displacement: TaskCache.DisplacementCapture,
+        // Why this daemon started (FSHW-1), shared with the scans that record it: set by
+        // `RunWith` from the lifecycle file before its cold scan starts.
+        startCause: DaemonLifecycle.StartCause ref
     ) =
 
     // 0 until the first Dispose claims it. `Run`, `RunWithIpc` and the owner's `use` all
@@ -4210,6 +4217,21 @@ type Daemon
         // untouched however it is started.
         async {
             try
+                // Why this daemon started (FSHW-1): what the daemon before it left, read
+                // before this one marks itself running and before its cold scan records
+                // the cause. Whether runs were recorded is read before this daemon adds any.
+                let cause, marked =
+                    DaemonLifecycle.start
+                        repoRoot
+                        Environment.ProcessId
+                        (System.IO.File.Exists(RunRecords.recordPath repoRoot))
+
+                startCause.Value <- cause
+
+                match marked with
+                | Ok() -> ()
+                | Result.Error message -> Logging.warn "daemon" $"could not mark this daemon running: %s{message}"
+
                 // Admitted before the `Scan` RPC replies, so the `WaitForScan` a client
                 // sends next is bound to this request rather than to an earlier one
                 // that failed. The scan itself runs on without the caller; what it sets
@@ -4581,6 +4603,12 @@ type Daemon
                 // One line naming what stopped this daemon, ahead of the caller's
                 // "Daemon stopped." (AUTOMATION-1675).
                 Logging.warn "daemon" (DaemonStop.line this.StopCause)
+
+                // The reason the next daemon's cold start names (FSHW-1). A CLI that
+                // restarted this daemon may have left its own first; `leave` keeps it.
+                match DaemonLifecycle.leave repoRoot (DaemonLifecycle.ExitReason.ofStopCause this.StopCause) with
+                | Ok() -> ()
+                | Result.Error message -> Logging.warn "daemon" $"could not leave the stop reason: %s{message}"
 
                 let! _ =
                     System.Threading.Tasks.Task.WhenAny(ipcTask, System.Threading.Tasks.Task.Delay serveBound)
@@ -5385,7 +5413,9 @@ let private performScan
                     (System.Guid.NewGuid().ToString("N"))
                     ctx.RepoRoot
                     System.Environment.MachineName
-                    (scanKindFor state = ScanActivity.ScanKind.Cold)
+                    (match scanKindFor state with
+                     | ScanActivity.ScanKind.Cold -> RunRecords.ScanTrigger.Cold ctx.StartCause.Value
+                     | ScanActivity.ScanKind.Forced -> RunRecords.ScanTrigger.Forced)
                     (scanEnded - sw.Elapsed)
                     scanEnded
                     uncheckedCount
@@ -6020,6 +6050,8 @@ module Daemon =
 
             let beforeScanPublication = ref ignore
 
+            let startCause = ref DaemonLifecycle.StartCause.NoDaemon
+
             let editedFiles = SuspectRecheck.EditedFiles()
 
             let batchCtx: BatchContext =
@@ -6057,6 +6089,7 @@ module Daemon =
                   Seams = seams
                   Snapshots = snapshots
                   BeforeScanPublication = beforeScanPublication
+                  StartCause = startCause
                   DepsGate =
                     if isNull (box checker) then
                         // No FCS analysis happens with a null checker (test
@@ -6349,7 +6382,8 @@ module Daemon =
                 checker,
                 snapshots,
                 beforeScanPublication,
-                displacement
+                displacement,
+                startCause
             )
         with _ ->
             lifetime.Dispose()

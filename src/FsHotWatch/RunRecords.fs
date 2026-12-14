@@ -47,8 +47,9 @@ type Trigger =
     | Gate
     /// A caller that names its run a land (`FSHW_RUN_TRIGGER=land`).
     | Land
-    /// The daemon's first full scan after it started.
-    | ColdStart
+    /// The daemon's first full scan after it started, and why it started (FSHW-1). Only
+    /// a cold start has a cause: a warm run's record cannot carry one.
+    | ColdStart of cause: DaemonLifecycle.StartCause
     /// A full scan someone asked for (`fshw scan`).
     | ForcedScan
 
@@ -59,16 +60,18 @@ module Trigger =
         | Trigger.Check -> "check"
         | Trigger.Gate -> "gate"
         | Trigger.Land -> "land"
-        | Trigger.ColdStart -> "cold-start"
+        | Trigger.ColdStart _ -> "cold-start"
         | Trigger.ForcedScan -> "forced-scan"
 
+    /// A trigger named by its token alone. `cold-start` is not one: its cause is read
+    /// beside it (`startCause` in a record), and a caller cannot name its run a daemon's
+    /// cold start.
     let tryParse (token: string) : Trigger option =
         match token with
         | "edit" -> Some Trigger.Edit
         | "check" -> Some Trigger.Check
         | "gate" -> Some Trigger.Gate
         | "land" -> Some Trigger.Land
-        | "cold-start" -> Some Trigger.ColdStart
         | "forced-scan" -> Some Trigger.ForcedScan
         | _ -> None
 
@@ -329,6 +332,15 @@ let toJsonLine (record: RunRecord) : string =
         node["workspace"] <- JsonValue.Create r.Workspace
         node["host"] <- JsonValue.Create r.Host
         node["trigger"] <- JsonValue.Create(Trigger.token r.Trigger)
+
+        match r.Trigger with
+        | Trigger.ColdStart cause -> node["startCause"] <- DaemonLifecycle.StartCause.toJson cause
+        | Trigger.Edit
+        | Trigger.Check
+        | Trigger.Gate
+        | Trigger.Land
+        | Trigger.ForcedScan -> ()
+
         node["command"] <- JsonValue.Create r.Command
         node["startedAt"] <- JsonValue.Create(iso r.StartedAt)
         node["endedAt"] <- JsonValue.Create(iso r.EndedAt)
@@ -436,8 +448,15 @@ let private parseScope (node: JsonNode) : TestScope =
 
 let private parseFinished (node: JsonNode) : FinishedRun =
     let trigger =
-        Trigger.tryParse (str node "trigger")
-        |> Option.defaultWith (fun () -> failwith "unknown trigger")
+        match str node "trigger" with
+        | "cold-start" ->
+            // A cold start recorded before FSHW-1 named no cause.
+            optional node "startCause" DaemonLifecycle.StartCause.ofJson
+            |> Option.defaultValue DaemonLifecycle.StartCause.Unrecorded
+            |> Trigger.ColdStart
+        | token ->
+            Trigger.tryParse token
+            |> Option.defaultWith (fun () -> failwith "unknown trigger")
 
     let queue = node["queue"]
     let tests = node["tests"]
@@ -612,13 +631,21 @@ let editRun
       FilesChanged = 0
       Outcome = pluginOutcome plugin outcome }
 
-/// One full scan: the daemon's first (`cold`) or a requested one. Green when it checked
+/// Which scan a scan record is for.
+[<RequireQualifiedAccess>]
+type ScanTrigger =
+    /// The daemon's first, and why the daemon started.
+    | Cold of DaemonLifecycle.StartCause
+    /// One someone asked for.
+    | Forced
+
+/// One full scan: the daemon's first (`Cold`) or a requested one. Green when it checked
 /// every registered file; else incomplete, saying how many it did not.
 let scanRun
     (runId: string)
     (workspace: string)
     (host: string)
-    (cold: bool)
+    (scan: ScanTrigger)
     (startedAt: DateTime)
     (endedAt: DateTime)
     (filesUnchecked: int)
@@ -627,7 +654,10 @@ let scanRun
     { RunId = runId
       Workspace = workspace
       Host = host
-      Trigger = (if cold then Trigger.ColdStart else Trigger.ForcedScan)
+      Trigger =
+        match scan with
+        | ScanTrigger.Cold cause -> Trigger.ColdStart cause
+        | ScanTrigger.Forced -> Trigger.ForcedScan
       Command = "scan"
       StartedAt = startedAt
       EndedAt = endedAt

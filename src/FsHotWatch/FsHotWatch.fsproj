@@ -101,6 +101,8 @@
     <Compile Include="PluginWorkOwner.fs" />
     <Compile Include="RunClaim.fs" />
     <Compile Include="BuildTimings.fs" />
+    <Compile Include="DaemonStop.fs" />
+    <Compile Include="DaemonLifecycle.fs" />
     <Compile Include="RunRecords.fs" />
     <Compile Include="SupervisedWork.fs" />
     <Compile Include="DebouncedWork.fs" />
@@ -142,7 +144,6 @@
     <Compile Include="SessionFrames.fs" />
     <Compile Include="CheckPipeline.fs" />
     <Compile Include="SuspectRecheck.fs" />
-    <Compile Include="DaemonStop.fs" />
     <Compile Include="Ipc.fs" />
     <Compile Include="RepositoryIpc.fs" />
     <Compile Include="ScanActivity.fs" />

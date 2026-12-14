@@ -85,6 +85,11 @@
         "platform": "linux"
       }
     ],
+    "DaemonLifecycle.fs": {
+      "line": 98,
+      "branch": 94,
+      "reason": "new file (FSHW-1: the lifecycle file a daemon marks running and leaves its stop reason in, and the start cause the next cold-start record names). Measured 2026-12-14 on macOS by DaemonStartCauseTests with coverage (tests/FsHotWatch.Tests, --filter-class FsHotWatch.Tests.DaemonStartCauseTests): line 99.0%, branch 95.7% before the leave-over-a-torn-file test. The unexercised edge is the UnauthorizedAccessException arm of the write, which no portable test reaches (an unwritable .fshw raises IOException here). Set a point or two under the measurement. No platform branch, so platform-neutral."
+    },
     "DaemonStop.fs": {
       "line": 100,
       "branch": 100,

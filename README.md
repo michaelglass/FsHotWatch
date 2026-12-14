@@ -227,7 +227,8 @@ themselves.
 |---|---|
 | `kind` | `finished`, or `killed` for a run whose process died without answering |
 | `runId`, `workspace`, `host`, `command` | the invocation id, the checkout, the machine it ran on, the verb (`check`, `confirm`, `scan`, or the plugin of an edit run) |
-| `trigger` | `edit`, `check`, `gate`, `land`, `cold-start` or `forced-scan`; a caller names its own with `FSHW_RUN_TRIGGER` |
+| `trigger` | `edit`, `check`, `gate`, `land`, `cold-start` or `forced-scan`; a caller names its own with `FSHW_RUN_TRIGGER` (any of these but `cold-start`) |
+| `startCause` | on a `cold-start` record only: why the daemon started, as `kind`: `first-start` (no daemon ever ran here), `idle-exit`, `crash-or-kill` (the daemon before left no reason), `config-change`, `binary-change`, `stop-requested`, `signal` (with its `signal`), `wedged`, `root-vanished`, `cancelled`, `no-daemon` (a one-shot run), or `unrecorded` (a daemon from before the cause was recorded). The daemon reads it from `.fshw/daemon-lifecycle.json`, which each daemon marks `running` as it starts and `left` with its reason as it stops |
 | `startedAt`, `endedAt`, `wallMs` | the run's wall clock |
 | `queue.beforeRunMs`, `queue.callerMs` | time waiting to start: the run-level `beforeRun` hook (where a consumer takes its gate slot), and what the caller reports it waited before starting fshw (`FSHW_QUEUE_WAIT_MS`, e.g. a heavy-run admission; `null` when it did not say) |
 | `phases[]` | time per phase scope (`plugin.build`, `plugin.test-prune`, `plugin.analyzers`, `plugin.lint`, `daemon.scan`, `run.beforeRun`, ...), each the union of its intervals |
