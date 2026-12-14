@@ -2013,3 +2013,38 @@ other kind does.
 **What it does not do.** It counts lookups of evicted keys. It does not log never-filed misses,
 which are most misses (a fresh tree's checks). Their volume is the denominator only where a kind
 already logs it, as check records do.
+
+## 41. Amendment (AUTOMATION-2212): a watermark adopted from the box earns the baselines it vouches for
+
+Between 2026-12-10 and 12-14 (fshw 0.14.0-alpha.167 and 168), intelligence's worker workspaces
+logged 12 `stricter` check lines: today green, the lookup missing one to five `test:<project>`
+requirements, nothing failing. The land workspace logged none. Each line came a few minutes after
+the daemon's `box-baseline: adopted tree … run …` line: the checkout had restarted from the box's
+retained green baseline (`tests.restartFromBoxBaseline`, AUTOMATION-1793), and its full-suite
+ledger recorded that pass, filed by another checkout, as its watermark (`Origin.Box`). Today's
+check was green relative to it.
+
+**Cause.** §26 files a project's `test-baseline` only from a watermark run whose suites the
+publication holds. A box pass ran in another checkout, so its suites are in no publication here,
+and the shadow store is per checkout (§8). Each missing project was one this checkout had never
+passed in full: its impact record of the tree was on file, and its baseline was not. A project
+the checkout had passed in full earlier still had its old baseline, which is why some lines miss
+one project and others five.
+
+**Change.** The observation's watermark says who earned it (`ShadowVerdict.Watermark`): a `Run`
+the verdict or the ledger names, or a `BoxPass`, when the ledger was adopted from the box and is
+the run the green is relative to. A `BoxPass` files a `test-baseline` for every project the pass
+names. The box retains only a pass (`BoxBaseline.retained`), so each of them passed in full in
+that run, which is the fact a baseline records.
+
+**Why this is not looser.**
+
+- It files only baselines, which satisfy `check`'s impact alternative and never `confirm`.
+- An own watermark the publication does not hold still files nothing. It may be a red full suite
+  "accounted for", and a run the publication does not hold says nothing about which projects passed.
+- A box ledger for a run other than the one the green is relative to is a plain `Run`.
+- A configured project the box pass does not name earns nothing from it.
+
+Today's selection is taken as given, as §19 takes it: whether the box pass vouches for the tests
+this check skipped (`BoxProject.Vouched`) decides what today runs, and the shadow records what
+ran. Guarded by `ShadowBoxWatermarkTests`; its first test was red before this change.

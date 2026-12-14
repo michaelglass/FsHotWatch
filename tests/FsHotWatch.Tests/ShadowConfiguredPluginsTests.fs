@@ -30,7 +30,7 @@ let private checkReporting (plugins: (string * OutcomeStore.Outcome option) list
       Plugins = plugins
       DiagnosticsFailed = false
       GradedRunId = None
-      BaselineRunId = None
+      Watermark = None
       Scope = GradedScope.Unscoped
       Suites = []
       RunOrder = []

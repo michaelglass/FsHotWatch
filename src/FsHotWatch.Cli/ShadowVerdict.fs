@@ -133,6 +133,25 @@ let namedFailures (timedOut: bool) (counts: OutcomeStore.Counts) (names: string 
     else
         names |> Option.filter (fun f -> List.length f = counts.Failed)
 
+/// The full-suite run today's green is relative to (its watermark), by who earned it.
+[<RequireQualifiedAccess>]
+type Watermark =
+    /// A run the verdict or this checkout's ledger names. Its suites earn baselines only when
+    /// the publication holds them: an own watermark may be a red run "accounted for", so a run
+    /// the publication does not hold says nothing about which of its projects passed.
+    | Run of runId: string
+    /// The box's retained green full pass, filed by another checkout and adopted at a restart
+    /// (`FullSuiteBaseline.Origin.Box`, AUTOMATION-1793). The box retains only a pass, so every
+    /// project in `passed` passed in full in that run, and each earns its baseline from it
+    /// although the publication holds none of its suites (AUTOMATION-2212).
+    | BoxPass of runId: string * passed: Set<string>
+
+module Watermark =
+    let runId (watermark: Watermark) =
+        match watermark with
+        | Watermark.Run runId
+        | Watermark.BoxPass(runId, _) -> runId
+
 /// What one publication says, reduced to what the shadow needs.
 type Observation =
     {
@@ -149,8 +168,9 @@ type Observation =
         /// A diagnostic the exit code was computed from reddened the run.
         DiagnosticsFailed: bool
         GradedRunId: string option
-        /// The full-suite run today's green is relative to (its watermark), when the verdict names one.
-        BaselineRunId: string option
+        /// The full-suite run today's green is relative to (its watermark), when the verdict or
+        /// the ledger names one.
+        Watermark: Watermark option
         Scope: GradedScope
         Suites: Suite list
         /// The runs the suites came from, OLDEST FIRST, as the check attributed them
@@ -351,12 +371,29 @@ let recordsKeyed
     // Only baselines: its suites stay `impact` records of the tree, because confirm grades the
     // full suite it ran itself.
     let earnsBaseline (s: Suite) =
-        isFull s || (Option.isSome o.BaselineRunId && s.RunId = o.BaselineRunId)
+        isFull s
+        || o.Watermark |> Option.exists (fun w -> s.RunId = Some(Watermark.runId w))
 
-    let baselines =
+    let held =
         [ for s in o.Suites do
               if earnsBaseline s && s.Passed then
                   record (baselineKey s.Project) s.Project OutcomeStore.Outcome.Pass None s.RunId ]
+
+    // A box pass vouches for every project it names, from a run another checkout filed: a
+    // checkout that never passed a project in full would otherwise hold no baseline for it,
+    // while today's green rests on that pass (AUTOMATION-2212).
+    let adopted =
+        match o.Watermark with
+        | Some(Watermark.BoxPass(runId, passed)) ->
+            let filed = held |> List.map _.Subject |> Set.ofList
+
+            [ for project in passed do
+                  if not (filed.Contains project) then
+                      record (baselineKey project) project OutcomeStore.Outcome.Pass None (Some runId) ]
+        | Some(Watermark.Run _)
+        | None -> []
+
+    let baselines = held @ adopted
 
     if not (concluded o) then
         baselines
@@ -757,16 +794,33 @@ let runOrder (graded: Guid option) (checkRuns: Guid list) : string list =
 
     earlier @ checkRuns |> List.map (fun g -> g.ToString "N")
 
-/// The observation a published verdict makes.
-/// The run today's full-suite watermark records, for a publication that does not name
-/// one. A watermark run with a red project publishes red, and today accepts it anyway:
-/// without this its passing projects earned no baseline (AUTOMATION-1536).
-let private watermarkRun (repoRoot: string) : string option =
-    match FsHotWatch.TestPrune.FullSuiteBaseline.load repoRoot with
-    | FsHotWatch.TestPrune.FullSuiteBaseline.LoadedBaseline.Loaded(Some baseline) -> Some(baseline.RunId.ToString "N")
-    | FsHotWatch.TestPrune.FullSuiteBaseline.LoadedBaseline.Loaded None
-    | FsHotWatch.TestPrune.FullSuiteBaseline.LoadedBaseline.Unreadable _ -> None
+/// The watermark of a publication whose green names `named`, or that names none.
+///
+/// A publication that does not name one takes the run today's full-suite ledger records: a
+/// watermark run with a red project publishes red, and today accepts it anyway; without this
+/// its passing projects earned no baseline (AUTOMATION-1536). A ledger adopted from the box
+/// (`Origin.Box`) is a `BoxPass` when it is the run the publication is relative to
+/// (AUTOMATION-2212); a named run the ledger does not record is a plain `Run`.
+let private watermarkOf (repoRoot: string) (named: Guid option) : Watermark option =
+    let ledger =
+        match FsHotWatch.TestPrune.FullSuiteBaseline.load repoRoot with
+        | FsHotWatch.TestPrune.FullSuiteBaseline.LoadedBaseline.Loaded baseline -> baseline
+        | FsHotWatch.TestPrune.FullSuiteBaseline.LoadedBaseline.Unreadable _ -> None
 
+    let ofLedger (baseline: FsHotWatch.TestPrune.FullSuiteBaseline.Baseline) =
+        let runId = baseline.RunId.ToString "N"
+
+        match baseline.Origin with
+        | FsHotWatch.TestPrune.FullSuiteBaseline.Origin.Box -> Watermark.BoxPass(runId, baseline.Projects)
+        | FsHotWatch.TestPrune.FullSuiteBaseline.Origin.OwnRun -> Watermark.Run runId
+
+    match named, ledger with
+    | Some run, Some baseline when baseline.RunId = run -> Some(ofLedger baseline)
+    | Some run, _ -> Some(Watermark.Run(run.ToString "N"))
+    | None, Some baseline -> Some(ofLedger baseline)
+    | None, None -> None
+
+/// The observation a published verdict makes.
 let ofVerdict (repoRoot: string) (v: Verdict.Verdict) : Observation =
     let today =
         match v.Outcome with
@@ -802,10 +856,12 @@ let ofVerdict (repoRoot: string) (v: Verdict.Verdict) : Observation =
         && v.RedCauses
            |> List.exists (fun c -> c.Source <> "tree" && c.Source <> "receipt")
       GradedRunId = runToken v.RunId
-      BaselineRunId =
-        (match v.Outcome with
-         | Verdict.Green(CheckVerdict.Baseline.FullSuiteRun r) -> Some(r.RunId.ToString "N")
-         | _ -> watermarkRun repoRoot)
+      Watermark =
+        watermarkOf
+            repoRoot
+            (match v.Outcome with
+             | Verdict.Green(CheckVerdict.Baseline.FullSuiteRun r) -> Some r.RunId
+             | _ -> None)
       Scope =
         (match v.Scope with
          | IpcParsing.FullSuite _ -> GradedScope.FullSuite

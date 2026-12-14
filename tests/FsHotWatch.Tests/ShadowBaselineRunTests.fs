@@ -48,7 +48,7 @@ let private coldCheck (r1: Suite list) : Observation =
       Plugins = [ "build", Some OutcomeStore.Outcome.Pass ]
       DiagnosticsFailed = false
       GradedRunId = Some "r2"
-      BaselineRunId = Some "r1"
+      Watermark = Some(Watermark.Run "r1")
       Scope = GradedScope.ImpactFiltered
       Suites = suite "r2" "A.Tests" [] [ "A.x" ] :: r1
       RunOrder = [ "r1"; "r2" ]
@@ -103,13 +103,13 @@ let ``a project the watermark run failed earns no baseline, and its fail stays r
 let ``a watermark run the publication does not hold, or no watermark at all, files no baseline`` () =
     let elsewhere =
         { coldCheck bothPassed with
-            BaselineRunId = Some "r0" }
+            Watermark = Some(Watermark.Run "r0") }
 
     test <@ List.isEmpty (baselinesIn (recordsOf elsewhere projects)) @>
 
     let none =
         { coldCheck bothPassed with
-            BaselineRunId = None }
+            Watermark = None }
 
     test <@ List.isEmpty (baselinesIn (recordsOf none projects)) @>
 
@@ -138,7 +138,7 @@ let ``confirm, another tree and another binary find nothing the watermark run fi
                 TodayOutcome = "stale"
                 Suites = []
                 GradedRunId = None
-                BaselineRunId = None
+                Watermark = None
                 Scope = GradedScope.Unscoped
                 RecordedAt = t0.AddMinutes 1.0 }
 
