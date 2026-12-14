@@ -44,7 +44,7 @@ let private confirmGreen: Observation =
           "lint", Some OutcomeStore.Outcome.Pass ]
       DiagnosticsFailed = false
       GradedRunId = Some "r1"
-      BaselineRunId = None
+      Watermark = None
       Scope = GradedScope.FullSuite
       Suites = [ suite "r1" "A.Tests" 0; suite "r1" "B.Tests" 0 ]
       RunOrder = []
@@ -900,14 +900,14 @@ let ``a red publication names the run the watermark records`` () =
               Origin = FsHotWatch.TestPrune.FullSuiteBaseline.Origin.OwnRun }
 
         let observation = ofVerdict repo (publishedRed ())
-        let expected = Some(runId.ToString "N")
-        test <@ observation.BaselineRunId = expected @>)
+        let expected = Some(Watermark.Run(runId.ToString "N"))
+        test <@ observation.Watermark = expected @>)
 
 [<Fact>]
 let ``a red publication with no watermark names no run (positive control)`` () =
     withStore (fun repo _ ->
         let observation = ofVerdict repo (publishedRed ())
-        test <@ observation.BaselineRunId = None @>)
+        test <@ observation.Watermark = None @>)
 
 [<Fact>]
 let ``a watermark run's passing project earns a baseline from a red publication, its red project none`` () =
@@ -920,7 +920,7 @@ let ``a watermark run's passing project earns a baseline from a red publication,
                 TodayOutcome = "red"
                 ExitCode = 1
                 GradedRunId = Some "r2"
-                BaselineRunId = Some "r1"
+                Watermark = Some(Watermark.Run "r1")
                 Scope = GradedScope.ImpactFiltered
                 Suites = [ suite "r1" "A.Tests" 0; suite "r1" "B.Tests" 1; suite "r2" "B.Tests" 1 ] }
 

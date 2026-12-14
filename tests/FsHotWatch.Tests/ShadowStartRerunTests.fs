@@ -88,7 +88,7 @@ let ``a declared-input plugin with a record for its inputs does not run at start
                   Plugins = [ fsx, Some OutcomeStore.Outcome.Pass ]
                   DiagnosticsFailed = false
                   GradedRunId = None
-                  BaselineRunId = None
+                  Watermark = None
                   Scope = GradedScope.Unscoped
                   Suites = []
                   RunOrder = []

@@ -32,7 +32,7 @@ let private check (repo: string) (tree: string) (minutes: float) plugins : Obser
       Plugins = plugins
       DiagnosticsFailed = false
       GradedRunId = None
-      BaselineRunId = None
+      Watermark = None
       Scope = GradedScope.Unscoped
       Suites = []
       RunOrder = []

@@ -231,7 +231,7 @@ let observation
       Plugins = pluginOutcomes
       DiagnosticsFailed = diagnosticsFailed
       GradedRunId = Some run.RunId
-      BaselineRunId = None
+      Watermark = None
       Scope = run.Scope
       Suites = suites
       RunOrder = [ run.RunId ]
@@ -280,7 +280,7 @@ let readObservation
       Plugins = []
       DiagnosticsFailed = false
       GradedRunId = None
-      BaselineRunId = None
+      Watermark = None
       Scope = ShadowVerdict.GradedScope.Unscoped
       Suites = []
       RunOrder = []

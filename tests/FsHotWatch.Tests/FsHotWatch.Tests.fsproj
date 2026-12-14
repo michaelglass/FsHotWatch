@@ -376,6 +376,7 @@
     <Compile Include="ShadowCrossCheckSupersessionTests.fs" />
     <Compile Include="ShadowReadKpTests.fs" />
     <Compile Include="ShadowBaselineRunTests.fs" />
+    <Compile Include="ShadowBoxWatermarkTests.fs" />
     <Compile Include="ShadowConfiguredPluginsTests.fs" />
     <Compile Include="TestFailureClearanceTests.fs" />
     <Compile Include="LookupParityCasesTests.fs" />
