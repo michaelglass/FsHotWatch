@@ -248,6 +248,7 @@ Who writes what:
 - **The daemon** records each full scan (`cold-start` for its first, `forced-scan` after),
   and each `build` or `test-prune` run that an edit started while no check held a claim. A
   run a check waited on is in that check's record and is not recorded twice.
+  Analysing a checked file, or answering it from cache, is not a run and leaves no record.
 - **`confirm` answering from an earlier full-suite green** runs nothing and writes no
   record.
 

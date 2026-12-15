@@ -4,6 +4,9 @@
 
 - feat!: `TestsErrored` carries a `HostAbort` (refused arguments, ended with its last output, or not usable) instead of a
   reason string (FSHW-79).
+- fix: `.fshw/runs.jsonl` records a `build` or `test-prune` run only for a `Running` interval. Each file `test-prune`
+  analysed or replayed from cache was recorded as a run too, a replay with the duration of the analysis it replayed, so
+  a scan of an unchanged tree left one record per source file (FSHW-67).
 
 
 ## 0.10.0-alpha.133 - 2026-12-15

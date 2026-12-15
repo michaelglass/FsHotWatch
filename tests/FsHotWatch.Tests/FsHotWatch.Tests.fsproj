@@ -216,6 +216,7 @@
     <Compile Include="TestPrunePluginTests.fs" />
     <Compile Include="TestPruneAnalysisReplayTests.fs" />
     <Compile Include="TestPruneTaskCacheFilingTests.fs" />
+    <Compile Include="TestPruneRunCountTests.fs" />
     <Compile Include="TestPruneNamedDispatchTests.fs" />
     <Compile Include="TestPruneFreshnessGateTests.fs" />
     <Compile Include="FcsSuppressionTests.fs" />
