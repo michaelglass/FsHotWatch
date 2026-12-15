@@ -35,6 +35,7 @@
 #   ci: confirm      produced no verdict of this run — FAILED (exit N)
 #   ci: integration  ran N tests, F failed
 #   ci: integration  NOT RUN — no test summary in its output (exit N)
+#   ci: integration  INFRASTRUCTURE FAILURE — killed by SIGHUP before it reported a result
 #
 # with " — FAILED (exit N)" appended to a half that failed, and before them, only when a live
 # daemon was registered, one of
@@ -47,9 +48,19 @@
 # so a verdict stamped earlier is the earlier run's; one stamped at or after the start is this
 # run's. The counts come from verdict.json, not from screen-scraping confirm's output.
 #
+# The SIGHUP line (FSHW-41): mise runs this script in a process group of its own and passes a
+# SIGHUP it receives on to that whole group, so the signal ends the integration half and this
+# script together. Two gates died so, after a finished confirm, and the log named no failing
+# step. From the end of the confirm half the script therefore outlives a SIGHUP long enough to
+# print its summary. A half that completes anyway keeps its own result, and so does one whose
+# summary counts failed tests; a half the signal ended is an infrastructure failure, and the
+# script then ends by SIGHUP itself, so mise still prints "killed by SIGHUP", the words the
+# factory reads to tell a killed check from a red one.
+#
 # Exit: 0 only when the confirm half exited 0 with a verdict AND the integration half exited 0
 # having reported tests. Otherwise the confirm half's non-zero exit, else the integration
-# half's, else 1. CiHalvesTests drives every case with faked commands.
+# half's, else 1; by SIGHUP (129) when the confirm half is fine and the signal ended the
+# integration half. CiHalvesTests drives every case with faked commands.
 set -u
 
 if [ $# -ne 3 ]; then
@@ -91,10 +102,20 @@ started=$(date -u +%s)
 bash -c "$confirm_cmd"
 confirm_rc=$?
 
+# Only from here on: a SIGHUP during the confirm half still ends the script at once, rather than
+# starting an integration half nobody waits for. A trapped signal is back at its default in the
+# half's own processes.
+hung_up=0
+trap 'hung_up=1' HUP
+
 output=$(mktemp "${TMPDIR:-/tmp}/ci-halves.XXXXXX")
 trap 'rm -f "$output"' EXIT
+# The status is read from $? under pipefail, never PIPESTATUS: bash restores $? after a trap runs
+# but leaves PIPESTATUS the trap's own, so a half the SIGHUP ended would read as exit 0.
+set -o pipefail
 bash -c "$integration_cmd" 2>&1 | tee "$output"
-integration_rc=${PIPESTATUS[0]}
+integration_rc=$?
+set +o pipefail
 
 failed_suffix() {
   if [ "$1" -ne 0 ]; then printf ' — FAILED (exit %s)' "$1"; fi
@@ -141,7 +162,14 @@ total=$(printf '%s\n' "$plain" | sed -n 's/^[[:space:]]*total:[[:space:]]*\([0-9
 failed=$(printf '%s\n' "$plain" | sed -n 's/^[[:space:]]*failed:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tail -n 1)
 
 integration_ok=1
-if [ -n "$total" ]; then
+integration_hung_up=0
+# 129 = 128 + SIGHUP(1): the half was signalled without this script being.
+if [ "$integration_rc" -eq 129 ]; then hung_up=1; fi
+if [ "$hung_up" -eq 1 ] && [ "$integration_rc" -ne 0 ] && [ "${failed:-0}" -eq 0 ]; then
+  integration_line="INFRASTRUCTURE FAILURE — killed by SIGHUP before it reported a result"
+  integration_ok=0
+  integration_hung_up=1
+elif [ -n "$total" ]; then
   integration_line="ran $total tests, ${failed:-0} failed$(failed_suffix "$integration_rc")"
   [ "$integration_rc" -eq 0 ] || integration_ok=0
 else
@@ -156,5 +184,9 @@ echo "ci: integration  $integration_line"
 
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_ok" -eq 1 ]; then exit 0; fi
 if [ "$confirm_rc" -ne 0 ]; then exit "$confirm_rc"; fi
+if [ "$confirm_ok" -eq 1 ] && [ "$integration_hung_up" -eq 1 ]; then
+  trap - HUP
+  kill -HUP $$
+fi
 if [ "$integration_rc" -ne 0 ]; then exit "$integration_rc"; fi
 exit 1

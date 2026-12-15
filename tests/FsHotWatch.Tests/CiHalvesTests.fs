@@ -249,3 +249,53 @@ let ``a pid file naming a process that is gone stops nothing`` () =
         test <@ code = 0 @>
         test <@ not (File.Exists(Path.Combine(dir, "stop-ran"))) @>
         test <@ List.isEmpty (summaryOf "daemon" output) @>)
+
+/// FSHW-41: mise runs the script in a process group of its own and passes a SIGHUP it gets on
+/// to that group, so the signal reaches the script AND the half. Twice a gate died so,
+/// with no summary line: a red naming no failing step.
+let private hangUpScriptAndHalf = "kill -HUP $PPID; kill -HUP $$"
+
+[<Fact>]
+let ``a SIGHUP that ends the integration half is named as an infrastructure failure, not a red suite`` () =
+    withTempDir "ci-halves-hangup" (fun dir ->
+        earlierVerdict dir (verdictJson "6bf6c9ad" "2026-11-14T05:47:00.0000000Z" [ suite "FsHotWatch.Tests" 1 ])
+
+        let code, output = runHalves dir "true" hangUpScriptAndHalf
+
+        // 128 + SIGHUP(1): the script ends by the signal, which mise and the factory's check read.
+        test <@ code = 129 @>
+
+        test
+            <@
+                summaryOf "confirm" output = [ "ci: confirm      REUSED run 6bf6c9ad (2026-11-14T05:47:00.0000000Z) — this ci ran no confirm tests" ]
+            @>
+
+        test
+            <@
+                summaryOf "integration" output = [ "ci: integration  INFRASTRUCTURE FAILURE — killed by SIGHUP before it reported a result" ]
+            @>)
+
+[<Fact>]
+let ``a red confirm stays red when a SIGHUP then ends the integration half`` () =
+    withTempDir "ci-halves-red-then-hangup" (fun dir ->
+        let verdict = verdictJson "deadbeef" "PRODUCED_AT" [ suite "FsHotWatch.Tests" 10 ]
+
+        let code, output = runHalves dir (confirmThatRuns dir verdict 1) hangUpScriptAndHalf
+
+        test <@ code = 1 @>
+        test <@ summaryOf "confirm" output = [ "ci: confirm      ran 10 tests in run deadbeef — FAILED (exit 1)" ] @>)
+
+[<Fact>]
+let ``an integration half that completes through a SIGHUP keeps its own result`` () =
+    withTempDir "ci-halves-survives-hangup" (fun dir ->
+        earlierVerdict dir (verdictJson "6bf6c9ad" "2026-11-14T05:47:00.0000000Z" [ suite "FsHotWatch.Tests" 1 ])
+
+        let green, _ =
+            runHalves dir "true" ("kill -HUP $PPID; " + integrationThatRuns 151 0)
+
+        let red, output =
+            runHalves dir "true" ("kill -HUP $PPID; " + integrationThatRuns 151 3)
+
+        test <@ green = 0 @>
+        test <@ red = 2 @>
+        test <@ summaryOf "integration" output = [ "ci: integration  ran 151 tests, 3 failed — FAILED (exit 2)" ] @>)
