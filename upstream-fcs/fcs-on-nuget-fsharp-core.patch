@@ -1,0 +1,16 @@
+diff --git i/src/Compiler/FSharp.Compiler.Service.fsproj w/src/Compiler/FSharp.Compiler.Service.fsproj
+index 32cae76f6..67fa5eff2 100644
+--- i/src/Compiler/FSharp.Compiler.Service.fsproj
++++ w/src/Compiler/FSharp.Compiler.Service.fsproj
+@@ -67,8 +67,9 @@
+   </PropertyGroup>
+ 
+   <ItemGroup>
+-    <NuspecProperty Include="FSharpCorePackageVersion=$(FSCorePackageVersionValue)" Condition="'$(VersionSuffix)'==''" />
+-    <NuspecProperty Include="FSharpCorePackageVersion=$(FSCorePackageVersionValue)-$(VersionSuffix)" Condition="'$(VersionSuffix)'!=''" />
++    <NuspecProperty Include="FSharpCorePackageVersion=$(FSCorePackageVersionValue)" Condition="'$(FSHARPCORE_USE_PACKAGE)'!='true' and '$(VersionSuffix)'==''" />
++    <NuspecProperty Include="FSharpCorePackageVersion=$(FSCorePackageVersionValue)-$(VersionSuffix)" Condition="'$(FSHARPCORE_USE_PACKAGE)'!='true' and '$(VersionSuffix)'!=''" />
++    <NuspecProperty Include="FSharpCorePackageVersion=$(FSharpCoreShippedPackageVersionValue)" Condition="'$(FSHARPCORE_USE_PACKAGE)'=='true'" />
+     <NuspecProperty Include="MicrosoftBuildFrameworkPackageVersion=$(MicrosoftBuildFrameworkVersion)" />
+     <NuspecProperty Include="MicrosoftBuildTasksCorePackageVersion=$(MicrosoftBuildTasksCoreVersion)" />
+     <NuspecProperty Include="MicrosoftBuildUtilitiesCorePackageVersion=$(MicrosoftBuildUtilitiesCoreVersion)" />
