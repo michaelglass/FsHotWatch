@@ -361,8 +361,9 @@ type ProducedRun =
         Report: string option
         /// Whether the gate grades a coverage report for this project.
         CoverageRequired: bool
-        /// The raw coverage the run wrote, if any.
-        Coverage: (string * string) option
+        /// Where the raw coverage the run wrote is, if it wrote any. A path and not its text:
+        /// the report can be gigabytes, and only a green being published reads it (FSHW-54).
+        Coverage: string option
     }
 
 /// Whether any row of a CTRF report passed only after a retry, or is marked flaky.
@@ -611,14 +612,15 @@ let fileOutcome
             [ record.Key.Value; c.Key.Value ]
         | None -> [ record.Key.Value ]
 
-/// The entry a qualifying run publishes.
+/// The entry a qualifying run publishes, or why its coverage report cannot be read: an
+/// entry without a report the run wrote would misstate what the run earned.
 let entryOf
     (repoRoot: string)
     (project: Candidate)
     (key: TestEvidenceKey.Key)
     (producer: TestEvidenceStore.Producer)
     (run: ProducedRun)
-    : TestEvidenceStore.Entry =
+    : Result<TestEvidenceStore.Entry, string> =
     let root = Path.GetFullPath repoRoot
 
     let report =
@@ -629,25 +631,36 @@ let entryOf
         |> Option.bind (Ctrf.tryVerdictReport >> Result.toOption)
         |> Option.map Ctrf.VerdictReport.summary
 
-    { Key = key.Value
-      Project = Path.GetRelativePath(root, project.ProjectFile).Replace('\\', '/')
-      KeyInputs = key.Labels
-      Producer = producer
-      Summary =
-        { Tests = summary |> Option.map _.Total |> Option.defaultValue 0
-          Passed = summary |> Option.map _.Passed |> Option.defaultValue 0
-          Failed = 0
-          Skipped = summary |> Option.map _.Skipped |> Option.defaultValue 0
-          DurationMs =
-            match run.Result with
-            | TestsPassed(_, _, elapsed) -> int64 elapsed.TotalMilliseconds
-            | _ -> 0L }
-      Report = report
-      Coverage =
-        run.Coverage
-        |> Option.map (fun (path, content) ->
-            { Path = Path.GetRelativePath(root, path).Replace('\\', '/')
-              Content = TestEvidenceStore.relativise root content }) }
+    let coverage: Result<TestEvidenceStore.CoverageBlob option, string> =
+        match run.Coverage with
+        | None -> Ok None
+        | Some path ->
+            match TestEvidenceStore.PackedReport.ofFile root path with
+            | Ok content ->
+                Ok(
+                    Some
+                        { Path = Path.GetRelativePath(root, path).Replace('\\', '/')
+                          Content = content }
+                )
+            | Error why -> Error $"its coverage report cannot be read: %s{why}"
+
+    coverage
+    |> Result.map (fun coverage ->
+        { Key = key.Value
+          Project = Path.GetRelativePath(root, project.ProjectFile).Replace('\\', '/')
+          KeyInputs = key.Labels
+          Producer = producer
+          Summary =
+            { Tests = summary |> Option.map _.Total |> Option.defaultValue 0
+              Passed = summary |> Option.map _.Passed |> Option.defaultValue 0
+              Failed = 0
+              Skipped = summary |> Option.map _.Skipped |> Option.defaultValue 0
+              DurationMs =
+                match run.Result with
+                | TestsPassed(_, _, elapsed) -> int64 elapsed.TotalMilliseconds
+                | _ -> 0L }
+          Report = report
+          Coverage = coverage })
 
 /// The name of the field a reused report carries its provenance under.
 [<Literal>]
@@ -799,8 +812,9 @@ let publish
                         (Map.tryFind candidate.Project plan.LaunchKeys)
                         (Map.tryFind candidate.Project reconciled.Keys)
                         run
-                    |> Result.bind (fun key ->
-                        if plan.Wiring.Store.Write(entryOf repoRoot candidate key producer run) then
+                    |> Result.bind (fun key -> entryOf repoRoot candidate key producer run)
+                    |> Result.bind (fun entry ->
+                        if plan.Wiring.Store.Write entry then
                             Ok()
                         else
                             Error "the evidence store did not file it")))

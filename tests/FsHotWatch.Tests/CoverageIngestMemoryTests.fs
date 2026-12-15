@@ -6,7 +6,6 @@ module FsHotWatch.Tests.CoverageIngestMemoryTests
 
 open System
 open System.IO
-open System.Threading
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.IdleExit
@@ -16,23 +15,6 @@ open FsHotWatch.Tests.TestHelpers
 open TestPrune.AstAnalyzer
 open TestPrune.Coverage
 open TestPrune.Database
-
-/// Write a Cobertura report of `files` source files under `repoRoot/src`, each with
-/// `linesPerFile` lines, straight to disk: the test never holds the document either.
-let private writeLargeReport (path: string) (repoRoot: string) (files: int) (linesPerFile: int) =
-    use writer = new StreamWriter(path)
-    writer.Write "<?xml version=\"1.0\"?><coverage><packages><package name=\"Large\"><classes>"
-
-    for file in 0 .. files - 1 do
-        let filename = Path.Combine(repoRoot, "src", $"F%d{file}.fs")
-        writer.Write $"<class name=\"F%d{file}\" filename=\"%s{filename}\"><lines>"
-
-        for line in 1..linesPerFile do
-            writer.Write $"<line number=\"%d{line}\" hits=\"%d{line % 4}\" />"
-
-        writer.Write "</lines></class>"
-
-    writer.Write "</classes></package></packages></coverage>"
 
 /// One declaration at line 1 of each generated file, so every covered line maps.
 let private seedFiles (db: Database) (files: int) =
@@ -44,47 +26,9 @@ let private seedFiles (db: Database) (files: int) =
 
     db.RebuildProjects([ AnalysisResult.Create(symbols, [], []) ])
 
-/// The largest live managed heap seen while `work` runs, above the live heap before it:
-/// a sampler forces a full collection every 50 ms and reads what survived it.
-let private peakLiveHeapGrowth (work: unit -> 'T) : 'T * int64 =
-    let baseline = GC.GetTotalMemory true
-    let peak = ref baseline
-    use stop = new ManualResetEventSlim false
-
-    let sampler =
-        Thread(
-            (fun () ->
-                while not (stop.Wait 50) do
-                    peak.Value <- max peak.Value (GC.GetTotalMemory true)),
-            IsBackground = true
-        )
-
-    sampler.Start()
-
-    let result =
-        try
-            work ()
-        finally
-            stop.Set()
-            sampler.Join()
-
-    result, max peak.Value (GC.GetTotalMemory true) - baseline
-
-/// Set in the child process that measures the ingest: the file it writes its reading to.
-[<Literal>]
-let private HeapPinOutEnv = "FSHW_HEAP_PIN_OUT"
-
 /// What the parent passes the test binary so the child runs this one test and nothing else.
 [<Literal>]
 let private HeapPinFilter = "*keeps the live heap under 32 MB*"
-
-/// A child's wait: the ingest took 9 s alone and 28 s in a loaded full run, plus the
-/// child's own start. The test's cap sits above it.
-[<Literal>]
-let private HeapPinChildWaitMs = 240_000
-
-[<Literal>]
-let private HeapPinTestCapMs = 300_000
 
 /// Measure the ingest of a 200,000-line report: the live heap's largest growth while it
 /// runs, after checking it stored and emitted every line.
@@ -96,10 +40,10 @@ let private measureLargeIngest () : int64 =
         seedFiles db files
         let rawPath = Path.Combine(dir, BaselineName)
         let sharedOut = Path.Combine(dir, "coverage", CoberturaName)
-        writeLargeReport rawPath dir files linesPerFile
+        HeapPin.writeLargeReport rawPath dir files linesPerFile
 
         let outcome, growth =
-            peakLiveHeapGrowth (fun () ->
+            HeapPin.peakLiveHeapGrowth (fun () ->
                 ingestAndEmitCoverage
                     noMemoryPressure
                     db
@@ -114,46 +58,6 @@ let private measureLargeIngest () : int64 =
         test <@ db.GetRuntimeCoverageProjects [ "src/F999.fs" ] = [ "Large.Tests" ] @>
         growth)
 
-/// Run this test again in a child process of the test binary, alone, and return the
-/// growth it measured. The child drops the parent's profiler, startup hook and trace
-/// settings: it reports to nobody, and a profiler's own allocations would read as the
-/// ingest's.
-let private measureInChild () : int64 =
-    let out = FsHotWatch.TestRoots.TestRoot.freshPath "heap-pin" + ".txt"
-    let exe = FsHotWatch.TestRoots.TestBinary.path "FsHotWatch.Tests"
-    let psi = Diagnostics.ProcessStartInfo(exe)
-    psi.ArgumentList.Add "--filter-method"
-    psi.ArgumentList.Add HeapPinFilter
-    psi.UseShellExecute <- false
-    psi.RedirectStandardOutput <- true
-    psi.RedirectStandardError <- true
-    psi.Environment[HeapPinOutEnv] <- out
-    psi.Environment["CORECLR_ENABLE_PROFILING"] <- "0"
-
-    for name in List.ofSeq psi.Environment.Keys do
-        if
-            name.StartsWith("TESTPRUNE_TRACE_", StringComparison.Ordinal)
-            || name = "DOTNET_STARTUP_HOOKS"
-        then
-            psi.Environment.Remove name |> ignore
-
-    use child = Diagnostics.Process.Start psi
-    let stdout = child.StandardOutput.ReadToEndAsync()
-    let stderr = child.StandardError.ReadToEndAsync()
-
-    if not (child.WaitForExit HeapPinChildWaitMs) then
-        child.Kill true
-        failwith $"the heap pin's child did not finish in %d{HeapPinChildWaitMs} ms"
-
-    child.WaitForExit()
-
-    if child.ExitCode <> 0 || not (File.Exists out) then
-        failwith $"the heap pin's child exited %d{child.ExitCode}:\n%s{stdout.Result}\n%s{stderr.Result}"
-
-    let growth = File.ReadAllText out |> Int64.Parse
-    File.Delete out
-    growth
-
 type ``Coverage ingest memory``() =
 
     // 200,000 covered lines: a report of about 12 MB on disk. Read whole, as before
@@ -164,14 +68,10 @@ type ``Coverage ingest memory``() =
     // timers other tests leave behind read as more than 48 MB of it, so the measurement
     // runs in a child process of this test binary that runs only this test. The bound is
     // nine times the streamed reading; the old ingest fails it by five times.
-    [<Fact(Timeout = HeapPinTestCapMs)>]
+    [<Fact(Timeout = HeapPin.TestCapMs)>]
     member _.``ingesting and emitting a large coverage set keeps the live heap under 32 MB``() =
-        match Environment.GetEnvironmentVariable HeapPinOutEnv with
-        | null
-        | "" ->
-            let growth = measureInChild ()
-            test <@ growth < 32L * 1024L * 1024L @>
-        | out -> File.WriteAllText(out, string (measureLargeIngest ()))
+        HeapPin.growthInOwnProcess HeapPinFilter measureLargeIngest
+        |> Option.iter (fun growth -> test <@ growth < 32L * 1024L * 1024L @>)
 
 module ``Coverage ingest under memory pressure`` =
 

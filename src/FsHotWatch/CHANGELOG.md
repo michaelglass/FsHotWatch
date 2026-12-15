@@ -4,6 +4,9 @@
 
 - feat!: `TestsErrored` carries a `HostAbort` (refused arguments, ended with its last output, or not usable) instead of a
   reason string (FSHW-79).
+- feat!: `TestEvidenceStore.CoverageBlob.Content` is a `PackedReport`, the report gzip-compressed, instead of its text.
+  `PackedReport.ofFile` relativises and compresses a report as it reads it and `PackedReport.writeTo` writes it bound
+  to a checkout, neither ever holding the text whole (FSHW-54). The stored format is unchanged.
 
 
 ## 0.10.0-alpha.133 - 2026-12-15

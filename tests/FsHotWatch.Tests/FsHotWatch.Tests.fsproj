@@ -255,7 +255,9 @@
     <Compile Include="TestPruneKillTimeoutLeaseTests.fs" />
     <Compile Include="TestPruneClientLeaseTests.fs" />
     <Compile Include="TestPruneRatchetTransactionTests.fs" />
+    <Compile Include="HeapPin.fs" />
     <Compile Include="CoverageIngestMemoryTests.fs" />
+    <Compile Include="TestEvidencePublishMemoryTests.fs" />
     <Compile Include="TestPruneSignatureOccurrenceTests.fs" />
     <Compile Include="TestPruneDebtScopeTests.fs" />
     <Compile Include="TestPruneCommentEditTests.fs" />

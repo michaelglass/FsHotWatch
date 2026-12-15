@@ -200,9 +200,7 @@ let internal ingestRunCoverage
                       Report =
                         TestEvidenceRun.readIfPresent (Path.Combine(runDir, candidate.Project + Ctrf.ReportSuffix))
                       CoverageRequired = coveragePathsByProject.ContainsKey candidate.Project
-                      Coverage =
-                        TestEvidenceRun.readIfPresent coveragePath
-                        |> Option.map (fun text -> coveragePath, text) })
+                      Coverage = if File.Exists coveragePath then Some coveragePath else None })
 
         let producer: TestEvidenceStore.Producer =
             { Worktree = Path.GetFullPath repoRoot
