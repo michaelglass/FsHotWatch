@@ -1,0 +1,137 @@
+name: Upstream FCS
+
+# Builds our FSharp.Compiler.Service (and FSharp.Core when it must ship) from the pin in
+# upstream-fcs/pin.json and publishes it to the static NuGet feed in michaelglass/nuget-feed,
+# served by GitHub Pages at https://michaelglass.github.io/nuget-feed/index.json (FSHW-59).
+# docs/upstream-fcs.md records what the build carries.
+
+on:
+  push:
+    paths:
+      - upstream-fcs/**
+      - scripts/upstream-fcs.sh
+      - .github/workflows/upstream-fcs.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two runs never write the feed at once; a queued run waits instead of cancelling a publish.
+concurrency:
+  group: upstream-fcs-feed
+  cancel-in-progress: false
+
+env:
+  FEED_URL: https://michaelglass.github.io/nuget-feed/index.json
+  SLEET_VERSION: 8.0.0
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install xmllint (the script reads the packed nuspecs with it)
+        run: sudo apt-get install -y --no-install-recommends libxml2-utils
+      - name: Build FCS at the pin
+        run: scripts/upstream-fcs.sh "$RUNNER_TEMP/fsharp" out
+      - name: Keep the build's logs
+        if: always()
+        run: |
+          mkdir -p out/logs
+          cp -r "$RUNNER_TEMP/fsharp/artifacts/log" out/logs/ 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-fcs
+          path: out/
+      - name: Build time
+        run: >-
+          jq -r '"built in \(.seconds / 60 | floor)m \(.seconds % 60)s: \(.shipped | join(", "))"' out/build-result.json >>"$GITHUB_STEP_SUMMARY"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: upstream-fcs
+          path: out
+      # The deploy key writes michaelglass/nuget-feed and nothing else.
+      - uses: actions/checkout@v6
+        with:
+          repository: michaelglass/nuget-feed
+          ssh-key: ${{ secrets.NUGET_FEED_DEPLOY_KEY }}
+          path: feed
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Add the packages to the feed
+        env:
+          DOTNET_ROLL_FORWARD: Major
+        run: |
+          dotnet tool install --tool-path "$RUNNER_TEMP/sleet" sleet --version "$SLEET_VERSION"
+          jq -n --arg path "$GITHUB_WORKSPACE/feed" --arg base "${FEED_URL%index.json}" \
+            '{sources: [{name: "feed", type: "local", path: $path, baseURI: $base}]}' >"$RUNNER_TEMP/sleet.json"
+          sleet="$RUNNER_TEMP/sleet/sleet"
+          [ -f feed/sleet.settings.json ] || "$sleet" init --config "$RUNNER_TEMP/sleet.json" --source feed
+          "$sleet" push out/*.nupkg --config "$RUNNER_TEMP/sleet.json" --source feed --skip-existing
+      - name: Push the feed
+        working-directory: feed
+        run: |
+          git add -A
+          if git diff --cached --quiet; then
+            echo "the feed already holds these packages"
+            exit 0
+          fi
+          git -c user.name=upstream-fcs -c user.email=upstream-fcs@users.noreply.github.com \
+            commit -qm "$(jq -r '"Publish \(.shipped | join(", ")) from FsHotWatch '"$GITHUB_SHA"'"' ../out/build-result.json)"
+          git push origin HEAD:main
+
+  # A clean machine restores FCS from the feed URL alone: a fresh container, an empty package
+  # cache, no credentials and no other source.
+  verify:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: upstream-fcs
+          path: out
+      - name: Wait for Pages to serve the package
+        run: |
+          version="$(jq -r '.shipped[] | select(startswith("FSharp.Compiler.Service ")) | split(" ")[1]' out/build-result.json)"
+          echo "FCS_VERSION=$version" >>"$GITHUB_ENV"
+          url="${FEED_URL%index.json}flatcontainer/fsharp.compiler.service/index.json"
+          for _ in $(seq 60); do
+            if curl -fsS "$url" | jq -e --arg v "$version" '.versions | index($v)' >/dev/null; then exit 0; fi
+            sleep 10
+          done
+          echo "$url never listed $version" >&2
+          exit 1
+      - name: Clean restore from the feed alone
+        run: |
+          docker run --rm -e FCS_VERSION -e FEED_URL mcr.microsoft.com/dotnet/sdk:10.0 bash -euo pipefail -c '
+            mkdir /restore && cd /restore
+            cat >nuget.config <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="michaelglass" value="$FEED_URL" />
+            </packageSources>
+          </configuration>
+          EOF
+            cat >restore.csproj <<EOF
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+            <ItemGroup><PackageReference Include="FSharp.Compiler.Service" Version="$FCS_VERSION" /></ItemGroup>
+          </Project>
+          EOF
+            set -x
+            dotnet nuget list source --configfile nuget.config
+            dotnet restore restore.csproj --configfile nuget.config --packages /restore/packages
+            ls /restore/packages
+          '

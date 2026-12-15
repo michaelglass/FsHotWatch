@@ -1,0 +1,32 @@
+{
+  "upstream": {
+    "repository": "https://github.com/dotnet/fsharp.git",
+    "commit": "4008612571d946897345d943d9e9de131c463d2f",
+    "note": "dotnet/fsharp main on 2026-12-14; contains dotnet/fsharp#20978 (c82fbeb7f)"
+  },
+  "pullRequests": [
+    {
+      "number": 20643,
+      "head": "7ef91f9ae5bd2bd4ad82e13065ca3a9ad48c9fd5",
+      "title": "Transparent compiler should recheck dependent files when an evicted upstream file result is recomputed"
+    },
+    {
+      "number": 20644,
+      "head": "058941371adf94e45e7f2e1f7ff2fbd5ee8900b7",
+      "title": "AsyncMemoize should not let a canceled run complete the run that replaced it"
+    },
+    {
+      "number": 20977,
+      "head": "02588d030c78d7dd43c5c352942b455ca138e425",
+      "title": "Check each project with its own options when imports are cached"
+    }
+  ],
+  "notCarried": [
+    {
+      "number": 21092,
+      "reason": "a release-notes helper; it changes no compiler code"
+    }
+  ],
+  "build": 1,
+  "fsharpCoreFromNuGet": "11.0.102"
+}
