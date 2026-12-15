@@ -4,6 +4,7 @@ open System
 open System.Diagnostics
 open System.IO
 open System.Runtime.InteropServices
+open System.Threading
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.Tests.TestHelpers
@@ -172,6 +173,91 @@ let ``SIGHUP during a beforeRun hook reaps the hook and exits 129`` () =
 
 [<Literal>]
 let private SIGTERM = 15
+
+/// FSHW-68: a slot limit stopped `confirm --fresh` with SIGTERM, and the signal's finalizer
+/// crashed the process with a stack overflow, waiting for the verdict writer lock while
+/// another writer held it. Here the test holds that lock across two SIGTERMs (a group
+/// signal and the one a parent forwards). The run must wait for the lock without growing
+/// its stack, publish its interrupted verdict, and exit 128 + SIGTERM(15).
+[<Fact(Timeout = 120000)>]
+[<WallClock("a real CLI process signalled while the test holds the real verdict lock: the hold must span real time for the finalizer to retry against it; the assertions are on the exit code and the verdict, never on a duration")>]
+let ``SIGTERM during confirm --fresh while the verdict lock is held waits for it and exits 143`` () =
+    withTempDir "run-sigterm-locked" (fun root ->
+        use init = Process.Start(gitInitStartInfo root)
+        Assert.True(init.WaitForExit HangWaitMs && init.ExitCode = 0, "git init must make the fixture a checkout")
+
+        let shellPid = Path.Combine(root, "shell.pid")
+
+        File.WriteAllText(
+            Path.Combine(root, ".fshw.json"),
+            """{ "beforeRun": "sh -c 'echo $$ > shell.pid; sleep 300'" }"""
+        )
+
+        let info = ProcessStartInfo(dotnetHost ())
+        info.WorkingDirectory <- root
+        info.UseShellExecute <- false
+        info.RedirectStandardOutput <- true
+        info.RedirectStandardError <- true
+
+        for arg in [ cliAssembly (); "confirm"; "--fresh"; "--run-once" ] do
+            info.ArgumentList.Add arg
+
+        use cli = Process.Start info
+        let stdout = cli.StandardOutput.ReadToEndAsync()
+        let stderr = cli.StandardError.ReadToEndAsync()
+        let fshwDir = Path.Combine(root, ".fshw")
+
+        try
+            Assert.True(
+                waitUntilTrue (fun () -> (readPid shellPid).IsSome) 60000,
+                "positive control: the beforeRun hook must start and announce itself"
+            )
+
+            // The lock every verdict write takes: held here, the signal's finalizer has to
+            // wait for it, as it waited for the writer that held it on the crashed run.
+            Directory.CreateDirectory fshwDir |> ignore
+
+            let held =
+                new FileStream(
+                    Path.Combine(fshwDir, "verdict.write.lock"),
+                    FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite,
+                    FileShare.None
+                )
+
+            try
+                Assert.Equal(0, signal (cli.Id, SIGTERM))
+                Assert.Equal(0, signal (cli.Id, SIGTERM))
+                // Most of the writer's 5 s budget: long enough to overflow a stack that
+                // grows with every retry, short enough that the wait ends in the write.
+                Thread.Sleep 4000
+
+                if cli.HasExited then
+                    let output = stdout.Result + "\n" + stderr.Result
+
+                    failwith
+                        $"the run must wait for the verdict lock, not exit without its verdict (exit %d{cli.ExitCode}):\n%s{output}"
+            finally
+                held.Dispose()
+
+            Assert.True(cli.WaitForExit HangWaitMs, "the CLI must exit after SIGTERM")
+            let output = stdout.Result + "\n" + stderr.Result
+            Assert.True((cli.ExitCode = 143), $"expected exit 143, got %d{cli.ExitCode}:\n%s{output}")
+            Assert.DoesNotContain("Stack overflow", output)
+
+            let verdict = File.ReadAllText(Path.Combine(fshwDir, "verdict.json"))
+            Assert.Contains("the run was signalled before the check could finish", verdict)
+            use record = System.Text.Json.JsonDocument.Parse verdict
+            Assert.Equal(143, record.RootElement.GetProperty("exitCode").GetInt32())
+            Assert.Equal("incomplete", record.RootElement.GetProperty("outcome").GetProperty("kind").GetString())
+        finally
+            if not cli.HasExited then
+                cli.Kill true
+                cli.WaitForExit 10000 |> ignore
+
+            readPid shellPid
+            |> Option.filter alive
+            |> Option.iter (fun pid -> signal (pid, SIGKILL) |> ignore))
 
 /// A daemon run in the foreground under a supervisor (`timeout`, a service manager) is
 /// ended with SIGTERM. The test host it spawned may sit outside the daemon's process

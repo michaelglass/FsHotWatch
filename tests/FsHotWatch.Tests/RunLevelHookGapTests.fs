@@ -340,7 +340,8 @@ let ``makeRunOnce runs the callback exactly once under concurrent callers`` () =
 
 /// `onRunSignal` runs afterRun then exits with the given code, and because the
 /// afterRun closure is the SAME latched one the `finally` calls, a signal followed
-/// by the finally (or a second signal) fires afterRun exactly once.
+/// by the finally fires afterRun exactly once. A second signal does not run it at all,
+/// and exits with the first signal's code, the one the run's verdict records.
 [<Fact(Timeout = 20000)>]
 let ``onRunSignal fires afterRun once and shares the latch with the finally`` () =
     let ran = ref 0
@@ -352,13 +353,49 @@ let ``onRunSignal fires afterRun once and shares the latch with the finally`` ()
     onRunSignal signal afterRun exits.Add 143
     // The finally's later call to the SAME latched closure is a no-op for afterRun.
     afterRun ()
-    // A second signal is likewise a no-op for afterRun, though it still exits with its code.
     onRunSignal signal afterRun exits.Add 130
 
     test <@ ran.Value = 1 @>
-    test <@ List.ofSeq exits = [ 143; 130 ] @>
+    test <@ List.ofSeq exits = [ 143; 143 ] @>
     // The first signal is the one the run's own exit path reports.
     test <@ signal.Code = Some 143 @>
+
+/// FSHW-68: production's teardown is not latched, so a second signal that ran it again
+/// published the verdict a second time, waiting on the first teardown's verdict lock. A
+/// second signal arriving DURING the first one's teardown neither runs it nor exits
+/// under it: it waits for it, then exits with the first signal's code.
+[<Fact(Timeout = 20000)>]
+let ``a second signal during the first one's teardown waits for it and does not run it again`` () =
+    let signal = RunSignal()
+    let exits = ResizeArray<int>()
+    let teardowns = ref 0
+    use inTeardown = new ManualResetEventSlim(false)
+    use releaseTeardown = new ManualResetEventSlim(false)
+
+    let teardown () =
+        Interlocked.Increment teardowns |> ignore
+        inTeardown.Set()
+        releaseTeardown.Wait()
+
+    let exitWith c = lock exits (fun () -> exits.Add c)
+
+    let first =
+        Threading.Tasks.Task.Run(fun () -> onRunSignal signal teardown exitWith 143)
+
+    inTeardown.Wait()
+
+    let second =
+        Threading.Tasks.Task.Run(fun () -> onRunSignal signal teardown exitWith 129)
+    // The second signal does not exit while the first one's teardown is still writing ...
+    test <@ not (second.Wait 200) @>
+
+    releaseTeardown.Set()
+    first.Wait()
+    second.Wait()
+
+    // ... and the teardown ran once, for the first signal, whose code both exits carry.
+    test <@ teardowns.Value = 1 @>
+    test <@ List.ofSeq exits = [ 143; 143 ] @>
 
 /// A run that has not been signalled exits with its own code, without waiting.
 [<Fact(Timeout = 20000)>]
