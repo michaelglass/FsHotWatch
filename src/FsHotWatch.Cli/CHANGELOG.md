@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.170 - 2026-12-15
+
+- A signalled run waits for the verdict lock without overflowing its stack (FSHW-68)
+
+
 ## 0.14.0-alpha.169 - 2026-12-15
 
 - A check re-selects failures a full run filed at its current K_P (AUTOMATION-2211)
