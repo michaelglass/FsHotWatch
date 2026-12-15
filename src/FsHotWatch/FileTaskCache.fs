@@ -130,12 +130,21 @@ let private serializeTestResult (key: string) (result: TestResult) =
         // Stored under `output` so the back-compat deserializer's `output`
         // read finds it without a special case.
         obj["output"] <- reason
-    | TestsErrored reason ->
+    | TestsErrored abort ->
         // Never written in practice: it is non-passing, so the cacheKey gate
         // (`allPassed`) returns None and `runAndCache` skips the write. Serialized
         // only for exhaustiveness.
-        obj["result"] <- "errored"
-        obj["output"] <- reason
+        match abort with
+        | HostAbort.RefusedArguments error ->
+            obj["result"] <- "refused-arguments"
+            obj["output"] <- error
+        | HostAbort.Ended(reason, lastOutput) ->
+            obj["result"] <- "errored"
+            obj["output"] <- reason
+            obj["lastOutput"] <- lastOutput
+        | HostAbort.NotUsable reason ->
+            obj["result"] <- "errored"
+            obj["output"] <- reason
     | TestsNoMatch(output, elapsed) ->
         // Its own stored tag, so a replayed entry comes back as the case it was
         // written as. Entries predating this tag are reconstructed by the legacy read
@@ -199,7 +208,10 @@ let private deserializeTestResult (obj: JsonObject) : string * TestResult =
 
             TestsTimedOut(output, TimeSpan.FromSeconds secs, obj["wasFiltered"].GetValue<bool>(), elapsed)
         | "deferred" -> TestsDeferred output
-        | "errored" -> TestsErrored output
+        | "refused-arguments" -> TestsErrored(HostAbort.RefusedArguments output)
+        | "errored" when obj.ContainsKey "lastOutput" ->
+            TestsErrored(HostAbort.Ended(output, obj["lastOutput"].GetValue<string>()))
+        | "errored" -> TestsErrored(HostAbort.NotUsable output)
         | r -> failwith $"Unknown test result: %s{r}"
 
     project, result

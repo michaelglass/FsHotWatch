@@ -389,6 +389,7 @@
     <Compile Include="ActivityIntegrationTests.fs" />
     <Compile Include="SourceRefTests.fs" />
     <Compile Include="CliTests.fs" />
+    <Compile Include="TestHostAbortTests.fs" />
     <Compile Include="AgentModeConfigTests.fs" />
     <Compile Include="AgentEnvelopeTests.fs" />
     <Compile Include="ScanHeartbeatTests.fs" />

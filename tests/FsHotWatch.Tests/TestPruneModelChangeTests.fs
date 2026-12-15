@@ -548,7 +548,8 @@ let ``one project's launch stall costs only that project's evidence`` () =
         @>
 
     match Map.tryFind "ProjB" completed.Results with
-    | Some(TestsErrored reason) -> test <@ reason.Contains "no live process" && reason.Contains "ProjB" @>
+    | Some(TestsErrored(HostAbort.NotUsable reason)) ->
+        test <@ reason.Contains "no live process" && reason.Contains "ProjB" @>
     | other -> Assert.Fail($"expected ProjB's stall as its own errored result, got %A{other}")
 
     let settled = update f launched (Custom finished)

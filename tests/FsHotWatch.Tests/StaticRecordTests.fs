@@ -199,7 +199,7 @@ let ``a run's outcomes come from each project's report, and a retried-green test
               "Green", TestsPassed("", true, TimeSpan.Zero)
               "Red", TestsFailed("", true, TimeSpan.Zero)
               "Slow", TestsTimedOut("", TimeSpan.FromSeconds 1.0, true, TimeSpan.Zero)
-              "Crashed", TestsErrored "exit 7, no report written"
+              "Crashed", TestsErrored(HostAbort.NotUsable "exit 7, no report written")
               "Waiting", TestsDeferred "apphost not produced"
               "NoMatch", TestsNoMatch("", TimeSpan.Zero) ]
 

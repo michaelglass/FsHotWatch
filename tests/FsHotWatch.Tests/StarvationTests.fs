@@ -191,7 +191,7 @@ let ``a project timeout under a class-scoped policy qualifies only when the run 
 let ``a pass, an abort or a deferral is never re-run`` () =
     for result in
         [ TestsPassed("", false, TimeSpan.Zero)
-          TestsErrored "killed by SIGKILL"
+          TestsErrored(HostAbort.NotUsable "killed by SIGKILL")
           TestsDeferred "apphost"
           TestsNoMatch("", TimeSpan.Zero) ] do
         test <@ Starvation.decide (Some everyClass) None result None starved = Starvation.Report None @>

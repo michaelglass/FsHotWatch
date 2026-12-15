@@ -267,8 +267,8 @@ let outcomesOf (reportOf: string -> string option) (results: Map<string, TestRes
             else
                 RedUnnamed
         | TestsTimedOut _ -> TimedOut
-        | TestsDeferred reason
-        | TestsErrored reason -> ProvedNothing reason)
+        | TestsDeferred reason -> ProvedNothing reason
+        | TestsErrored abort -> ProvedNothing(HostAbort.reason abort))
 
 /// The CTRF report `project` wrote into `runId`'s directory, read.
 let reportIn (repoRoot: string) (runId: Guid) (project: string) : string option =

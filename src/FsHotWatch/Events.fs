@@ -489,6 +489,36 @@ type RunRecord =
       ActivityTrim: ActivityTrim }
 
 
+/// Why a launched test project produced no usable result, with what its host said about it.
+[<RequireQualifiedAccess>]
+type HostAbort =
+    /// The host refused its command line (an invalid `--filter-*`, an unknown option) and
+    /// ran no test. `error` is the host's own message. The same arguments are refused every
+    /// time, so this is never a matter of load.
+    | RefusedArguments of error: string
+    /// The host ended without a usable result. `lastOutput` is the tail of what it wrote,
+    /// empty when it wrote nothing.
+    | Ended of reason: string * lastOutput: string
+    /// fshw itself could not use the run (the launch never came alive, its coverage receipt
+    /// could not be ingested): `reason` is fshw's, and the host's output says nothing of it.
+    | NotUsable of reason: string
+
+module HostAbort =
+    /// What happened, on one line.
+    let reason =
+        function
+        | HostAbort.RefusedArguments error -> $"test host refused its command line, so no test ran: %s{error}"
+        | HostAbort.Ended(reason, _)
+        | HostAbort.NotUsable reason -> reason
+
+    /// `reason`, then the host's last output lines when it ended without a result.
+    let describe (abort: HostAbort) : string =
+        match abort with
+        | HostAbort.Ended(reason, "") -> $"%s{reason}\nThe test host wrote no output."
+        | HostAbort.Ended(reason, lastOutput) -> $"%s{reason}\nLast lines of the test host's output:\n%s{lastOutput}"
+        | HostAbort.RefusedArguments _
+        | HostAbort.NotUsable _ -> reason abort
+
 /// Result of a single test project execution. The `wasFiltered` flag indicates
 /// whether the run was reduced by impact analysis (true) or covered the full
 /// project suite (false). Downstream coverage merging uses this to decide
@@ -522,9 +552,8 @@ type TestResult =
     /// elapsed/wasFiltered so it never lowers a coverage baseline, and it is
     /// UNCACHEABLE by construction (the cacheKey gate admits only `Verified`
     /// and zero-match results), so a transient abort is never replayed as a
-    /// stale verdict. `reason` documents what aborted (exit code + "no report
-    /// written").
-    | TestsErrored of reason: string
+    /// stale verdict. `abort` documents what aborted and what the host said.
+    | TestsErrored of abort: HostAbort
     /// The runner RAN, discovered the project's tests, and the active filter matched
     /// NONE of them — Microsoft.Testing.Platform's exit 8 / "Zero tests ran". Nothing
     /// executed, so nothing was verified.
@@ -590,8 +619,8 @@ module TestResult =
         | TestsFailed(o, _, _)
         | TestsTimedOut(o, _, _, _) -> o
         | TestsNoMatch(o, _) -> o
-        | TestsDeferred reason
-        | TestsErrored reason -> reason
+        | TestsDeferred reason -> reason
+        | TestsErrored abort -> HostAbort.describe abort
 
     let wasFiltered =
         function
@@ -1062,8 +1091,8 @@ module internal EarnedEvidence =
                   // A passing selected project cannot hide an errored or failing sibling.
                   for KeyValue(project, result) in completed.Results do
                       match result with
-                      | TestsDeferred reason
-                      | TestsErrored reason -> yield $"%s{project}: %s{reason}"
+                      | TestsDeferred reason -> yield $"%s{project}: %s{reason}"
+                      | TestsErrored abort -> yield $"%s{project}: %s{HostAbort.reason abort}"
                       | TestsFailed _
                       | TestsTimedOut _ when not (Set.contains project expectedProjects) ->
                           yield $"%s{project}: tests failed or timed out"

@@ -110,7 +110,7 @@ let ``a project with no key, or a run that verified nothing, files nothing`` () 
     test <@ outcomeRecordOf candidate None (Some(Ok key)) (run passedFull None) producer = None @>
     test <@ recordFor (Ok key) (Ok key) (run (TestsNoMatch("", TimeSpan.Zero)) None) = None @>
     test <@ recordFor (Ok key) (Ok key) (run (TestsDeferred "later") None) = None @>
-    test <@ recordFor (Ok key) (Ok key) (run (TestsErrored "boom") None) = None @>
+    test <@ recordFor (Ok key) (Ok key) (run (TestsErrored(HostAbort.NotUsable "boom")) None) = None @>
 
 [<Fact>]
 let ``the action key moves exactly when K_P or the scope moves`` () =

@@ -349,6 +349,46 @@ let internal formatFailureReport
               $"%s{projectName}: … and the last %d{tail.Length} lines, where a run killed mid-way says how far it got:"
               yield! tail |> Array.map (fun l -> $"  | %s{l.TrimEnd()}") |> Array.toList ]
 
+/// How many lines of a host's output are quoted when it ended without a result.
+[<Literal>]
+let internal AbortTailLines = 20
+
+/// The last `AbortTailLines` non-blank lines of a host's output.
+let internal lastLinesOf (output: string) : string =
+    output.Split('\n')
+    |> Array.filter (fun l -> not (System.String.IsNullOrWhiteSpace l))
+    |> fun ls -> ls.[max 0 (ls.Length - AbortTailLines) ..]
+    |> Array.map _.TrimEnd()
+    |> String.concat "\n"
+
+/// Microsoft.Testing.Platform's exit code for a command line it refuses (`InvalidCommandLine`).
+[<Literal>]
+let internal InvalidCommandLineExitCode = 5
+
+/// What a host that refused its command line said was wrong with it, or `None` when it said
+/// nothing. MTP prints the errors first, then a `Command line:` echo, then some 400 lines of
+/// usage, so the output's tail never holds them.
+// slop: allow MTP reports a refused command line only as console text.
+let internal refusedArgumentsOf (output: string) : string option =
+    output.Split('\n')
+    |> Array.map _.Trim()
+    |> Array.takeWhile (fun l -> not (l.StartsWith("Command line:") || l.StartsWith("Usage ")))
+    |> Array.filter (fun l -> l <> "")
+    |> Array.truncate 10
+    |> function
+        | [||] -> None
+        | errors -> Some(String.concat "; " errors)
+
+/// What to do about an abort. Only a host that may have died of load is worth another run.
+let internal abortAdvice (abort: HostAbort) : string =
+    match abort with
+    | HostAbort.RefusedArguments _ ->
+        "Re-running with the same filter and arguments is refused the same way: fix what the host's message names."
+    | HostAbort.Ended _
+    | HostAbort.NotUsable _ ->
+        "If its output names an error, fix that: a re-run ends the same way. If it names none, re-run on a machine \
+         with headroom (e.g. `dotnet fshw test-rerun`)."
+
 /// The human-readable report for a run whose HOST DIED — the counterpart to
 /// `formatFailureReport`, and deliberately NOT it.
 ///
@@ -367,24 +407,35 @@ let internal formatFailureReport
 let internal formatAbortReport
     (projectName: string)
     (runLog: RunLog.Ref)
-    (reason: string)
+    (abort: HostAbort)
     (output: string)
     : string list =
-    let lines = output.Split('\n')
+    let headline = $"%s{projectName}: RUN ABORTED — %s{HostAbort.reason abort}"
 
-    let transcript =
-        lines
-        |> Array.filter (fun l -> not (System.String.IsNullOrWhiteSpace l))
-        |> (fun ls -> ls.[max 0 (ls.Length - 40) ..])
+    match abort with
+    | HostAbort.RefusedArguments _ ->
+        // No transcript: after the message in the headline the host prints only its usage.
+        [ headline
+          $"%s{projectName}: NOTHING WAS VERIFIED: the host stopped at its command line, before any test. %s{abortAdvice abort}" ]
+    | HostAbort.Ended _
+    | HostAbort.NotUsable _ ->
+        let transcript =
+            output.Split('\n')
+            |> Array.filter (fun l -> not (System.String.IsNullOrWhiteSpace l))
+            |> (fun ls -> ls.[max 0 (ls.Length - 40) ..])
 
-    [ $"%s{projectName}: RUN ABORTED — %s{reason}"
-      $"%s{projectName}: NOTHING WAS VERIFIED. This is NOT a test failure: no test was shown to fail, and no         test was shown to pass. Do not read the lines below as a regression — a runner killed mid-suite still         has rows in its capture for tests it never executed (0ms, no assertion message). Re-run on a machine         with headroom (e.g. `dotnet fshw test-rerun`); if it aborts again, the host is dying for a reason that         is not load."
-      match runLog with
-      | RunLog.Ref.Written path ->
-          $"%s{projectName}: the FULL output — including the HEAD, which is where a dying host states its             cause — was streamed to %s{path}. READ THAT FIRST; the transcript tail follows only as a summary:"
-      | RunLog.Ref.Unavailable why ->
-          $"%s{projectName}: NO output log was saved (%s{why}), so the transcript tail below is ALL there is             and the head of the run is gone:"
-      yield! transcript |> Array.map (fun l -> $"  | %s{l.TrimEnd()}") |> Array.toList ]
+        [ headline
+          $"%s{projectName}: NOTHING WAS VERIFIED. This is NOT a test failure: no test was shown to fail, and no \
+            test was shown to pass. Do not read the lines below as a regression — a runner killed mid-suite still \
+            has rows in its capture for tests it never executed (0ms, no assertion message). %s{abortAdvice abort}"
+          match runLog with
+          | RunLog.Ref.Written path ->
+              $"%s{projectName}: the FULL output — including the HEAD, which is where a dying host states its \
+                cause — was streamed to %s{path}. READ THAT FIRST; the transcript tail follows only as a summary:"
+          | RunLog.Ref.Unavailable why ->
+              $"%s{projectName}: NO output log was saved (%s{why}), so the transcript tail below is ALL there is \
+                and the head of the run is gone:"
+          yield! transcript |> Array.map (fun l -> $"  | %s{l.TrimEnd()}") |> Array.toList ]
 
 /// What is known about the structured test report for a run — the verdict
 /// input. Modelled as a DU rather than a `bool * report option` so the
@@ -527,7 +578,12 @@ let internal classifyTestOutcome
             | ReportRequested(Error reason) -> $" It wrote no usable report: %s{reason}."
             | NoReportRequested -> " No structured report was requested from this runner."
 
-        TestsErrored(describeSignalDeath (System.OperatingSystem.IsMacOS()) signal + reportNote)
+        TestsErrored(
+            HostAbort.Ended(
+                describeSignalDeath (System.OperatingSystem.IsMacOS()) signal + reportNote,
+                lastLinesOf (outputOf outcome)
+            )
+        )
     | _, None ->
         let output = outputOf outcome
         let succeeded = isSucceeded outcome
@@ -545,14 +601,35 @@ let internal classifyTestOutcome
             elif succeeded then
                 // An unfiltered zero-test run that exited cleanly. The report is coherent
                 // and proves only that the runner wrote it.
-                TestsErrored "test host exited cleanly but its report counts zero tests — nothing verified"
+                TestsErrored(
+                    HostAbort.Ended(
+                        "test host exited cleanly but its report counts zero tests — nothing verified",
+                        lastLinesOf output
+                    )
+                )
             else
                 // An unfiltered zero-test run that exited non-zero: an empty suite stays red.
                 TestsFailed(output, wasFiltered, elapsed)
         | ReportRequested(Error reason) ->
             // Outcome 3 — the report that was asked for is not evidence, whatever the exit.
-            let exit = if succeeded then "exited cleanly" else "exited non-zero"
-            TestsErrored $"test host %s{exit} but left no usable report (%s{reason}) — nothing verified"
+            let ended (exit: string) =
+                HostAbort.Ended(
+                    $"test host %s{exit} but left no usable report (%s{reason}) — nothing verified",
+                    lastLinesOf output
+                )
+
+            let abort =
+                match outcome with
+                | ProcessOutcome.Failed(InvalidCommandLineExitCode, _) ->
+                    match refusedArgumentsOf output with
+                    | Some error -> HostAbort.RefusedArguments error
+                    | None -> ended $"exited %d{InvalidCommandLineExitCode}"
+                | ProcessOutcome.Failed(code, _) -> ended $"exited %d{code}"
+                // A timeout is classified first, above.
+                | ProcessOutcome.Succeeded _
+                | ProcessOutcome.TimedOut _ -> ended "exited cleanly"
+
+            TestsErrored abort
         | NoReportRequested when succeeded ->
             // Outcome 4. Unknown runner we never asked for a report: the exit code is all there is.
             TestsPassed(output, wasFiltered, elapsed)

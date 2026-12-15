@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat!: `TestsErrored` carries a `HostAbort` (refused arguments, ended with its last output, or not usable) instead of a
+  reason string (FSHW-79).
+
+
 ## 0.10.0-alpha.133 - 2026-12-15
 
 - FSHW-1: a `cold-start` run record names why the daemon started (`startCause`): a first start, an idle exit, a

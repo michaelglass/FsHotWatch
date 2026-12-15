@@ -339,7 +339,9 @@ let internal applyCoverageIngestFailures
         (fun current failure ->
             Map.add
                 failure.Project
-                (TestsErrored $"runtime coverage receipt could not be ingested: %s{failure.Reason}")
+                (TestsErrored(
+                    HostAbort.NotUsable $"runtime coverage receipt could not be ingested: %s{failure.Reason}"
+                ))
                 current)
         results
 

@@ -1437,7 +1437,11 @@ let ``an abort report never counts the killed run's transcript as failures`` () 
         "Discovering: probe\nfailed FsHotWatch.Tests.AbsFilePath.roundtrips (0ms)\nfailed FsHotWatch.Tests.Foo.bar (0ms)"
 
     let abort =
-        formatAbortReport "FsHotWatch.Tests" savedLog "test host was KILLED by SIGKILL (exit 137)" transcript
+        formatAbortReport
+            "FsHotWatch.Tests"
+            savedLog
+            (HostAbort.Ended("test host was KILLED by SIGKILL (exit 137)", transcript))
+            transcript
         |> String.concat "\n"
 
     test <@ abort.Contains "ABORTED" @>
@@ -1463,7 +1467,8 @@ let ``an aborted project is a HostAborted ledger entry, and a failed one still E
     // so the exit code said 1 and `verdict.json` said `red` about a run in which nothing
     // failed.
     let aborted: TestResults =
-        { Results = Map.ofList [ "ProjA", TestsErrored "test host was KILLED by SIGKILL (exit 137)" ]
+        { Results =
+            Map.ofList [ "ProjA", TestsErrored(HostAbort.NotUsable "test host was KILLED by SIGKILL (exit 137)") ]
           Elapsed = TimeSpan.Zero }
 
     let entry =

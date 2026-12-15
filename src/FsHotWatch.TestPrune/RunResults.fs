@@ -109,7 +109,7 @@ let internal formatTestResultsJson
                 | TestsFailed(o, _, _) -> ("failed", o)
                 | TestsTimedOut(o, _, _, _) -> ("timed-out", o)
                 | TestsDeferred reason -> ("deferred", reason)
-                | TestsErrored reason -> ("errored", reason)
+                | TestsErrored abort -> ("errored", HostAbort.describe abort)
 
             // `null`, not zeros. `total: 0, failed: 0` reads as "this suite ran
             // cleanly", so manufacturing counts from an absent report is the very

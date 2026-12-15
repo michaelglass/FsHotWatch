@@ -308,12 +308,13 @@ let internal projectResultOf (launched: FinishedLaunch) : TestResult * string op
     | TestsPassed _ ->
         logToCtx $"{config.Project}: passed"
         Logging.info "test-prune" $"%s{config.Project}: PASSED"
-    | TestsErrored reason ->
+    | TestsErrored abort ->
+        let reason = HostAbort.reason abort
         logToCtx $"{config.Project}: ABORTED (nothing verified) — {reason}"
 
         Logging.error
             "test-prune"
-            $"%s{config.Project}: ABORTED — %s{reason} Nothing was verified; this is NOT a test failure and NOT a pass — re-run (e.g. `dotnet fshw test-rerun`)."
+            $"%s{config.Project}: ABORTED — %s{reason} Nothing was verified; this is NOT a test failure and NOT a pass."
     | TestsFailed _ ->
         logToCtx $"{config.Project}: failed"
         Logging.error "test-prune" $"%s{config.Project}: FAILED"
@@ -336,8 +337,8 @@ let internal projectResultOf (launched: FinishedLaunch) : TestResult * string op
 
         for line in formatFailureReport (RedRunEnding.ofResult result) ctrfFailedRows config.Project runLog.Ref output do
             Logging.error "test-prune" line
-    | TestsErrored reason ->
-        for line in formatAbortReport config.Project runLog.Ref reason output do
+    | TestsErrored abort ->
+        for line in formatAbortReport config.Project runLog.Ref abort output do
             Logging.error "test-prune" line
     | TestsPassed _
     | TestsDeferred _

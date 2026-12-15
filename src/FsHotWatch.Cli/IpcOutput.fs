@@ -440,9 +440,29 @@ let private renderRunReport (root: JsonElement) (projects: JsonElement) : int =
             $"total %d{total}, %d{succeeded} succeeded, %d{failed} failed%s{skipped}"
         | _ -> "no test report — counts unknown (not zero)"
 
+    // Why a project has no result to count: the end of what the daemon sent for it. An
+    // errored or deferred project sends its reason there (an errored one, its host's last
+    // lines too, shorter than this cap); any other project sends its host's raw output. A
+    // host killed holding a partial report has counts, and its reason still prints.
+    let hostOutputLines (status: string) (p: JsonElement) : string list =
+        let hasCounts =
+            match FsHotWatch.Json.tryProp p "counts" with
+            | Some c -> c.ValueKind = JsonValueKind.Object
+            | None -> false
+
+        match status, FsHotWatch.Json.tryProp p "output" with
+        | ("passed" | "no-tests-matched"), _ -> []
+        | ("failed" | "timed-out"), _ when hasCounts -> []
+        | _, Some o when o.ValueKind = JsonValueKind.String && o.GetString() <> "" ->
+            (FsHotWatch.StringHelpers.truncateOutput 30 (o.GetString().TrimEnd())).Split('\n')
+            |> List.ofArray
+        | _ -> []
+
     let perProjectLines =
         Seq.zip projectStatuses (projects.EnumerateArray())
-        |> Seq.map (fun ((name, status), p) -> $"  · %s{name} [%s{status}] — %s{countsLine p}")
+        |> Seq.collect (fun ((name, status), p) ->
+            $"  · %s{name} [%s{status}] — %s{countsLine p}"
+            :: (hostOutputLines status p |> List.map (fun l -> $"      | %s{l}")))
         |> List.ofSeq
 
     // NO PROJECT RAN AT ALL. `noTestsMatched` cannot cover this:

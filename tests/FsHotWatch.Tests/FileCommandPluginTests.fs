@@ -1259,7 +1259,7 @@ let ``FullSuiteClaim is unknown when every project in a completed run failed to 
         verificationFor
             [ "A", FsHotWatch.Events.TestsDeferred "apphost not produced"
               "B", FsHotWatch.Events.TestsNoMatch("", TimeSpan.Zero)
-              "C", FsHotWatch.Events.TestsErrored "no parseable report" ]
+              "C", FsHotWatch.Events.TestsErrored(FsHotWatch.Events.HostAbort.NotUsable "no parseable report") ]
 
     test <@ verification = NothingExecuted @>
     test <@ FullSuiteClaim.derive true verification = BreadthUnknown @>

@@ -441,8 +441,8 @@ let internal failedTestsOfRun
                     Error $"%s{project} timed out, so no complete failing-test denominator exists"
                 else
                     match result, Map.tryFind project reports with
-                    | TestsErrored reason, _ ->
-                        Error $"%s{project} did not produce an executable test result: %s{reason}"
+                    | TestsErrored abort, _ ->
+                        Error $"%s{project} did not produce an executable test result: %s{HostAbort.reason abort}"
                     | TestsDeferred reason, _ -> Error $"%s{project} tests were deferred: %s{reason}"
                     | TestsNoMatch _, _ -> Error $"%s{project} executed no tests"
                     | TestsPassed _, _ -> Ok accumulated
@@ -633,7 +633,7 @@ let internal failuresOf
             [ projectLevel (
                   ErrorLedger.ErrorEntry.deferredWithDetail $"%s{project}: waiting on build — %s{reason}" detail
               ) ]
-        | TestsErrored reason ->
+        | TestsErrored abort ->
             // NOT a test failure (no test was shown to fail) and NOT a pass
             // (nothing was verified) — an honest "aborted" diagnostic so the
             // verdict is non-green without the misleading "Tests failed in X".
@@ -648,10 +648,16 @@ let internal failuresOf
             // It still joins the OUTSTANDING list, so cache participation stays
             // refused and an abort is never replayed as a green: the severity governs
             // the VERDICT, the outstanding list governs the CACHE.
+            let detail =
+                match abort with
+                | HostAbort.RefusedArguments _ ->
+                    $"The %s{project} test host ran no test, so nothing was verified. This is NOT a reported test failure and NOT a pass. %s{abortAdvice abort}"
+                | HostAbort.Ended _
+                | HostAbort.NotUsable _ ->
+                    $"The %s{project} test host did not finish, so NO pass/fail verdict could be derived — nothing was verified. This is NOT a reported test failure and NOT a pass. Any per-test lines in the captured output are a TRANSCRIPT of a killed run, not findings: a test the host never reached is written out the same way as one that ran, which is why an abort must never be counted as failures. %s{abortAdvice abort} A run that only goes green on retry is itself a real failure, so this stays non-green."
+
             [ projectLevel (
-                  ErrorLedger.ErrorEntry.abortedWithDetail
-                      $"%s{project}: aborted — %s{reason}"
-                      $"The %s{project} test host did not finish, so NO pass/fail verdict could be derived — nothing was verified. This is NOT a reported test failure and NOT a pass. Any per-test lines in the captured output are a TRANSCRIPT of a killed run, not findings: a test the host never reached is written out the same way as one that ran, which is why an abort must never be counted as failures. Re-run on a machine with headroom (e.g. `dotnet fshw test-rerun`). A run that only goes green on retry is itself a real failure, so this stays non-green."
+                  ErrorLedger.ErrorEntry.abortedWithDetail $"%s{project}: aborted — %s{HostAbort.reason abort}" detail
               ) ]
         // No ledger entry, same as a pass. A filter matching nothing in THIS project is
         // not this project's error — the run-level verdict is where a workspace-wide

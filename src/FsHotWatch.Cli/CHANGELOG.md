@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: `test-rerun` prints, under each project that produced no result, why: the host's refusal of its filter, the last
+  lines of its output when it wrote no report, or what a deferred project waits on (FSHW-79).
+
+
 ## 0.14.0-alpha.170 - 2026-12-15
 
 - A signalled run waits for the verdict lock without overflowing its stack (FSHW-68)

@@ -88,7 +88,7 @@ let ``missing and errored outcomes remain refusal evidence`` () =
             (Guid.NewGuid())
             (Map.ofList
                 [ "Tests.fsproj", TestsPassed("passed", false, TimeSpan.Zero)
-                  "Integration.fsproj", TestsErrored "host exited without a report" ])
+                  "Integration.fsproj", TestsErrored(HostAbort.NotUsable "host exited without a report") ])
 
     let proof = earn (Some 1L) (Some 1L) 0 None mixed |> Option.get
     Assert.Contains(proof.FailureReasons, fun reason -> reason.Contains "Integration.fsproj")

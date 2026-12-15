@@ -86,7 +86,7 @@ let ``a timed-out or aborted run publishes nothing`` () =
                 (key "c")
                 (key "c")
                 { green with
-                    Result = TestsErrored "exit 7" } = Some "the run verified nothing"
+                    Result = TestsErrored(HostAbort.NotUsable "exit 7") } = Some "the run verified nothing"
         @>
 
     test
@@ -364,7 +364,7 @@ let ``an entry names its project relatively and carries the run's own numbers`` 
             k
             producer
             { green with
-                Result = TestsErrored "x"
+                Result = TestsErrored(HostAbort.NotUsable "x")
                 Report = None }
 
     test <@ noRun.Summary.Tests = 0 && noRun.Summary.DurationMs = 0L && noRun.Report = "" @>

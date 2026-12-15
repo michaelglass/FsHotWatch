@@ -31,7 +31,7 @@ let private resultGen =
                   1, Gen.constant (TestsFailed("failed", filtered, TimeSpan.Zero))
                   1, Gen.constant (TestsTimedOut("timed out", TimeSpan.FromSeconds 1.0, filtered, TimeSpan.Zero))
                   1, Gen.constant (TestsDeferred "apphost not produced")
-                  1, Gen.constant (TestsErrored "exit 7, no report")
+                  1, Gen.constant (TestsErrored(HostAbort.NotUsable "exit 7, no report"))
                   2, Gen.constant (TestsNoMatch("zero tests ran", TimeSpan.Zero)) ]
     }
 

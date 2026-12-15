@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: a test host that refuses its command line (an invalid `--filter-*`, such as a wildcard in the middle) is reported
+  in its own words, with no advice to re-run on a machine with headroom, and a host that ends without a usable report
+  sends the last lines of its output in the `run-tests` reply (FSHW-79).
+
+
 ## 0.13.0-alpha.131 - 2026-12-15
 
 - fix: the post-run coverage ingest no longer grows the daemon with the size of the coverage reports (FSHW-48). Each

@@ -408,7 +408,7 @@ let ``a run whose test HOST DIED completes as an ABORT, never as "N failed"`` ()
         create ":memory:" (isolatedRoot ()) (Some [ projConfig "ProjA"; projConfig "ProjB" ]) None None None None []
 
     let aborted =
-        TestsErrored "test host was KILLED by SIGKILL (exit 137) — it never reached its own exit"
+        TestsErrored(HostAbort.NotUsable "test host was KILLED by SIGKILL (exit 137) — it never reached its own exit")
 
     let run =
         testsFinishedEvent [ "ProjA", passed false; "ProjB", aborted ] (fullSuiteLaunch [ "ProjA"; "ProjB" ])
@@ -441,7 +441,8 @@ let ``THE OTHER DIRECTION — a run with a REAL failure still fails, and names t
     let handler =
         create ":memory:" (isolatedRoot ()) (Some [ projConfig "ProjA"; projConfig "ProjB" ]) None None None None []
 
-    let aborted = TestsErrored "test host was KILLED by SIGKILL (exit 137)"
+    let aborted =
+        TestsErrored(HostAbort.NotUsable "test host was KILLED by SIGKILL (exit 137)")
 
     let run =
         testsFinishedEvent [ "ProjA", failedProjA; "ProjB", aborted ] (fullSuiteLaunch [ "ProjA"; "ProjB" ])
@@ -553,7 +554,7 @@ let ``RunCoverage: deferred, errored and zero-match results cover nothing — th
             (Map.ofList [ "ProjA", ProjectInFull; "ProjB", ProjectInFull; "ProjC", ProjectInFull ])
             (Map.ofList
                 [ "ProjA", TestsDeferred "apphost not produced"
-                  "ProjB", TestsErrored "no parseable report"
+                  "ProjB", TestsErrored(HostAbort.NotUsable "no parseable report")
                   "ProjC", TestsNoMatch("no tests matched", TimeSpan.Zero) ])
             noReportEvidence
 
@@ -786,7 +787,7 @@ let ``non-executing and shared-infrastructure runs cannot produce exact recall e
         let project = "Database.Tests"
 
         let errored =
-            { Results = Map.ofList [ project, TestsErrored "host exited 139" ]
+            { Results = Map.ofList [ project, TestsErrored(HostAbort.NotUsable "host exited 139") ]
               Elapsed = TimeSpan.Zero }
 
         match failedTestsOfRun repoRoot runId errored with
@@ -3859,7 +3860,7 @@ let ``a superseded or partial full run cannot turn an earlier red into a baselin
                 |> abortedAs "superseded by a newer build"
             | "later-full-run-errors-the-red-project" ->
                 testsFinishedEvent
-                    [ "ProjA", TestsErrored "test host cancelled before it reported"
+                    [ "ProjA", TestsErrored(HostAbort.NotUsable "test host cancelled before it reported")
                       "ProjB", passed false ]
                     (fullLaunch ())
             | _ -> testsFinishedEvent [ "ProjB", passed false ] (fullLaunch ())

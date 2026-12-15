@@ -508,7 +508,7 @@ let internal launchProjectGuarded
                 "test-prune"
                 $"%s{config.Project}: ABORTED — %s{reason}. Nothing was verified for this project; the rest of the run keeps its results. Re-run when the box is quiet."
 
-            return TestsErrored reason, None
+            return TestsErrored(HostAbort.NotUsable reason), None
     }
 
 /// `launchProject`, with the load sampled while it runs.

@@ -1150,6 +1150,12 @@ let ``FileTaskCache roundtrips the TestsErrored case (aborted, non-green)`` () =
     // In practice an errored result is never written — it is non-passing, so the cacheKey
     // gate skips the write — but the serializer must still handle it exhaustively.
     withTempDir "ftc-errored" (fun tmpDir ->
+        let aborts =
+            [ HostAbort.RefusedArguments "wildcards may only be at the beginning"
+              HostAbort.Ended("no parseable report", "the last line")
+              HostAbort.Ended("no parseable report", "")
+              HostAbort.NotUsable "no live process" ]
+
         let cache = FileTaskCache(tmpDir)
         let c = cache :> ITaskCache
 
@@ -1163,7 +1169,10 @@ let ``FileTaskCache roundtrips the TestsErrored case (aborted, non-green)`` () =
                         TotalElapsed = System.TimeSpan.Zero
                         Outcome = Normal
                         Results =
-                          Map.ofList [ "p1", TestsErrored "test host exited non-zero but wrote no parseable report" ]
+                          Map.ofList (
+                              List.indexed aborts
+                              |> List.map (fun (i, abort) -> $"p%d{i}", TestsErrored abort)
+                          )
                         Verification = Ran RunScope.Partial } ] }
 
         c.Set (ck "test-prune" "X.fs") (hash "k") result
@@ -1179,10 +1188,9 @@ let ``FileTaskCache roundtrips the TestsErrored case (aborted, non-green)`` () =
                 | _ -> None)
 
         test <@ evt.IsSome @>
-        let p1 = evt.Value.Results.["p1"]
-        test <@ TestResult.isErrored p1 @>
-        test <@ not (TestResult.verifiedGreen p1) @>
-        test <@ (TestResult.output p1).Contains("no parseable report") @>)
+        let readBack = evt.Value.Results |> Map.toList |> List.map snd
+        test <@ readBack = List.map TestsErrored aborts @>
+        test <@ readBack |> List.forall (TestResult.verifiedGreen >> not) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``FileTaskCache roundtrips error entries with detail`` () =
@@ -1984,7 +1992,7 @@ let ``FileTaskCache still reads result shapes that never carry wasFiltered`` () 
                           Map.ofList
                               [ "p1", TestsNoMatch("no match", TimeSpan.FromSeconds 2.0)
                                 "p2", TestsDeferred "apphost not produced"
-                                "p3", TestsErrored "runner blew up" ]
+                                "p3", TestsErrored(HostAbort.NotUsable "runner blew up") ]
                         // None of these executed a test. Under the old bool the fixture
                         // could carry any scope alongside results that contradicted it.
                         Verification = NothingExecuted } ] }

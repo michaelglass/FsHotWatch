@@ -3623,7 +3623,7 @@ let ``requestOwedRun is never fatal: no set-scope command, or a transport that t
 /// Both, deliberately: `UI.fail` writes the verdict line to stderr while `UI.info`
 /// writes the evidence lines to stdout, so a stderr-only capture reads a refusal that
 /// named nothing — which is exactly the bug being pinned here.
-let private captureBothStreams (f: unit -> 'a) : string * 'a =
+let internal captureBothStreams (f: unit -> 'a) : string * 'a =
     let originalOut = Console.Out
     let originalErr = Console.Error
     use sw = new StringWriter()

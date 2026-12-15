@@ -541,7 +541,7 @@ let ``outcomeOf names every result as run-tests reports it`` () =
     let span = TimeSpan.FromSeconds 1.0
     test <@ Profile.outcomeOf (FsHotWatch.Events.TestsNoMatch("", span)) = "no-tests-matched" @>
     test <@ Profile.outcomeOf (FsHotWatch.Events.TestsDeferred "x") = "deferred" @>
-    test <@ Profile.outcomeOf (FsHotWatch.Events.TestsErrored "x") = "errored" @>
+    test <@ Profile.outcomeOf (FsHotWatch.Events.TestsErrored(FsHotWatch.Events.HostAbort.NotUsable "x")) = "errored" @>
 
     test <@ Profile.outcomeOf (FsHotWatch.Events.TestsTimedOut("", span, false, span)) = "timed-out" @>
     test <@ Profile.outcomeOf (FsHotWatch.Events.TestsPassed("", false, span)) = "passed" @>
