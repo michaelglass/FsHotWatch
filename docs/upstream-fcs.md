@@ -62,8 +62,51 @@ upstream fix. Main is not tracked automatically.
 
 ## Build time
 
-RUN_PLACEHOLDER
+[Run 49433551974, attempt 2](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) (2026-12-15, `ubuntu-latest`) published
+`43.14.200-mg.1`. The script took **4 min 36 s** from clone to packages, and the whole build job
+5 min 10 s, against a target of under 60 minutes. Each run writes its own time to
+`build-result.json` in the `upstream-fcs` artifact and to the run's summary.
 
 ## A clean restore from the feed alone
 
-RESTORE_PLACEHOLDER
+The `verify` job of [that run](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) restored FCS in a fresh
+`mcr.microsoft.com/dotnet/sdk:10.0` container: an empty package cache, no credentials, and the
+feed as the only source. `nuget.config`:
+
+```xml
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="michaelglass" value="https://michaelglass.github.io/nuget-feed/index.json" />
+  </packageSources>
+</configuration>
+```
+
+`restore.csproj`:
+
+```xml
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup><PackageReference Include="FSharp.Compiler.Service" Version="43.14.200-mg.1" /></ItemGroup>
+</Project>
+```
+
+Commands and output:
+
+```text
++ dotnet nuget list source --configfile nuget.config
+Registered Sources:
+  1.  michaelglass [Enabled]
+      https://michaelglass.github.io/nuget-feed/index.json
++ dotnet restore restore.csproj --configfile nuget.config --packages /restore/packages
+  Determining projects to restore...
+  Restored /restore/restore.csproj (in 1.36 sec).
++ ls /restore/packages
+fsharp.compiler.service
+fsharp.core
+```
+
+The feed alone is enough for a `net10.0` project because the SDK prunes FCS's `System.*`
+dependencies, which the framework already provides. The feed does not serve those packages, so a
+project on a framework that does not provide them (`netstandard2.0`, for example) also needs
+nuget.org as a source.

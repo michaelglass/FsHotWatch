@@ -12,8 +12,8 @@
 # FCS is built here and nuget.org's FSharp.Core is served unchanged beside it, or why not, so
 # our own FSharp.Core build ships beside it.
 #
-# Needs git, jq, curl, unzip, xmllint and the prerequisites of dotnet/fsharp's own eng/build.sh (it installs the .NET
-# SDK it wants into the clone).
+# Needs git, jq, curl, unzip, xmllint and the prerequisites of dotnet/fsharp's own
+# eng/build.sh (which installs the .NET SDK it wants into the clone when the machine lacks it).
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -24,8 +24,8 @@ fi
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$repo_root/upstream-fcs/pin.json"
 patch="$repo_root/upstream-fcs/fcs-on-nuget-fsharp-core.patch"
-work="$1"
-mkdir -p "$2"
+mkdir -p "$1" "$2"
+work="$(cd "$1" && pwd)"
 out="$(cd "$2" && pwd)"
 
 upstream_repo="$(jq -er '.upstream.repository' "$pin")"
@@ -90,13 +90,13 @@ nuspec_value() { # <nupkg> <id> <xpath>: a value from the package's own nuspec
 }
 collect() { # <id>: copy the one package packed for this id with our suffix; print its version
     local found
-    mapfile -t found < <(find artifacts/packages/Release/Shipping -name "$1.[0-9]*-$suffix.nupkg")
-    if [ "${#found[@]}" -ne 1 ]; then
-        echo "expected one $1 package ending -$suffix, found ${#found[@]}: ${found[*]}" >&2
+    found="$(find artifacts/packages/Release/Shipping -name "$1.[0-9]*-$suffix.nupkg")"
+    if [ ! -f "$found" ]; then # none, or several paths on separate lines
+        echo "expected one $1 package ending -$suffix, found: ${found:-none}" >&2
         exit 1
     fi
-    cp "${found[0]}" "$out/"
-    nuspec_value "${found[0]}" "$1" 'string(//*[local-name()="metadata"]/*[local-name()="version"])'
+    cp "$found" "$out/"
+    nuspec_value "$found" "$1" 'string(//*[local-name()="metadata"]/*[local-name()="version"])'
 }
 shipped=()
 fcs_version="$(collect FSharp.Compiler.Service)"
@@ -104,8 +104,11 @@ shipped+=("FSharp.Compiler.Service $fcs_version")
 if [ "$mode" = both ]; then
     core_dependency="$(collect FSharp.Core)"
     shipped+=("FSharp.Core $core_dependency")
+    # Upstream pins the FSharp.Core built beside FCS exactly; NuGet writes that as [v, v].
+    expected_range="[$core_dependency, $core_dependency]"
 else
     core_dependency="$nuget_core"
+    expected_range="$nuget_core"
     # FCS's FSharp.Core comes from nuget.org. The feed serves Microsoft's package unchanged
     # beside it, so a restore from the feed alone, with no other source, resolves FCS.
     core_pkg="$out/FSharp.Core.$nuget_core.nupkg"
@@ -121,8 +124,8 @@ fi
 # The FSharp.Core FCS's nuspec names must be the one that ships beside it or the one from nuget.org.
 named="$(nuspec_value "$out/FSharp.Compiler.Service.$fcs_version.nupkg" FSharp.Compiler.Service \
     'string(//*[local-name()="dependency"][@id="FSharp.Core"]/@version)')"
-if [ "$named" != "$core_dependency" ]; then
-    echo "FSharp.Compiler.Service $fcs_version depends on FSharp.Core $named, expected $core_dependency" >&2
+if [ "$named" != "$expected_range" ]; then
+    echo "FSharp.Compiler.Service $fcs_version depends on FSharp.Core $named, expected $expected_range" >&2
     exit 1
 fi
 
