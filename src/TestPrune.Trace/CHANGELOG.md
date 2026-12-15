@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.1 - 2026-12-15
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.11.0 - 2026-11-18
 
 - fix: `Leftovers.terminate` returns only once the processes it KILLed are gone, and names any still running

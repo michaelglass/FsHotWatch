@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.169 - 2026-12-15
+
+- A check re-selects failures a full run filed at its current K_P (AUTOMATION-2211)
+- A watermark adopted from the box earns the shadow baselines it vouches for (AUTOMATION-2212)
+- A cold-start run record names why the daemon started (FSHW-1)
+- Stream the coverage ingest, and refuse it only when memory is critical (FSHW-48)
+- Cover the SDK version parser's near-miss lines and restore RepositoryHostMode.fs's Linux branch floor to 100 (FSHW-38)
+
+
 ## 0.14.0-alpha.168 - 2026-12-13
 
 - FSHW-8: a library with reflected definitions has one output identity in every checkout

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.133 - 2026-12-15
+
 - FSHW-1: a `cold-start` run record names why the daemon started (`startCause`): a first start, an idle exit, a
   crash or kill, a config or binary change, a stop on request, a signal, and the daemon's own stops. Each daemon
   marks `.fshw/daemon-lifecycle.json` running as it starts and leaves its reason there as it stops; a CLI restarting

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.131 - 2026-12-15
+
 - fix: the post-run coverage ingest no longer grows the daemon with the size of the coverage reports (FSHW-48). Each
   project's report was read whole, parsed into an XML document and listed, up to four times, and the shared
   `coverage.cobertura.xml` was built as one more document: a nightly replay of a full consumer suite grew a daemon to

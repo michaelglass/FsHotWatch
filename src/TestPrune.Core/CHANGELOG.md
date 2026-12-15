@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 17.2.0 - 2026-12-15
+
 - feat: `readCobertura` (a `TextReader`) and `readCoberturaFile` (a path) read a Cobertura report's rows as a lazy
   stream, never holding the document; `ingestCoberturaRows` and `ingestRuntimeCoverageRows` ingest such rows
   (FSHW-48). `parseCobertura`, `ingestCobertura` and `ingestRuntimeCoverage` keep their signatures and read through

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 17.2.0 - 2026-12-15
+
+- Stream the coverage ingest, and refuse it only when memory is critical (FSHW-48)
+
+
 ## 17.1.0 - 2026-11-18
 
 - fix(testprune): analysis records name paths relative to the root, attribute arguments included (AUTOMATION-1697)
