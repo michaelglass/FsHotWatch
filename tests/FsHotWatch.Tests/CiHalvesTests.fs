@@ -367,6 +367,25 @@ let ``a SIGHUP mise relays is traced to the process that sent it first`` () =
                 summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
             @>)
 
+/// FSHW-93: both recorders once said `ready` through one pipe. Recorder 1 still holding it let the
+/// script stop waiting before recorder 2 was listening, and the SIGHUP was then blamed on the
+/// relay, about half the time on two busy Linux cores. That race needs luck. This test shows the
+/// same sharing without it: recorder 1 keeps its pipe open, recorder 2 cannot start, and a script
+/// that reads recorder 2's answer from a shared pipe waits for recorder 1 instead.
+[<Fact>]
+let ``each recorder answers on its own pipe, so one that holds its pipe open cannot answer for the other`` () =
+    withTempDir "ci-halves-recorder-pipes" (fun dir ->
+        let perl = Path.Combine(dir, "perl")
+        File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; exec sleep 60 ;; esac\nexit 1\n")
+        File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+        let _, output = hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ "ci: SIGHUP       sender not recorded: no process group the gate watches was signalled" ]
+            @>)
+
 [<Fact>]
 let ``a SIGHUP during the confirm half names its sender and starts no integration half`` () =
     withTempDir "ci-halves-sender-confirm" (fun dir ->

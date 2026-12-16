@@ -98,11 +98,14 @@ hung_up=0
 trap 'hung_up=1' HUP
 
 # Start a recorder in process group $1, writing to $2, and wait until it is listening. The read
-# ends at once when the recorder could not start, and the gate runs without it.
+# ends at once when the recorder could not start, and the gate runs without it. Each recorder has
+# a pipe of its own (FSHW-93): on a shared one, the read for the second recorder could end when
+# the first closed its end, and the second then blocked for ever opening a pipe nobody read.
 record_sighup() {
-  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" >"$scratch/ready" 2>/dev/null </dev/null &
+  mkfifo "$2.ready"
+  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" >"$2.ready" 2>/dev/null </dev/null &
   recorders="$recorders $!"
-  read -r _ <"$scratch/ready"
+  read -r _ <"$2.ready"
 }
 
 ps_field() { ps -o "$1=" -p "$2" 2>/dev/null | tr -d '[:space:]'; }
@@ -111,7 +114,6 @@ ps_field() { ps -o "$1=" -p "$2" 2>/dev/null | tr -d '[:space:]'; }
 own_group=$(ps_field pgid $$)
 relay_pid=$(ps_field ppid "${own_group:-$$}")
 relay_group=$(ps_field pgid "${relay_pid:-$$}")
-mkfifo "$scratch/ready"
 if [ -n "$own_group" ]; then record_sighup "$own_group" "$scratch/own"; fi
 if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
   record_sighup "$relay_group" "$scratch/relay"
