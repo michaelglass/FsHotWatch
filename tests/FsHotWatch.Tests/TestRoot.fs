@@ -255,7 +255,7 @@ module NuGetCache =
             Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, ".nuget", "packages")
         | configured -> configured
 
-    /// A package path such as `g-research.fsharp.analyzers/0.25.0/analyzers/dotnet/fs`.
+    /// A package path such as `g-research.fsharp.analyzers/<version>/analyzers/dotnet/fs`.
     let path (relative: string) : string = under (root ()) [| relative |]
 
 /// This repository's build output, read only: what the solution build produced beside the

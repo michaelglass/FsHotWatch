@@ -210,11 +210,9 @@ let ``analyzers plugin loads real analyzers and runs without crashing`` () =
     let repoRoot = findRepoRoot ()
     let customAnalyzerPath = exampleAnalyzerPath.Value
 
-    let gResearchPath =
-        FsHotWatch.TestRoots.NuGetCache.path "g-research.fsharp.analyzers/0.25.0/analyzers/dotnet/fs"
-
-    let analyzerPaths =
-        [ gResearchPath; customAnalyzerPath ] |> List.filter Directory.Exists
+    let gResearchPath = gResearchAnalyzerDir ()
+    let analyzerPaths = [ gResearchPath; customAnalyzerPath ]
+    test <@ analyzerPaths |> List.filter (Directory.Exists >> not) |> List.isEmpty @>
 
     let analyzers =
         AnalyzersPlugin.create None analyzerPaths None DiagnosticSeverity.Hint

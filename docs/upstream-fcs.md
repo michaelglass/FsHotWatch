@@ -4,7 +4,8 @@ FsHotWatch needs compiler fixes that no FSharp.Compiler.Service on nuget.org car
 build FCS ourselves from a pinned dotnet/fsharp main commit with our open upstream pull requests
 merged on top, and publish it to a public NuGet feed of our own (FSHW-59). An analyzer runs only on
 the FCS it was compiled against, so every build also rebuilds the analyzer packages the daemon
-hosts and publishes them with it (FSHW-60).
+hosts and publishes them with it (FSHW-60). This repository restores from that feed
+([How this repository uses it](#how-this-repository-uses-it)).
 
 | | |
 |---|---|
@@ -17,6 +18,20 @@ hosts and publishes them with it (FSHW-60).
 | Workflow | [`.github/workflows/upstream-fcs.yml`](../.github/workflows/upstream-fcs.yml) |
 
 The `-mg.N` suffix makes it a prerelease of 43.14.200, so a real NuGet 43.14.200 sorts above it.
+
+## How this repository uses it
+
+The checked-in [`nuget.config`](../nuget.config) names nuget.org and the feed, clears every source
+the machine adds, and maps the feed to the four packages we publish and nothing else. So a fresh
+clone needs the .NET SDK `global.json` names and one command, from the repository's root:
+
+```bash
+dotnet build
+```
+
+`Directory.Packages.props` pins the four packages and FSharp.Core exactly. `ToolchainPinTests`
+compares those pins with what the build resolved, requires every analyzer package to be the build
+made against the pinned FCS, and holds `nuget.config` to the four ids.
 
 ## What the build carries
 
@@ -114,9 +129,26 @@ loaded 1 analyzer(s) from …/fsharplintanalyzershim/0.6.0-alpha.1.fcs.43.14.200
 findings: ["FL0039"]
 ```
 
+## The lint suites on this FCS
+
+Run on 2026-12-16 (macOS, arm64) at the commits the pin names. "Unpatched" is the source on the FCS
+it names itself; "ours" has the patches applied and FCS `43.14.200-mg.2`.
+
+| Suite | Unpatched | Ours |
+|---|---|---|
+| `FSharpLint.Core.Tests` | 1016 passed, 2 failed, 1 skipped | 1018 passed, 1 skipped |
+| `FSharpLintAnalyzerShim.Tests` | 47 passed | 47 passed |
+
+The two unpatched failures are tests of elapsed time (`Performance of building syntax array`,
+`Performance of matching fuzzy matching hints`) on a loaded machine. No FSharpLint.Core test
+fails on our FCS. The shim's suite does not compile as it stands against FSharp.Analyzers.SDK
+0.43, which changed what `Client.RunAnalyzers` returns, so one test was ported in a scratch copy
+for this run: it now reads each result's `Output`, and each finding's `Message`. The port belongs
+in the shim's repository when it moves to that SDK.
+
 ## A clean restore from the feed alone
 
-The `verify` job of [that run](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) restored FCS in a fresh
+The `verify` job of [run 49433551974 (attempt 2)](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) restored FCS in a fresh
 `mcr.microsoft.com/dotnet/sdk:10.0` container: an empty package cache, no credentials, and the
 feed as the only source. `nuget.config`:
 

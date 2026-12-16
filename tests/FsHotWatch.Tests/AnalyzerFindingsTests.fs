@@ -31,7 +31,7 @@ let private reporting (messages: FSharp.Analyzers.SDK.Message list) : AnalyzerRu
         async {
             return
                 [ { FSharp.Analyzers.SDK.AnalysisResult.AnalyzerName = "Fixture"
-                    Output = Result.Ok messages } ]
+                    Output = Result.Ok(messages |> List.map (reportedBy "Fixture")) } ]
         }
 
 let private fixtureProjectOptions (repoRoot: string) : FSharp.Compiler.CodeAnalysis.FSharpProjectOptions =

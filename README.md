@@ -987,6 +987,17 @@ how your state reacts to events (file checked, build completed, tests finished),
 and the framework manages the agent, status, caching, and IPC. See
 [Writing a plugin](docs/writing-plugins.md).
 
+## Building from source
+
+A fresh clone restores and builds with one command, given the .NET SDK `global.json` names:
+
+```bash
+dotnet build
+```
+
+The checked-in `nuget.config` supplies every package source, including the feed that serves
+[our own FSharp.Compiler.Service build](docs/upstream-fcs.md).
+
 ## Memory & tuning
 
 The daemon keeps the F# compiler warm, which costs memory. FsHotWatch ships with

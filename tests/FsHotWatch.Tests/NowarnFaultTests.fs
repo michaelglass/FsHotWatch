@@ -1,8 +1,9 @@
-/// AUTOMATION-1664 (A): a long-lived TransparentCompiler checker that has seen a referenced
-/// assembly's stamp move reports, from then on, a warning the checked file itself
-/// `#nowarn`s; `--warnaserror+` makes it an error. A fresh checker of the same inputs
-/// reports nothing. What a `check` record files must not depend on which of the two
-/// answered: its key names the content and the options, never the checker's history.
+/// AUTOMATION-1664 (A): a long-lived TransparentCompiler checker that had seen a referenced
+/// assembly's stamp move reported, from then on, a warning the checked file itself
+/// `#nowarn`s; `--warnaserror+` made it an error. dotnet/fsharp#20978 fixed it and our FCS
+/// carries the fix (docs/upstream-fcs.md), so these tests hold FCS to it: a warm checker
+/// answers what a fresh one does. The defence for a checker that does not (re-check on a
+/// fresh checker, leave the code out of the record) stays until FSHW-2 removes it.
 module FsHotWatch.Tests.NowarnFaultTests
 
 open System
@@ -24,6 +25,11 @@ let private declaringText =
 let private usingText =
     "module B\n\n#nowarn \"3536\" // IFoo used as a type on purpose\n\nopen A\n\nlet keep (x: IFoo) = x\n"
 
+/// Names FS3536 in a `#nowarn` and turns it back on before the use, so every checker reports
+/// it and is right to. `FcsSuppression` reads the `#nowarn` alone and calls that a fault.
+let private turnedBackOnText =
+    "module B\n\n#nowarn \"3536\"\n\nopen A\n\n#warnon \"3536\"\nlet keep (x: IFoo) = x\n"
+
 type private Project =
     { Root: string
       Using: string
@@ -32,10 +38,10 @@ type private Project =
 
 /// Two files, warnings as errors, and one in-repo `-r:` assembly the code never uses:
 /// moving its bytes moves the reference's stamp and nothing else.
-let private projectIn (root: string) =
+let private projectUsing (text: string) (root: string) =
     let path name = Path.Combine(root, name)
     File.WriteAllText(path "A.fs", declaringText)
-    File.WriteAllText(path "B.fs", usingText)
+    File.WriteAllText(path "B.fs", text)
     let extra = Path.Combine(root, "lib", "Extra.dll")
     Directory.CreateDirectory(Path.GetDirectoryName extra) |> ignore
     File.Copy(typeof<FactAttribute>.Assembly.Location, extra, true)
@@ -53,13 +59,13 @@ let private projectIn (root: string) =
             ProjectId = None
             Stamp = None } }
 
+let private projectIn = projectUsing usingText
+
 let private pipelineOn (project: Project) (checker: FSharpChecker) =
     let pipeline = CheckPipeline(checker, repoRoot = project.Root)
     pipeline.RegisterProject(project.Options.ProjectFileName, project.Options)
     pipeline
 
-/// A pipeline whose "fresh" checker is the warm one: the faulted answer is delivered as
-/// the warm checker gave it, so what the record makes of it can be seen.
 /// A pipeline that checks a faulted answer again on a fresh checker, as the daemon's does.
 let private recheckingOn (project: Project) (checker: FSharpChecker) =
     let pipeline =
@@ -68,6 +74,8 @@ let private recheckingOn (project: Project) (checker: FSharpChecker) =
     pipeline.RegisterProject(project.Options.ProjectFileName, project.Options)
     pipeline
 
+/// A pipeline whose "fresh" checker is the warm one: a faulted answer is delivered as the
+/// warm checker gave it, so nothing hides what that checker says.
 let private keepingFaultOn (project: Project) (checker: FSharpChecker) =
     let pipeline =
         CheckPipeline(checker, repoRoot = project.Root, freshChecker = (fun () -> checker))
@@ -94,7 +102,7 @@ let private moveExtra (project: Project) =
 
 // Three real checks: cold, after the stamp moved, and on a fresh checker.
 [<Fact(Timeout = 4 * RealCheckWaitMs)>]
-let ``a re-check in a warm checker after a reference's stamp moved files the record a fresh checker files`` () =
+let ``a re-check in a warm checker after a reference's stamp moved reports what a fresh checker reports`` () =
     withTempDir "nowarn-fault-record" (fun root ->
         let project = projectIn root
         let warmChecker = FsHotWatch.Daemon.Daemon.createChecker ()
@@ -116,25 +124,19 @@ let ``a re-check in a warm checker after a reference's stamp moved files the rec
 
         let freshOutputs = (CheckRecords.CheckOutputs.ofResult (Some root) fresh).Value
 
-        // The control: this FCS reproduces the fault, so the comparison below is not vacuous.
-        test <@ rawCodes rechecked = [ FSharpDiagnosticSeverity.Error, 3536 ] @>
+        // FCS's own answers, read before `FcsSuppression` leaves anything out of them.
+        test <@ List.isEmpty (rawCodes rechecked) @>
         test <@ List.isEmpty (rawCodes fresh) @>
 
         test <@ not (CheckRecords.CheckOutputs.hasErrors recheckedOutputs) @>
         test <@ recheckedOutputs = freshOutputs @>
-        test <@ recheckedOutputs = coldOutputs @>
+        test <@ recheckedOutputs = coldOutputs @>)
 
-        // A pipeline with no fresh checker keeps the warm answer, and files it the same.
-        let kept = check project (pipelineOn project warmChecker)
-        test <@ rawCodes kept = [ FSharpDiagnosticSeverity.Error, 3536 ] @>
-        test <@ (CheckRecords.CheckOutputs.ofResult (Some root) kept).Value = freshOutputs @>)
-
-// Three real checks: cold, the faulted answer, and its re-check on a fresh checker.
+// Three real checks: the warm answer, its re-check on a fresh checker, and one with none.
 [<Fact(Timeout = 4 * RealCheckWaitMs)>]
 let ``a live check reporting a code its own file nowarns is re-checked on a fresh checker, and says so`` () =
     withTempDir "nowarn-fault-recheck" (fun root ->
-        let project = projectIn root
-        let warm = recheckingOn project (FsHotWatch.Daemon.Daemon.createChecker ())
+        let project = projectUsing turnedBackOnText root
         let lines = Collections.Concurrent.ConcurrentQueue<string>()
 
         use _ =
@@ -143,22 +145,34 @@ let ``a live check reporting a code its own file nowarns is re-checked on a fres
                   Level = Logging.LogLevel.Debug
                   File = None }
 
-        test <@ List.isEmpty (rawCodes (check project warm)) @>
-        test <@ lines |> Seq.forall (fun line -> not (line.Contains "#nowarn")) @>
+        let reported = [ FSharpDiagnosticSeverity.Error, 3536 ]
 
-        moveExtra project
-        let rechecked = check project warm
+        let faultLines () =
+            lines |> Seq.filter _.Contains("FCS FAULT") |> List.ofSeq
 
-        // The warm checker's answer named FS3536 (the control in the test above); the one
-        // delivered is the fresh checker's.
-        test <@ List.isEmpty (rawCodes rechecked) @>
+        let rechecked =
+            check project (recheckingOn project (FsHotWatch.Daemon.Daemon.createChecker ()))
 
-        let named =
-            lines
-            |> Seq.filter (fun line -> line.Contains "FS3536" && line.Contains "B.fs" && line.Contains "fresh checker")
-            |> List.ofSeq
+        // The fresh checker reports the code too, so its answer is kept and that is said.
+        test <@ rawCodes rechecked = reported @>
 
-        test <@ named.Length = 1 @>)
+        test
+            <@
+                faultLines ()
+                |> List.map (fun line -> line.Contains "FS3536" && line.Contains "B.fs") = [ true; true ]
+            @>
+
+        test <@ (faultLines ()).[0].Contains "re-checked on a fresh checker" @>
+        test <@ (faultLines ()).[1].Contains "a fresh checker also reported" @>
+
+        lines.Clear()
+
+        // A pipeline with no fresh checker keeps the warm answer.
+        let kept =
+            check project (pipelineOn project (FsHotWatch.Daemon.Daemon.createChecker ()))
+
+        test <@ rawCodes kept = reported @>
+        test <@ faultLines () |> List.map _.Contains("no fresh checker is configured") = [ true ] @>)
 
 [<Fact>]
 let ``a fault is a code the real compiler would have silenced, and only that`` () =

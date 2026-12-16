@@ -40,7 +40,7 @@
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />
     <PackageReference Include="FSharp.Core" />
     <!-- FSharpLint.Core comes from the analyzer shim, which bundles a build compiled against
-         FCS 43.12.202+ (the same build the analyzers path loads). The published
+         the FCS this repository pins (the same build the analyzers path loads). The published
          FSharpLint.Core packages are compiled against older FCS signatures: 0.27.0 against
          43.9 (throws on `NamePatPairs.get_pats()`), and the 0.27.1 nightlies against 43.12.201
          (throws on `FSharpType.get_BasicQualifiedName()`, whose return type changed in

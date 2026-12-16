@@ -39,12 +39,11 @@ let Message =
 /// (which can carry type annotations), and types. Each occurrence yields one range, so
 /// nested and repeated anonymous records each produce their own diagnostic.
 ///
-/// Why hand-rolled instead of `FSharp.Analyzers.SDK.ASTCollecting.walkAst`: SDK 0.36.0's
-/// precompiled `walkAst` IL calls `SynExpr.LetOrUse.get_isBang()` (present in its pinned
-/// FCS 43.10.101) which was removed in this repo's FCS 43.12.204, so `walkAst` throws
-/// `MissingMethodException` at runtime on any `let` binding. This hand-rolled walk is
-/// compiled against this repo's FCS, so it is the necessary approach until the SDK ships
-/// an FCS-43.12-aligned build.
+/// Why hand-rolled instead of `FSharp.Analyzers.SDK.ASTCollecting.walkAst`: that walker runs
+/// only on the FCS the SDK was compiled against. SDK 0.36.0's called
+/// `SynExpr.LetOrUse.get_isBang()`, gone from the FCS this repo then pinned, and threw
+/// `MissingMethodException` on any `let` binding. This walk is compiled against this repo's
+/// FCS, whatever FCS the SDK was built on.
 let collectAnonRecordRanges (input: ParsedInput) : range list =
     let ranges = ResizeArray<range>()
 
@@ -110,8 +109,10 @@ let collectAnonRecordRanges (input: ParsedInput) : range list =
             | Some(e, _) -> walkExpr e
             | None -> ()
 
-            for (_, _, fieldExpr) in fields do
-                walkExpr fieldExpr
+            for field in fields do
+                match field with
+                | SynExprAnonRecordFieldOrSpread.Field(field = SynExprAnonRecordField(expr = e))
+                | SynExprAnonRecordFieldOrSpread.Spread(spread = SynExprSpread(expr = e)) -> walkExpr e
         | SynExpr.Typed(expr = e; targetType = t) ->
             walkExpr e
             walkType t
@@ -148,8 +149,10 @@ let collectAnonRecordRanges (input: ParsedInput) : range list =
             | Some(e, _) -> walkExpr e
             | None -> ()
 
-            for SynExprRecordField(expr = e) in fields do
-                Option.iter walkExpr e
+            for field in fields do
+                match field with
+                | SynExprRecordFieldOrSpread.Field(field = SynExprRecordField(expr = e)) -> Option.iter walkExpr e
+                | SynExprRecordFieldOrSpread.Spread(spread = SynExprSpread(expr = e)) -> walkExpr e
         | SynExpr.ArrayOrListComputed(expr = e)
         | SynExpr.ComputationExpr(expr = e)
         | SynExpr.Do(expr = e)
@@ -236,9 +239,11 @@ let collectAnonRecordRanges (input: ParsedInput) : range list =
         | SynTypeDefnRepr.ObjectModel(members = objMembers) -> List.iter walkMemberDefn objMembers
         | SynTypeDefnRepr.Simple(simpleRepr = simple) ->
             match simple with
-            | SynTypeDefnSimpleRepr.Record(recordFields = fields) ->
-                for SynField(fieldType = t) in fields do
-                    walkType t
+            | SynTypeDefnSimpleRepr.Record(recordFieldsAndSpreads = fields) ->
+                for field in fields do
+                    match field with
+                    | SynFieldOrSpread.Field(SynField(fieldType = t))
+                    | SynFieldOrSpread.Spread(SynTypeSpread(ty = t)) -> walkType t
             | SynTypeDefnSimpleRepr.TypeAbbrev(rhsType = t) -> walkType t
             | _ -> ()
         | _ -> ()

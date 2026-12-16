@@ -121,6 +121,7 @@ let private startWith
                                    | true, now -> now
                                    | false, _ -> wording)
                                   sources[context.FileName]
+                              |> List.map (reportedBy "Fixture")
                           ) } ]
             }
 

@@ -107,7 +107,7 @@ let ``the open file's snapshot serves the text that was read for it`` () =
         buildFramedWith memo tree.Generation tree.Hash None PathFrame.realPaths inPlace opened tree.B
 
     let source =
-        (built.Snapshot.SourceFiles |> List.find (fun f -> f.FileName = file)).GetSource().Result
+        (built.Snapshot.SourceFiles |> Array.find (fun f -> f.FileName = file)).GetSource().Result
 
     test <@ source.ToString() = opened.Text @>
 
@@ -178,7 +178,7 @@ let ``an open file read while it moved is checked under its own version`` () =
         buildFramedWith memo tree.Generation tree.Hash None PathFrame.realPaths inPlace moved tree.B
 
     let version =
-        (built.Snapshot.SourceFiles |> List.find (fun f -> f.FileName = file)).Version
+        (built.Snapshot.SourceFiles |> Array.find (fun f -> f.FileName = file)).Version
 
     test <@ version = "text:moved" @>
     test <@ built.SnapshotKey = snapshotKey built.Snapshot @>
@@ -201,4 +201,4 @@ let ``a file checked in a project that does not list it gets the project's own s
     let fresh = buildFresh tree (List.head tree.BFiles)
 
     test <@ built.SnapshotKey = snapshotKey fresh.Snapshot @>
-    test <@ built.Snapshot.SourceFiles |> List.forall (fun f -> f.FileName <> stranger) @>
+    test <@ built.Snapshot.SourceFiles |> Array.forall (fun f -> f.FileName <> stranger) @>

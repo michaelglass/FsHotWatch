@@ -5,7 +5,7 @@
 /// published most recently. That is not harmless for a host that loads other people's
 /// analyzers: every consumer analyzer (FSharp.Analyzers.SDK pins its FCS exactly) is
 /// compiled against one FCS, and a CLI that silently moved to a newer one fails to load
-/// them. The float turned 43.12.402 into 43.12.403 between two releases with no source
+/// them. The float once turned 43.12.402 into 43.12.403 between two releases with no source
 /// change at all. Move these pins deliberately, together, and only when the analyzer
 /// ecosystem the CLI hosts has moved too.
 module FsHotWatch.Tests.ToolchainPinTests
@@ -18,8 +18,12 @@ open Xunit
 open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
 
-let private fcsVersion = "43.12.402"
-let private fsharpCoreVersion = "10.1.402"
+let private fcsVersion = "43.14.200-mg.2"
+let private fsharpCoreVersion = "11.0.102"
+
+/// How a package we built against `fcsVersion` names it: upstream's version, then the FCS
+/// build (docs/upstream-fcs.md), so `0.43.1-fcs.43.14.200.mg.2`.
+let private fcsBuildSuffix = $"fcs.%s{fcsVersion.Replace('-', '.')}"
 
 let private pinnedPackages =
     Map [ "FSharp.Compiler.Service", fcsVersion; "FSharp.Core", fsharpCoreVersion ]
@@ -47,13 +51,6 @@ let private pinnedReferences (root: string) (dir: string) =
             | _ -> None)
         |> Seq.toArray)
 
-/// Directory.Packages.props: package -> central `PackageVersion`.
-let private centralPins (root: string) =
-    XDocument.Load(Path.Combine(root, "Directory.Packages.props")).Descendants(XName.Get "PackageVersion")
-    |> Seq.map (fun element ->
-        element.Attribute(XName.Get "Include").Value, element.Attribute(XName.Get "Version").Value)
-    |> Map.ofSeq
-
 /// TestPrune's boundary assemblies, whose FSharp.Core floor is deliberately LOW (a
 /// `VersionOverride`): the trace recorder is injected into other projects' test hosts, and the
 /// marker attributes are referenced from any F# project, so neither may raise its host's
@@ -67,7 +64,7 @@ let private lowFloorBoundaries =
 let ``every shipped project pins FCS and FSharp.Core exactly`` () =
     let root = repoRoot ()
     let references = pinnedReferences root "src"
-    let central = centralPins root
+    let central = FsHotWatch.Tests.TestHelpers.centralPins ()
     // FsHotWatch itself and the analyzer host plugin both name FCS directly.
     let fcsProjects =
         references
@@ -100,6 +97,72 @@ let ``no project in the repository floats FCS or FSharp.Core`` () =
             version.Contains "*" || (versionOverride |> Option.exists _.Contains("*")))
 
     test <@ Array.isEmpty floating @>
+
+/// An analyzer runs only on the FCS it was compiled against, so the analyzer packages move
+/// with the FCS pin, the lint shim's own pin (outside Central Package Management) included.
+[<Fact>]
+let ``every analyzer package is pinned to the build compiled against the pinned FCS`` () =
+    let central = FsHotWatch.Tests.TestHelpers.centralPins ()
+
+    let shim =
+        XDocument.Load(Path.Combine(repoRoot (), "tools", "fsharplint-shim", "fsharplint-shim.csproj"))
+
+    let shimPins =
+        shim.Descendants(XName.Get "PackageReference")
+        |> Seq.filter (fun reference -> reference.Attribute(XName.Get "Include").Value = "FSharpLintAnalyzerShim")
+        |> Seq.map (fun reference -> "tools/fsharplint-shim", reference.Attribute(XName.Get "Version").Value)
+        |> Seq.toList
+
+    let pins =
+        [ "FSharp.Analyzers.SDK"
+          "G-Research.FSharp.Analyzers"
+          "FSharpLintAnalyzerShim" ]
+        |> List.map (fun package -> package, central[package])
+        |> List.append shimPins
+
+    let built, other =
+        pins
+        |> List.partition (fun (_, version) -> version.EndsWith(fcsBuildSuffix, StringComparison.Ordinal))
+
+    test <@ (List.length built, other) = (4, []) @>
+
+/// The feed is for the packages we build, and the repository's own config is the only one a
+/// restore here reads: no machine-local source can stand in for either.
+[<Fact>]
+let ``nuget.config adds our feed for the packages we publish and nothing else`` () =
+    let config = XDocument.Load(Path.Combine(repoRoot (), "nuget.config"))
+    let named (name: string) (element: XElement) = element.Attribute(XName.Get name).Value
+
+    let sources =
+        config.Descendants(XName.Get "packageSources").Elements()
+        |> Seq.map (fun element ->
+            match element.Name.LocalName with
+            | "add" -> named "key" element, named "value" element
+            | other -> other, "")
+        |> Seq.toList
+
+    test
+        <@
+            sources = [ "clear", ""
+                        "nuget.org", "https://api.nuget.org/v3/index.json"
+                        "michaelglass", "https://michaelglass.github.io/nuget-feed/index.json" ]
+        @>
+
+    let fromOurFeed =
+        config.Descendants(XName.Get "packageSource")
+        |> Seq.filter (fun source -> named "key" source = "michaelglass")
+        |> Seq.collect (fun source -> source.Elements(XName.Get "package"))
+        |> Seq.map (named "pattern")
+        |> Set.ofSeq
+
+    test
+        <@
+            fromOurFeed = set
+                [ "FSharp.Compiler.Service"
+                  "FSharp.Analyzers.SDK"
+                  "G-Research.FSharp.Analyzers"
+                  "FSharpLintAnalyzerShim" ]
+        @>
 
 [<Fact>]
 let ``the CLI bundles exactly the pinned FCS and FSharp.Core`` () =

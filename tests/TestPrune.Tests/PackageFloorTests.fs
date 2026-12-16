@@ -15,18 +15,21 @@ open Swensen.Unquote
 let private repoRoot () =
     FsHotWatch.TestRoots.RepositoryTree.root ()
 
-let private writeProps directory (fsharpCore: string) =
+let private writePropsWithFcs directory (fsharpCore: string) (fcs: string) =
     let path = Path.Combine(directory, "Directory.Packages.props")
 
     File.WriteAllText(
         path,
         $"""<Project><ItemGroup>
     <PackageVersion Include="FSharp.Core" Version="%s{fsharpCore}" />
-    <PackageVersion Include="FSharp.Compiler.Service" Version="43.12.402" />
+    <PackageVersion Include="FSharp.Compiler.Service" Version="%s{fcs}" />
 </ItemGroup></Project>"""
     )
 
     path
+
+let private writeProps directory (fsharpCore: string) =
+    writePropsWithFcs directory fsharpCore "43.12.402"
 
 let private writePackage directory (id: string) (dependencies: (string * string) list) =
     let dependencyXml =
@@ -121,6 +124,24 @@ let ``packed floors at or below the pin pass the check`` () =
 
         test <@ (exitCode, stderr) = (0, "") @>
         test <@ stdout.Contains "TestPrune.Trace.Recorder.1.0.0: FSharp.Core >= 8.0.403" @>)
+
+[<Fact>]
+let ``a packed floor on a later prerelease of the pinned release fails the check`` () =
+    // Our FCS is pinned at a prerelease (docs/upstream-fcs.md), so the label decides.
+    scratch (fun temp packages ->
+        let props = writePropsWithFcs temp "11.0.102" "43.14.200-mg.2"
+        writePackage packages "Earlier" [ "FSharp.Compiler.Service", "43.14.200-mg.1" ]
+        writePackage packages "Same" [ "FSharp.Compiler.Service", "43.14.200-mg.2" ]
+        writePackage packages "Later" [ "FSharp.Compiler.Service", "43.14.200-mg.10" ]
+        writePackage packages "Released" [ "FSharp.Compiler.Service", "43.14.200" ]
+
+        let exitCode, _, stderr = runCheck props packages
+
+        let refused =
+            [ "Earlier"; "Same"; "Later"; "Released" ]
+            |> List.filter (fun id -> stderr.Contains $"%s{id}.1.0.0 declares FSharp.Compiler.Service")
+
+        test <@ (exitCode, refused) = (1, [ "Later"; "Released" ]) @>)
 
 [<Fact>]
 let ``an exact one-version range is read as its floor`` () =

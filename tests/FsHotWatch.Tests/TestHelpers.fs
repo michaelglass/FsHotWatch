@@ -21,6 +21,33 @@ let sharedChecker =
 let scriptProjectOptions (checker: FSharpChecker, script: string, source: FSharp.Compiler.Text.ISourceText) =
     checker.GetProjectOptionsFromScript(script, source, assumeDotNetFramework = false)
 
+/// Every `PackageVersion` in this repository's Directory.Packages.props: package to version.
+let centralPins () : Map<string, string> =
+    let props =
+        System.Xml.Linq.XDocument.Load(
+            Path.Combine(FsHotWatch.TestRoots.RepositoryTree.root (), "Directory.Packages.props")
+        )
+
+    props.Descendants(System.Xml.Linq.XName.Get "PackageVersion")
+    |> Seq.map (fun element ->
+        element.Attribute(System.Xml.Linq.XName.Get "Include").Value,
+        element.Attribute(System.Xml.Linq.XName.Get "Version").Value)
+    |> Map.ofSeq
+
+/// The pinned g-research analyzers in the NuGet cache. A test that loads them asserts the
+/// directory is there: an analyzer path that does not exist loads nothing and says so nowhere.
+let gResearchAnalyzerDir () : string =
+    let version = centralPins().["G-Research.FSharp.Analyzers"].ToLowerInvariant()
+    FsHotWatch.TestRoots.NuGetCache.path $"g-research.fsharp.analyzers/%s{version}/analyzers/dotnet/fs"
+
+/// `message` as the analyzer SDK reports it from the analyzer named `analyzer`.
+let reportedBy (analyzer: string) (message: FSharp.Analyzers.SDK.Message) : FSharp.Analyzers.SDK.AnalyzerMessage =
+    { Message = message
+      Name = analyzer
+      AssemblyPath = "/fixture/Fixture.Analyzers.dll"
+      ShortDescription = None
+      HelpUri = None }
+
 let private fixtureFile =
     Path.Combine(FsHotWatch.TestRoots.TestRoot.pathOnlyBase, "fshw-fixture", "Fixture.fsx")
 

@@ -146,3 +146,8 @@ the first declaration. Cancellation and invalidation play no part.
 The daemon's checker now keeps every current per-file type-check, whatever the factor.
 The decision above is unchanged: the guard still reads what the compiler said, not why,
 and still stands between any other path and a red run.
+
+Since FSHW-61 the FCS this repository builds on carries
+[dotnet/fsharp#20643](https://github.com/dotnet/fsharp/pull/20643), which keys each entry by the
+earlier results it was built from, so this cause is gone at its source
+([our FCS](upstream-fcs.md)).

@@ -12,8 +12,12 @@
          change still produces different bytes, which the daemon identity compares. -->
     <CommandTreeStampDirty>false</CommandTreeStampDirty>
 
-    <!-- NU1608: FSharp.Analyzers.SDK pins exact FCS/FSharp.Core versions that differ from the exact pins here (FCS 43.12.402, FSharp.Core 10.1.402 in Directory.Packages.props; ToolchainPinTests). -->
+    <!-- NU1608: a package may pin an exact FCS or FSharp.Core other than the exact pins here (Directory.Packages.props; ToolchainPinTests). -->
     <NoWarn>$(NoWarn);NU1608</NoWarn>
+
+    <!-- NU5104: the TestPrune packages have stable versions and depend on our FCS, whose `-mg.N`
+         label makes it a prerelease on purpose (docs/upstream-fcs.md). -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
   </PropertyGroup>
 
   <!-- Package versions live in Directory.Packages.props (Central Package Management), including

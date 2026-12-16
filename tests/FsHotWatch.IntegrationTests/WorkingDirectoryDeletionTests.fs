@@ -15,32 +15,12 @@ open FsHotWatch.Tests.TestHelpers
 // runtime's `getcwd` in a deleted directory raises `FileNotFoundException`, and
 // `AbsFilePath` turns it into `WorkingDirectoryMissingException` naming the directory.
 
-let private script (fsHotWatchDll: string) (dir: string) =
-    $"""#r @"%s{fsHotWatchDll}"
-open System.IO
-open FsHotWatch.Events
-
-let say (line: string) =
-    stdout.WriteLine line
-    stdout.Flush()
-
-let dir = @"%s{dir}"
-Directory.CreateDirectory dir |> ignore
-Directory.SetCurrentDirectory dir
-let stood = Directory.GetCurrentDirectory()
-say ("BEFORE|" + AbsFilePath.value (AbsFilePath.create "before.fs"))
-Directory.Delete dir
-
-try
-    AbsFilePath.create "after.fs" |> ignore
-    say "RESOLVED"
-with :? WorkingDirectoryMissingException as ex ->
-    say (sprintf "MISSING|%%s|%%b" (defaultArg ex.LastKnownDirectory "") (ex.InnerException :? FileNotFoundException))
-
-let rooted = Path.Combine(Path.GetPathRoot stood, "repo", "src", "Lib.fs")
-say ("ROOTED|" + AbsFilePath.value (AbsFilePath.create rooted))
-say ("STOOD|" + stood)
-"""
+/// Built beside this test project, in its configuration and tfm. Compiled rather than an fsx:
+/// `dotnet fsi` runs on the SDK's own FSharp.Core, older than the one our assemblies reference.
+let private fixtureDll =
+    FsHotWatch.TestRoots.BuildOutput.path
+        "tests/Fixtures/DeletedWorkingDirectoryFixture"
+        "FsHotWatch.DeletedWorkingDirectoryFixture.dll"
 
 [<Fact(Timeout = 180000)>]
 let ``a process whose working directory is deleted names it for a relative path and still resolves a rooted one`` () =
@@ -49,20 +29,13 @@ let ``a process whose working directory is deleted names it for a relative path 
     Directory.CreateDirectory scratch |> ignore
 
     try
-        let scriptPath = Path.Combine(scratch, "deleted-cwd.fsx")
-
-        File.WriteAllText(
-            scriptPath,
-            script (FsHotWatch.TestRoots.TestBinary.path "FsHotWatch.dll") (Path.Combine(scratch, "cwd"))
-        )
-
         let start = ProcessStartInfo("dotnet")
         start.UseShellExecute <- false
         start.RedirectStandardOutput <- true
         start.RedirectStandardError <- true
         // Never the test host's own working directory: the child gets one that exists.
         start.WorkingDirectory <- FsHotWatch.TestRoots.TestBinary.directory ()
-        [ "fsi"; "--quiet"; scriptPath ] |> List.iter start.ArgumentList.Add
+        [ fixtureDll; Path.Combine(scratch, "cwd") ] |> List.iter start.ArgumentList.Add
 
         use child = Process.Start start
         let stdout = child.StandardOutput.ReadToEndAsync()

@@ -422,7 +422,7 @@ let internal foldResults
         results
         |> List.collect (fun r ->
             match r.Output with
-            | Result.Ok messages -> List.map toEntry messages
+            | Result.Ok messages -> messages |> List.map (fun reported -> toEntry reported.Message)
             | Result.Error _ -> [])
 
     let crashes =
@@ -638,8 +638,8 @@ let internal promoteIfFailing (threshold: DiagnosticSeverity) (entry: ErrorEntry
 /// Creates a framework plugin handler that hosts F# analyzers in-process
 /// using the warm checker's results.
 ///
-/// CliContext is constructed by REFLECTION to bypass the FCS 43.10 vs 43.12 type
-/// mismatch at compile time (the types are structurally identical).
+/// CliContext is constructed by REFLECTION to bypass an FCS type mismatch between the
+/// analyzer SDK and this host at compile time (the types are structurally identical).
 // Cache invariant reflection artifacts lazily (CliContext ctor signature never changes at runtime,
 // but the SDK assembly may not be fully loaded at plugin construction time in tests)
 let internal cachedReflection =
@@ -774,7 +774,7 @@ let runsOn (repoRoot: string option) (scopes: Map<string, AnalyzerScope>) : stri
         | None -> true
 
 /// Runs the loaded analyzer set — one Client per configured path — over one file's
-/// context. Production uses the SDK's `RunAnalyzersSafely`, which hands a raising
+/// context. Production uses the SDK's `RunAnalyzers`, which hands a raising
 /// analyzer's exception back as that analyzer's result instead of throwing.
 type internal AnalyzerRunner = Client<CliAnalyzerAttribute, CliContext> list -> CliContext -> Async<AnalysisResult list>
 
@@ -783,7 +783,7 @@ let internal runSafely: AnalyzerRunner =
         async {
             let! perPath =
                 clients
-                |> List.map (fun client -> client.RunAnalyzersSafely context)
+                |> List.map (fun client -> client.RunAnalyzers context)
                 |> Async.Parallel
 
             return List.concat perPath

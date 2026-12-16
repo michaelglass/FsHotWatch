@@ -66,11 +66,14 @@ let ``TestPrune.Analyzers is compiled against the gate host's exact FCS`` () =
     // An exact version, not a float or a range: a float re-resolves on every fresh restore.
     test <@ pinnedFcs root = [ hostFcs ] @>
 
-    // What the host will actually be asked to load: the analyzer assembly's FCS reference.
+    // What the host will actually be asked to load: the analyzer assembly's FCS reference. An
+    // assembly version carries the release numbers and no prerelease label, so `-mg.N` is off.
+    let hostRelease = hostFcs.Split('-')[0]
+
     let referencedFcs =
         Reflection.Assembly.Load("TestPrune.Analyzers").GetReferencedAssemblies()
         |> Array.filter (fun name -> name.Name = "FSharp.Compiler.Service")
         |> Array.map (fun name -> name.Version.ToString(3))
         |> Array.toList
 
-    test <@ referencedFcs = [ hostFcs ] @>
+    test <@ referencedFcs = [ hostRelease ] @>
