@@ -137,12 +137,14 @@ it names itself; "ours" has the patches applied and FCS `43.14.200-mg.2`.
 | Suite | Unpatched | Ours |
 |---|---|---|
 | `FSharpLint.Core.Tests` | 1016 passed, 2 failed, 1 skipped | 1018 passed, 1 skipped |
-| `FSharpLintAnalyzerShim.Tests` | 47 passed | not yet run to a result |
+| `FSharpLintAnalyzerShim.Tests` | 47 passed | 47 passed |
 
 The two unpatched failures are tests of elapsed time (`Performance of building syntax array`,
 `Performance of matching fuzzy matching hints`) on a loaded machine. No FSharpLint.Core test
 fails on our FCS. The shim's suite does not compile as it stands against FSharp.Analyzers.SDK
-0.43, which changed what `Client.RunAnalyzers` returns; one test needs a port.
+0.43, which changed what `Client.RunAnalyzers` returns, so one test was ported in a scratch copy
+for this run: it now reads each result's `Output`, and each finding's `Message`. The port belongs
+in the shim's repository when it moves to that SDK.
 
 ## A clean restore from the feed alone
 
