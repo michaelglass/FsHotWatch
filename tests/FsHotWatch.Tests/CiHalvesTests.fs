@@ -311,7 +311,8 @@ let private fakeMise =
 
 /// Run the script under `fakeMise` with a half that waits for the signal (it marks itself with
 /// `half-started`), run `sender` (a bash command, given the stand-in's pid) once it does, and
-/// return the sender's pid and everything the gate printed. `path` goes first on the gate's PATH.
+/// return the sender's pid and what the gate printed on stdout and on stderr, apart: the merge
+/// queue quotes the end of stderr only. `path` goes first on the gate's PATH.
 let private hangUpUnderMise (dir: string) (path: string) (confirm: string) (integration: string) sender =
     let start = ProcessStartInfo("bash")
     start.WorkingDirectory <- dir
@@ -340,7 +341,7 @@ let private hangUpUnderMise (dir: string) (path: string) (confirm: string) (inte
 
     try
         gate.WaitForExit()
-        sender.Id, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult()
+        sender.Id, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult()
     finally
         if not sender.HasExited then
             sender.Kill(entireProcessTree = true)
@@ -357,7 +358,7 @@ let private hangUpGroupAndStay (misePid: int) =
 [<Fact>]
 let ``a SIGHUP mise relays is traced to the process that sent it first`` () =
     withTempDir "ci-halves-sender" (fun dir ->
-        let sender, output =
+        let sender, output, _ =
             hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
 
         let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
@@ -366,6 +367,31 @@ let ``a SIGHUP mise relays is traced to the process that sent it first`` () =
             <@
                 summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
             @>)
+
+/// FSHW-98: the merge queue joins a gate's stdout and then its stderr and quotes the last 15 lines,
+/// so a sender named on stdout alone never reached the log sent back with a hung-up gate. The line
+/// must be on stderr whichever half the signal came in.
+[<Theory>]
+[<InlineData(true)>]
+[<InlineData(false)>]
+let ``the SIGHUP line is on stderr too, where the merge queue quotes it`` (duringConfirm: bool) =
+    withTempDir "ci-halves-sender-stderr" (fun dir ->
+        let confirm, integration =
+            if duringConfirm then
+                halfAwaitingHangUp, integrationThatRuns 151 0
+            else
+                "true", halfAwaitingHangUp
+
+        let sender, stdout, stderr =
+            hangUpUnderMise dir dir confirm integration hangUpGroupAndStay
+
+        let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+
+        let line =
+            $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}"
+
+        test <@ summaryOf "SIGHUP" stderr = [ line ] @>
+        test <@ summaryOf "SIGHUP" stdout = [ line ] @>)
 
 /// FSHW-93: both recorders once said `ready` through one pipe. Recorder 1 still holding it let the
 /// script stop waiting before recorder 2 was listening, and the SIGHUP was then blamed on the
@@ -379,7 +405,8 @@ let ``each recorder answers on its own pipe, so one that holds its pipe open can
         File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; exec sleep 60 ;; esac\nexit 1\n")
         File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
 
-        let _, output = hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
+        let _, output, _ =
+            hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
 
         test
             <@
@@ -389,7 +416,7 @@ let ``each recorder answers on its own pipe, so one that holds its pipe open can
 [<Fact>]
 let ``a SIGHUP during the confirm half names its sender and starts no integration half`` () =
     withTempDir "ci-halves-sender-confirm" (fun dir ->
-        let sender, output =
+        let sender, output, _ =
             hangUpUnderMise dir dir halfAwaitingHangUp (integrationThatRuns 151 0) hangUpGroupAndStay
 
         let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
@@ -416,7 +443,7 @@ let ``a sender that has gone by the time it is looked up is named by pid as exit
 
         File.SetUnixFileMode(ps, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
 
-        let sender, output =
+        let sender, output, _ =
             hangUpUnderMise dir dir "true" halfAwaitingHangUp (fun misePid -> $"kill -HUP -- -%d{misePid}")
 
         test <@ summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}, which had already exited" ] @>)
@@ -424,7 +451,7 @@ let ``a sender that has gone by the time it is looked up is named by pid as exit
 [<Fact>]
 let ``a SIGHUP sent to mise alone is named as relayed, not blamed on mise`` () =
     withTempDir "ci-halves-sender-relay" (fun dir ->
-        let _, output =
+        let _, output, _ =
             hangUpUnderMise dir dir "true" halfAwaitingHangUp (fun misePid -> $"kill -HUP %d{misePid}")
 
         let misePid = File.ReadAllText(Path.Combine(dir, "mise.pid")).Trim()
