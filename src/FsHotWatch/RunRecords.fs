@@ -541,23 +541,14 @@ let read (path: string) : RunRecord list =
     | :? IOException
     | :? UnauthorizedAccessException -> []
 
-/// Append one record to `path`, creating the directory. One write of one line, so
-/// concurrent writers in one workspace interleave whole lines. Returns the failure
-/// rather than throwing: a run must not fail because its record could not be written.
+/// Append one record to `path`, creating the directory. `AppendLine` writes the whole line
+/// at the file's end in one step, so concurrent writers in one workspace interleave whole
+/// lines (FSHW-72). Returns the failure rather than throwing: a run must not fail because
+/// its record could not be written.
 // MGA-ERROR-REPORT-001:ok — the failure is the returned `Error`; measurement is never
 // load-bearing for a verdict.
 let tryAppend (path: string) (record: RunRecord) : Result<unit, string> =
-    try
-        match Path.GetDirectoryName path with
-        | null
-        | "" -> ()
-        | dir -> Directory.CreateDirectory dir |> ignore
-
-        File.AppendAllText(path, toJsonLine record + "\n")
-        Ok()
-    with
-    | :? IOException as ex -> Error ex.Message
-    | :? UnauthorizedAccessException as ex -> Error ex.Message
+    AppendLine.tryAppend path (toJsonLine record)
 
 /// The records started at or after `since`, oldest first.
 let since (cutoff: DateTime) (records: RunRecord list) : RunRecord list =

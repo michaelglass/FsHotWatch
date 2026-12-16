@@ -363,6 +363,7 @@
     <Compile Include="IpcParsingTests.fs" />
     <Compile Include="CheckVerdictTests.fs" />
     <Compile Include="RunClaimTests.fs" />
+    <Compile Include="AppendLineTests.fs" />
     <Compile Include="RunRecordsTests.fs" />
     <Compile Include="RunRecordOfTests.fs" />
     <Compile Include="RunRecordsDaemonTests.fs" />
