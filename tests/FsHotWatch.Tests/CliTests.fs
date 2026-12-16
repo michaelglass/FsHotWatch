@@ -2410,6 +2410,21 @@ let ``executeCommand Format calls formatAll`` () =
     test <@ called @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``fshw format exits non-zero when the daemon refuses it`` () =
+    let ipc =
+        { fakeIpc () with
+            FormatAll =
+                fun _ ->
+                    async {
+                        return
+                            FsHotWatch.Ipc.CommandReply.toJson (
+                                FsHotWatch.Ipc.CommandReply.Refused "nothing was formatted"
+                            )
+                    } }
+
+    test <@ exec ipc (Format []) = 1 @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``executeCommand Check waits for scan and returns errors`` () =
     let mutable waitForScanCalled = false
     let mutable getStatusCalled = false

@@ -323,7 +323,8 @@ type DaemonRpcConfig =
         GetScanStatus: unit -> ScanProgress.Progress
         GetScanGeneration: unit -> int64
         TriggerBuild: unit -> Async<unit>
-        FormatAll: unit -> Async<string>
+        /// What a format pass did, or why it formatted nothing it could answer for.
+        FormatAll: unit -> Async<Result<string, string>>
         WaitForScanGeneration: int64 -> Task<unit>
         WaitForAllTerminal: TimeSpan -> Task<unit>
         /// Settle: return once the host owns no work, faulting with `TimeoutException`
@@ -950,7 +951,11 @@ type DaemonRpcTarget
         trackedTask "FormatAll" (fun _ ->
             task {
                 let! result = config.FormatAll() |> Async.StartAsTask
-                return CommandReply.toJson (CommandReply.Formatted result)
+
+                return
+                    match result with
+                    | Ok summary -> CommandReply.toJson (CommandReply.Formatted summary)
+                    | Result.Error reason -> CommandReply.toJson (CommandReply.Refused reason)
             })
 
 /// IPC server that listens on a named pipe and exposes plugin host methods via StreamJsonRpc.

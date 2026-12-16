@@ -692,9 +692,9 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
     let mutable generation = 0L
     let mutable completed: (int64 * DiscoverySnapshot) option = None
     let mutable pendingAttempts = 0
-    // Set by a daemon that is going to discover, until its first attempt begins or its
-    // startup scan ends without one. See `ExpectFirstDiscovery`.
-    let mutable firstDiscoveryExpected = false
+    // Held by a daemon that is going to discover, until its first attempt begins or its
+    // startup scan ends without one, when it resolves. See `ExpectFirstDiscovery`.
+    let mutable firstDiscoveryExpected: TaskCompletionSource option = None
     let mutable quiescence: TaskCompletionSource<unit> option = None
     // ADR-044: how `WithCurrent` publications ended. Written and read under `stateGate`.
     let mutable publications = ProjectModel.Publications.none
@@ -715,6 +715,11 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
             if place > announcementPublished then
                 announcementPublished <- place
                 announce observation)
+
+    // Called under `stateGate`; the waiters' continuations run elsewhere.
+    let endFirstDiscoveryExpectation () =
+        firstDiscoveryExpected |> Option.iter _.SetResult()
+        firstDiscoveryExpected <- None
 
     let waitForStableAdmission () : Task<int64 * DiscoverySnapshot option> =
         task {
@@ -768,7 +773,7 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
     /// treating it as an empty model.
     member _.Observation: ProjectModel.Observation =
         Locking.locked stateGate (fun () ->
-            if pendingAttempts > 0 || (firstDiscoveryExpected && completed.IsNone) then
+            if pendingAttempts > 0 || (firstDiscoveryExpected.IsSome && completed.IsNone) then
                 ProjectModel.Observation.Rediscovering generation
             else
                 match completed with
@@ -783,8 +788,10 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
     member _.ExpectFirstDiscovery() =
         let announcement =
             Locking.locked stateGate (fun () ->
-                if pendingAttempts = 0 && completed.IsNone && not firstDiscoveryExpected then
-                    firstDiscoveryExpected <- true
+                if pendingAttempts = 0 && completed.IsNone && firstDiscoveryExpected.IsNone then
+                    firstDiscoveryExpected <-
+                        Some(TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously))
+
                     Some(generation, issueAnnouncement ())
                 else
                     None)
@@ -797,8 +804,8 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
     member _.FirstDiscoveryNoLongerExpected() =
         let announcement =
             Locking.locked stateGate (fun () ->
-                if firstDiscoveryExpected then
-                    firstDiscoveryExpected <- false
+                if firstDiscoveryExpected.IsSome then
+                    endFirstDiscoveryExpectation ()
 
                     if pendingAttempts = 0 && completed.IsNone then
                         Some(issueAnnouncement ())
@@ -809,6 +816,14 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
 
         announcement
         |> Option.iter (fun place -> publishInOrder place ProjectModel.Observation.Unobserved)
+
+    /// Resolves once no first discovery is merely expected: its attempt has begun (wait for
+    /// that with `WaitForStableAdmission` or `Capture`), or the startup scan ended without one.
+    member _.WaitForFirstDiscoveryToBegin() : Task =
+        Locking.locked stateGate (fun () ->
+            match firstDiscoveryExpected with
+            | Some expected -> expected.Task
+            | None -> Task.CompletedTask)
 
     member _.WaitForCompletion() : Task<DiscoverySnapshot option> =
         task {
@@ -871,7 +886,7 @@ type internal DiscoveryCoordinator(?publish: ProjectModel.Observation -> unit) =
                 Locking.locked stateGate (fun () ->
                     generation <- generation + 1L
                     pendingAttempts <- pendingAttempts + 1
-                    firstDiscoveryExpected <- false
+                    endFirstDiscoveryExpectation ()
 
                     if pendingAttempts = 1 then
                         quiescence <-
@@ -1907,7 +1922,7 @@ type internal BatchContext =
 type private ChangeRequest =
     {
         Changes: FileChangeKind list
-        FormatReplies: TaskCompletionSource<string> list
+        FormatReplies: TaskCompletionSource<Result<string, string>> list
         /// Client requests that wake a daemon a VCS operation quieted (`VcsQuiet`).
         ClientRequests: VcsQuiet.ClientAsked list
         /// When the watcher reported the earliest change in this request.
@@ -1927,6 +1942,18 @@ let internal captureWaitLine (waited: TimeSpan) : string option =
         Some $"change batch waited %d{int64 waited.TotalMilliseconds}ms for the project model"
     else
         None
+
+/// The files `fshw format` offers the formatter, or why it has none to offer (FSHW-83).
+/// No files is an answer only under a completed discovery: one that has not completed, or
+/// that failed, leaves the same empty list as a workspace with nothing to format.
+let internal filesToFormat (model: ProjectModel.Observation) (registered: string list) : Result<string list, string> =
+    match registered, model with
+    | [], ProjectModel.Observation.Unavailable(_, ProjectModel.UnavailableReason.NoProjectsDiscovered) -> Ok []
+    | [], _ ->
+        match ProjectModel.failure (Logging.logPointer ()) model with
+        | Some why -> Result.Error $"nothing was formatted: no files were offered to the formatter. %s{why}"
+        | None -> Ok []
+    | files, _ -> Ok files
 
 /// The reply `fshw format` prints. It names the set that was offered, and the formatter
 /// that ran over it — or the reason none did. `formatted 0 files` on its own was the
@@ -3747,7 +3774,7 @@ type Daemon
         scanSignal: ScanSignal,
         _fcsSuppressedCodes: Set<int>,
         lifetime: CancellationTokenSource,
-        formatAllFn: (unit -> Async<string>) option,
+        formatAll: unit -> Async<Result<string, string>>,
         excludePatterns: string list,
         idleExitMin: IdleExit.IdleWindow option,
         idleExitSource: IdleExit.ThresholdSource,
@@ -4268,15 +4295,6 @@ type Daemon
                         if not files.IsEmpty then
                             host.EmitFileChanged(SourceChanged files)
                     }
-
-                let formatAll () =
-                    match formatAllFn with
-                    | Some fn -> fn ()
-                    | None ->
-                        async {
-                            let files = pipeline.GetAllRegisteredFiles() |> List.map AbsFilePath.value
-                            return renderFormatAll files (host.RunPreprocessors(files))
-                        }
 
                 let rerunPlugin (name: string) =
                     async {
@@ -6186,16 +6204,33 @@ module Daemon =
                                       Gate = gate }
                             | replies ->
                                 ct.ThrowIfCancellationRequested()
-                                let files = pipeline.GetAllRegisteredFiles() |> List.map AbsFilePath.value
-                                let run = host.RunPreprocessors(files)
-                                let rendered = renderFormatAll files run
+
+                                // Captured: a re-discovery clears the registered files
+                                // while it runs, so read beside one they can be none.
+                                let! offered =
+                                    discovery.Capture(fun (epoch, completed) ->
+                                        let model =
+                                            match completed with
+                                            | Some counts -> ProjectModel.ofCompleted epoch counts
+                                            | None -> ProjectModel.Observation.Unobserved
+
+                                        pipeline.GetAllRegisteredFiles()
+                                        |> List.map AbsFilePath.value
+                                        |> filesToFormat model)
+
+                                let answer, modified =
+                                    match offered with
+                                    | Ok files ->
+                                        let run = host.RunPreprocessors(files)
+                                        Ok(renderFormatAll files run), run.Modified
+                                    | Result.Error why -> Result.Error why, []
 
                                 for reply in replies do
-                                    reply.TrySetResult(rendered) |> ignore
+                                    reply.TrySetResult(answer) |> ignore
 
                                 return
                                     { Suppressed =
-                                        run.Modified
+                                        modified
                                         |> List.map (respellPathUnderRoot repoRoot watcherRoot)
                                         |> Set.ofList
                                         |> Set.union suppressed
@@ -6331,9 +6366,19 @@ module Daemon =
             let formatAllViaAgent () =
                 async {
                     let reply =
-                        TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
+                        TaskCompletionSource<Result<string, string>>(TaskCreationOptions.RunContinuationsAsynchronously)
 
                     try
+                        // A daemon serves before its startup scan discovers, and the scan
+                        // restores first. Waited for here, not in the worker, so the changes
+                        // queued meanwhile are not held behind it.
+                        let firstDiscovery = discovery.WaitForFirstDiscoveryToBegin()
+
+                        if not firstDiscovery.IsCompleted then
+                            Logging.info "daemon" "format request is waiting for the first project discovery"
+
+                        do! firstDiscovery.WaitAsync(lifetime.Token) |> Async.AwaitTask
+
                         // A zero delay flushes pending watcher input first, so formatting
                         // runs after the changes that preceded it.
                         let receipt =
@@ -6349,7 +6394,7 @@ module Daemon =
                         return! reply.Task |> Async.AwaitTask
                     with failure ->
                         Logging.error "daemon" $"format request failed: %O{failure}"
-                        return "format failed"
+                        return Result.Error $"format failed: %s{failure.GetBaseException().Message}"
                 }
 
             new Daemon(
@@ -6367,7 +6412,7 @@ module Daemon =
                 scanSignal,
                 fcsSuppressedCodes,
                 lifetime,
-                Some formatAllViaAgent,
+                formatAllViaAgent,
                 excludePatterns,
                 opts.IdleExitMin,
                 opts.IdleExitSource,

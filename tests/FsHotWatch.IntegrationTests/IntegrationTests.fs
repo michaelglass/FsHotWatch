@@ -2629,7 +2629,7 @@ let ``DaemonRpcTarget.GetStatus without IPC serializes all status variants`` () 
           GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle
           GetScanGeneration = fun () -> 0L
           TriggerBuild = fun () -> async { return () }
-          FormatAll = fun () -> async { return "formatted 0 files" }
+          FormatAll = fun () -> async { return Ok "formatted 0 files" }
           WaitForScanGeneration = fun _ -> System.Threading.Tasks.Task.FromResult(())
           WaitForAllTerminal = fun _ -> System.Threading.Tasks.Task.FromResult(())
           WaitForRest = fun _ -> System.Threading.Tasks.Task.FromResult(())

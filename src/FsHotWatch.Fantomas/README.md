@@ -95,6 +95,8 @@ an error naming the missing pin.
 # Format every registered file with the pinned tool. The reply names the set
 # and the formatter: `formatted 0 of 312 files — dotnet fantomas 7.0.5 (pinned
 # in .config/dotnet-tools.json)`, or `format refused — …` with the reason.
+# Asked of a daemon that has not discovered its projects yet, it waits for them; when
+# discovery failed and no file could be offered, it says so and exits 1.
 fshw format
 
 # Re-run the check plugin from a cleared cache over every registered file
