@@ -1,7 +1,8 @@
 name: Upstream FCS
 
 # Builds our FSharp.Compiler.Service (and FSharp.Core when it must ship) from the pin in
-# upstream-fcs/pin.json and publishes it to the static NuGet feed in michaelglass/nuget-feed,
+# upstream-fcs/pin.json, then the analyzer packages compiled against it (FSHW-60), and
+# publishes them together to the static NuGet feed in michaelglass/nuget-feed,
 # served by GitHub Pages at https://michaelglass.github.io/nuget-feed/index.json (FSHW-59).
 # docs/upstream-fcs.md records what the build carries.
 
@@ -10,6 +11,8 @@ on:
     paths:
       - upstream-fcs/**
       - scripts/upstream-fcs.sh
+      - scripts/upstream-analyzers.sh
+      - scripts/upstream-analyzers-check.sh
       - .github/workflows/upstream-fcs.yml
   workflow_dispatch:
 
@@ -35,6 +38,12 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends libxml2-utils
       - name: Build FCS at the pin
         run: scripts/upstream-fcs.sh "$RUNNER_TEMP/fsharp" out
+      # After FCS, whose build picks its own SDK.
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build the analyzer packages against that FCS
+        run: scripts/upstream-analyzers.sh "$RUNNER_TEMP/analyzers" out
       - name: Keep the build's logs
         if: always()
         run: |
@@ -47,7 +56,7 @@ jobs:
           path: out/
       - name: Build time
         run: >-
-          jq -r '"built in \(.seconds / 60 | floor)m \(.seconds % 60)s: \(.shipped | join(", "))"' out/build-result.json >>"$GITHUB_STEP_SUMMARY"
+          jq -r '"FCS built in \(.seconds / 60 | floor)m \(.seconds % 60)s; shipped: \(.shipped | join(", "))"' out/build-result.json >>"$GITHUB_STEP_SUMMARY"
 
   publish:
     needs: build
@@ -96,21 +105,37 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
         with:
           name: upstream-fcs
           path: out
-      - name: Wait for Pages to serve the package
+      - name: Wait for Pages to serve the packages
         run: |
-          version="$(jq -r '.shipped[] | select(startswith("FSharp.Compiler.Service ")) | split(" ")[1]' out/build-result.json)"
-          echo "FCS_VERSION=$version" >>"$GITHUB_ENV"
-          url="${FEED_URL%index.json}flatcontainer/fsharp.compiler.service/index.json"
-          for _ in $(seq 60); do
-            if curl -fsS "$url" | jq -e --arg v "$version" '.versions | index($v)' >/dev/null; then exit 0; fi
-            sleep 10
-          done
-          echo "$url never listed $version" >&2
-          exit 1
+          shipped() { jq -er --arg id "$1" '.shipped[] | select(startswith($id + " ")) | split(" ")[1]' out/build-result.json; }
+          fcs="$(shipped FSharp.Compiler.Service)"
+          sdk="$(shipped FSharp.Analyzers.SDK)"
+          gresearch="$(shipped G-Research.FSharp.Analyzers)"
+          shim="$(shipped FSharpLintAnalyzerShim)"
+          {
+            echo "FCS_VERSION=$fcs"
+            echo "SDK_VERSION=$sdk"
+            echo "GRESEARCH_VERSION=$gresearch"
+            echo "SHIM_VERSION=$shim"
+          } >>"$GITHUB_ENV"
+          served() { # <lowercase package id> <version>
+            local url="${FEED_URL%index.json}flatcontainer/$1/index.json"
+            for _ in $(seq 60); do
+              if curl -fsS "$url" | jq -e --arg v "$2" '.versions | index($v)' >/dev/null; then return 0; fi
+              sleep 10
+            done
+            echo "$url never listed $2" >&2
+            return 1
+          }
+          served fsharp.compiler.service "$fcs"
+          served fsharp.analyzers.sdk "$sdk"
+          served g-research.fsharp.analyzers "$gresearch"
+          served fsharplintanalyzershim "$shim"
       - name: Clean restore from the feed alone
         run: |
           docker run --rm -e FCS_VERSION -e FEED_URL mcr.microsoft.com/dotnet/sdk:10.0 bash -euo pipefail -c '
@@ -135,3 +160,11 @@ jobs:
             dotnet restore restore.csproj --configfile nuget.config --packages /restore/packages
             ls /restore/packages
           '
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      # The published packages, restored from the feed, loaded and run on the published FCS.
+      - name: Run the analyzers from the feed
+        run: >-
+          scripts/upstream-analyzers-check.sh "$FEED_URL" "$RUNNER_TEMP/analyzer-check"
+          "$FCS_VERSION" "$SDK_VERSION" "$GRESEARCH_VERSION" "$SHIM_VERSION"

@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Built by scripts/upstream-analyzers-check.sh from a copy outside this repository, with the
+       package versions and the source it restores them from; not part of any solution here. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <NuGetAudit>false</NuGetAudit>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.fs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- FSharp.Core is whichever one FCS depends on. -->
+    <PackageReference Include="FSharp.Compiler.Service" Version="[$(FcsVersion)]" />
+    <PackageReference Include="FSharp.Analyzers.SDK" Version="[$(AnalyzersSdkVersion)]" />
+    <!-- The analyzers are loaded from their package folders, as a host loads them, and never
+         referenced by the host itself. -->
+    <PackageReference Include="G-Research.FSharp.Analyzers" Version="[$(GResearchVersion)]" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="FSharpLintAnalyzerShim" Version="[$(ShimVersion)]" ExcludeAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+  <!-- The package paths exist only after restore's generated props, hence a target. -->
+  <Target Name="NameAnalyzerFolders" BeforeTargets="GetAssemblyAttributes;CoreGenerateAssemblyInfo">
+    <ItemGroup>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>G-Research.FSharp.Analyzers</_Parameter1>
+        <_Parameter2>$(PkgG-Research_FSharp_Analyzers)/analyzers/dotnet/fs</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>FSharpLintAnalyzerShim</_Parameter1>
+        <_Parameter2>$(PkgFSharpLintAnalyzerShim)/lib/net10.0</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+</Project>

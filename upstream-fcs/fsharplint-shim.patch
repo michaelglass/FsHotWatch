@@ -1,0 +1,40 @@
+diff --git i/FSharpLintAnalyzerShim.fsproj w/FSharpLintAnalyzerShim.fsproj
+index d89a7a6..c460081 100644
+--- i/FSharpLintAnalyzerShim.fsproj
++++ w/FSharpLintAnalyzerShim.fsproj
+@@ -7,7 +7,7 @@
+ 
+     <!-- Package metadata -->
+     <PackageId>FSharpLintAnalyzerShim</PackageId>
+-    <Version>0.6.0-alpha.1</Version>
++    <Version>$(ShimVersion)</Version>
+     <Authors>Michael Glass</Authors>
+     <Description>FSharpLint rules exposed as an FSharp.Analyzers.SDK CliAnalyzer</Description>
+     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
+@@ -27,10 +27,10 @@
+     <Compile Include="LintAnalyzer.fs" />
+   </ItemGroup>
+   <ItemGroup>
+-    <PackageReference Include="FSharp.Analyzers.SDK" Version="0.39.0" />
++    <PackageReference Include="FSharp.Analyzers.SDK" Version="[$(AnalyzersSdkVersion)]" />
+     <!-- Match the SDK host cohort; analyzer loading checks the SDK minor version. -->
+-    <PackageReference Include="FSharp.Compiler.Service" Version="43.12.400" />
+-    <PackageReference Update="FSharp.Core" Version="10.1.400" />
++    <PackageReference Include="FSharp.Compiler.Service" Version="[$(FcsVersion)]" />
++    <PackageReference Update="FSharp.Core" Version="$(FSharpCoreVersion)" />
+     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.303" PrivateAssets="All" />
+   </ItemGroup>
+   <ItemGroup>
+diff --git i/LintAnalyzer.fs w/LintAnalyzer.fs
+index 8334466..79fd4fc 100644
+--- i/LintAnalyzer.fs
++++ w/LintAnalyzer.fs
+@@ -14,7 +14,7 @@ do ()
+ /// The FCS major.minor line this shim is compiled against (see fsproj FCS pin).
+ /// FSharpLint.Core's AST-typed surface is binary-coupled to this line, so an
+ /// analyzer host loading a different FCS minor version cannot run the shim.
+-let internal expectedFcsMajorMinor = (43, 12)
++let internal expectedFcsMajorMinor = (43, 14)
+ 
+ /// Pure check: given the FCS assembly version a host actually loaded, return the
+ /// diagnostics to surface when its major.minor differs from the line the shim was
