@@ -84,6 +84,8 @@ All notable changes to FsHotWatch packages are documented here.
 - **These packages are not on nuget.org.** A project that references a FsHotWatch or TestPrune
   library needs `https://michaelglass.github.io/nuget-feed/index.json` as a source too; see
   `docs/upstream-fcs.md`.
+- The libraries reference FSharp.Core 11, so `dotnet fsi` of the .NET 10 SDK, which runs on
+  FSharp.Core 10, cannot load them with `#r`.
 - A warm checker no longer reports a code the file's own `#nowarn` silences
   (dotnet/fsharp#20978), and no longer reports a type as incompatible with itself after it
   releases an upstream file's entry (dotnet/fsharp#20643).

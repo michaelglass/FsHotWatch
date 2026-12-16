@@ -129,6 +129,21 @@ loaded 1 analyzer(s) from …/fsharplintanalyzershim/0.6.0-alpha.1.fcs.43.14.200
 findings: ["FL0039"]
 ```
 
+## The lint suites on this FCS
+
+Run on 2026-12-16 (macOS, arm64) at the commits the pin names. "Unpatched" is the source on the FCS
+it names itself; "ours" has the patches applied and FCS `43.14.200-mg.2`.
+
+| Suite | Unpatched | Ours |
+|---|---|---|
+| `FSharpLint.Core.Tests` | 1016 passed, 2 failed, 1 skipped | 1018 passed, 1 skipped |
+| `FSharpLintAnalyzerShim.Tests` | 47 passed | not yet run to a result |
+
+The two unpatched failures are tests of elapsed time (`Performance of building syntax array`,
+`Performance of matching fuzzy matching hints`) on a loaded machine. No FSharpLint.Core test
+fails on our FCS. The shim's suite does not compile as it stands against FSharp.Analyzers.SDK
+0.43, which changed what `Client.RunAnalyzers` returns; one test needs a port.
+
 ## A clean restore from the feed alone
 
 The `verify` job of [run 49433551974 (attempt 2)](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) restored FCS in a fresh

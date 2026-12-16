@@ -14,6 +14,10 @@
 
     <!-- NU1608: a package may pin an exact FCS or FSharp.Core other than the exact pins here (Directory.Packages.props; ToolchainPinTests). -->
     <NoWarn>$(NoWarn);NU1608</NoWarn>
+
+    <!-- NU5104: the TestPrune packages have stable versions and depend on our FCS, whose `-mg.N`
+         label makes it a prerelease on purpose (docs/upstream-fcs.md). -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
   </PropertyGroup>
 
   <!-- Package versions live in Directory.Packages.props (Central Package Management), including
