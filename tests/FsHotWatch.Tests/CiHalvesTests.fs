@@ -23,17 +23,32 @@ open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
 open FsHotWatch.Tests.TestHelpers
 
+/// Start info for `bash <arguments>` with SIGHUP at its default action, whatever the test host
+/// inherited. fshw starts its daemon through `nohup` (DetachedLaunch), so under the daemon the host
+/// and all it starts can ignore SIGHUP, and bash cannot trap a signal ignored when it started: the
+/// script then outlives every hang-up these tests send (FSHW-94). Perl resets it and becomes bash,
+/// keeping the pid; bash has no way to do it itself.
+let private bashThatCanHangUp (arguments: string list) =
+    let start = ProcessStartInfo("perl")
+    start.UseShellExecute <- false
+    start.ArgumentList.Add "-e"
+    start.ArgumentList.Add "$SIG{HUP} = 'DEFAULT'; exec @ARGV or die \"exec: $!\""
+    start.ArgumentList.Add "bash"
+    List.iter start.ArgumentList.Add arguments
+    start
+
 /// Run the script in `dir` with the three commands; the exit code and everything it printed.
 let private runHalvesStopping (dir: string) (confirm: string) (integration: string) (stop: string) =
-    let start = ProcessStartInfo("bash")
+    let start =
+        bashThatCanHangUp
+            [ Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+              confirm
+              integration
+              stop ]
+
     start.WorkingDirectory <- dir
-    start.UseShellExecute <- false
     start.RedirectStandardOutput <- true
     start.RedirectStandardError <- true
-    start.ArgumentList.Add(Path.Combine(repoRoot (), "scripts", "ci-halves.sh"))
-    start.ArgumentList.Add confirm
-    start.ArgumentList.Add integration
-    start.ArgumentList.Add stop
     use child = Process.Start start
     let stdout = child.StandardOutput.ReadToEndAsync()
     let stderr = child.StandardError.ReadToEndAsync()
@@ -255,6 +270,21 @@ let ``a pid file naming a process that is gone stops nothing`` () =
 /// with no summary line: a red naming no failing step.
 let private hangUpScriptAndHalf = "kill -HUP $PPID; kill -HUP $$"
 
+/// FSHW-94: the nightly replay runs this suite under fshw's daemon, where SIGHUP arrives ignored.
+/// An ordinary test run never does, so this test ignores it itself before starting the bash.
+[<Fact>]
+let ``a script started where SIGHUP is ignored can still be hung up`` () =
+    let start = bashThatCanHangUp [ "-c"; "kill -HUP $$; exit 0" ]
+    let launch = List.ofSeq start.ArgumentList
+    let ignoring = ProcessStartInfo("bash", UseShellExecute = false)
+
+    [ "-c"; "trap '' HUP; exec \"$@\""; "ignoring"; start.FileName ] @ launch
+    |> List.iter ignoring.ArgumentList.Add
+
+    use child = Process.Start ignoring
+    child.WaitForExit()
+    test <@ child.ExitCode = 129 @>
+
 [<Fact>]
 let ``a SIGHUP that ends the integration half is named as an infrastructure failure, not a red suite`` () =
     withTempDir "ci-halves-hangup" (fun dir ->
@@ -313,13 +343,12 @@ let private fakeMise =
 /// `half-started`), run `sender` (a bash command, given the stand-in's pid) once it does, and
 /// return the sender's pid and everything the gate printed. `path` goes first on the gate's PATH.
 let private hangUpUnderMise (dir: string) (path: string) (confirm: string) (integration: string) sender =
-    let start = ProcessStartInfo("bash")
+    let start =
+        bashThatCanHangUp [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise & wait $!" ]
+
     start.WorkingDirectory <- dir
-    start.UseShellExecute <- false
     start.RedirectStandardOutput <- true
     start.RedirectStandardError <- true
-    start.ArgumentList.Add "-c"
-    start.ArgumentList.Add "set -m; bash -c \"$FAKE_MISE\" fake-mise & wait $!"
     start.Environment["FAKE_MISE"] <- fakeMise
     start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
     start.Environment["CONFIRM"] <- confirm
