@@ -185,6 +185,43 @@ let ``records are appended as lines and read back oldest first`` () =
             Directory.Delete(dir, true)
 
 [<Fact>]
+let ``two concurrent writers of records over 4 KB leave every record whole`` () =
+    let dir = FsHotWatch.TestRoots.TestRoot.freshPath "fshw-runs-concurrent"
+    let path = Path.Combine(dir, ".fshw", "runs.jsonl")
+    let perWriter = 200
+
+    // The writers' records differ in length, so a write over another's bytes cannot
+    // happen to leave two whole lines.
+    let recordsOf (writer: string) (padding: int) =
+        [ for i in 1..perWriter ->
+              RunRecord.Finished
+                  { green with
+                      RunId = $"%s{writer}-%d{i}"
+                      Workspace = "/" + String('w', padding) } ]
+
+    let first = recordsOf "first" 5000
+    let second = recordsOf "second" 9000
+
+    let failures =
+        [| first; second |]
+        |> Array.Parallel.collect (List.map (tryAppend path) >> List.filter Result.isError >> Array.ofList)
+        |> List.ofArray
+
+    // Compared as counts and ids, so a failure does not print megabytes of padding.
+    let lineCount = File.ReadAllLines(path).Length
+    let found = read path
+    let foundCount = found.Length
+
+    let damagedOrLost =
+        Set.difference (Set.ofList (first @ second)) (Set.ofList found)
+        |> Set.toList
+        |> List.map RunRecord.runId
+
+    test <@ List.isEmpty failures @>
+    test <@ List.isEmpty damagedOrLost @>
+    test <@ (lineCount, foundCount) = (2 * perWriter, 2 * perWriter) @>
+
+[<Fact>]
 let ``a missing record file is no runs`` () =
     let missing =
         Path.Combine(FsHotWatch.TestRoots.TestRoot.freshPath "fshw-runs-missing", "runs.jsonl")
