@@ -2815,6 +2815,11 @@
       "branch": 45,
       "reason": "New file (AUTOMATION-2043). First floor from the macOS full-suite run of mise run ci on 2026-11-30 (run 5434c6b5): measured line=83.3%, branch=50.0% (23/46), before the outcome-and-scope wording test was added. Set a few points under the measurement; raise it from the next run. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
     },
+    "AppendLine.fs": {
+      "line": 95,
+      "branch": 90,
+      "reason": "New file (FSHW-72). First floor measured on macOS on 2026-12-16 from AppendLineTests, RunRecordsTests and BuildTimingsTests alone: line=100% (28/28), branch=100% (10/10); a full run can only cover more. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    },
     "BuildTimings.fs": {
       "line": 90,
       "branch": 58,
