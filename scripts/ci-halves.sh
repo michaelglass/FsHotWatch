@@ -43,6 +43,13 @@
 #   ci: daemon       stopped the fshw daemon (pid P) left running on this workspace
 #   ci: daemon       could not stop the fshw daemon (pid P) left running on this workspace: <why>
 #
+# and, only when a SIGHUP reached the gate, one of
+#
+#   ci: SIGHUP       sent by pid P: <its command>
+#   ci: SIGHUP       sent by pid P, which had already exited
+#   ci: SIGHUP       relayed by pid M: <mise's command> — signalled alone, by a process the gate cannot see
+#   ci: SIGHUP       sender not recorded: no process group the gate watches was signalled
+#
 # "Reused" is the rule `fshw` itself applies (AgentEnvelope.reusedBy): the verdict on disk was
 # produced before this confirm started. The confirm fast path leaves verdict.json byte-identical,
 # so a verdict stamped earlier is the earlier run's; one stamped at or after the start is this
@@ -51,16 +58,24 @@
 # The SIGHUP line (FSHW-41): mise runs this script in a process group of its own and passes a
 # SIGHUP it receives on to that whole group, so the signal ends the integration half and this
 # script together. Two gates died so, after a finished confirm, and the log named no failing
-# step. From the end of the confirm half the script therefore outlives a SIGHUP long enough to
-# print its summary. A half that completes anyway keeps its own result, and so does one whose
+# step. The script therefore outlives a SIGHUP long enough to print its summary. One that comes
+# before the confirm half has ended starts no integration half, which nobody waits for: the
+# script names the sender and ends by SIGHUP. Later, a half that completes anyway keeps its own result, and so does one whose
 # summary counts failed tests; a half the signal ended is an infrastructure failure, and the
 # script then ends by SIGHUP itself, so mise still prints "killed by SIGHUP", the words the
 # factory reads to tell a killed check from a red one.
 #
+# The sender (FSHW-80): the kernel tells a signalled process who signalled it, and nobody else,
+# so scripts/record-sighup.pl waits in two process groups. In this script's own group it sees who
+# signalled the task, which is mise when mise relayed the signal. In mise's group it receives
+# whatever is sent to that group, so it sees the sender mise was signalled by. A SIGHUP sent to
+# mise's pid alone reaches only mise, which does not say who sent it: the line then names the
+# relay and says so.
+#
 # Exit: 0 only when the confirm half exited 0 with a verdict AND the integration half exited 0
 # having reported tests. Otherwise the confirm half's non-zero exit, else the integration
 # half's, else 1; by SIGHUP (129) when the confirm half is fine and the signal ended the
-# integration half. CiHalvesTests drives every case with faked commands.
+# integration half, or came before the confirm half ended. CiHalvesTests drives every case with faked commands.
 set -u
 
 if [ $# -ne 3 ]; then
@@ -73,6 +88,69 @@ integration_cmd=$2
 stop_cmd=$3
 verdict=.fshw/verdict.json
 pidfile=.fshw/daemon.pid
+
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/ci-halves.XXXXXX")
+recorders=
+trap 'kill $recorders 2>/dev/null; rm -rf "$scratch"' EXIT
+
+# A trapped signal is back at its default in the halves' own processes.
+hung_up=0
+trap 'hung_up=1' HUP
+
+# Start a recorder in process group $1, writing to $2, and wait until it is listening. The read
+# ends at once when the recorder could not start, and the gate runs without it.
+record_sighup() {
+  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" >"$scratch/ready" 2>/dev/null </dev/null &
+  recorders="$recorders $!"
+  read -r _ <"$scratch/ready"
+}
+
+ps_field() { ps -o "$1=" -p "$2" 2>/dev/null | tr -d '[:space:]'; }
+
+# mise is the parent of the process that leads this script's group.
+own_group=$(ps_field pgid $$)
+relay_pid=$(ps_field ppid "${own_group:-$$}")
+relay_group=$(ps_field pgid "${relay_pid:-$$}")
+mkfifo "$scratch/ready"
+if [ -n "$own_group" ]; then record_sighup "$own_group" "$scratch/own"; fi
+if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
+  record_sighup "$relay_group" "$scratch/relay"
+fi
+
+# Who sent the SIGHUP. Ending the recorders first lets a lookup in progress finish.
+sighup_line() {
+  local pid sender
+  kill $recorders 2>/dev/null
+  wait $recorders 2>/dev/null
+  recorders=
+  if [ -s "$scratch/relay" ]; then
+    { read -r pid; read -r sender; } <"$scratch/relay"
+    echo "ci: SIGHUP       sent by $sender"
+  elif [ -s "$scratch/own" ]; then
+    { read -r pid; read -r sender; } <"$scratch/own"
+    if [ "$pid" = "$relay_pid" ]; then
+      echo "ci: SIGHUP       relayed by $sender — signalled alone, by a process the gate cannot see"
+    else
+      echo "ci: SIGHUP       sent by $sender"
+    fi
+  else
+    echo "ci: SIGHUP       sender not recorded: no process group the gate watches was signalled"
+  fi
+}
+
+end_by_sighup() {
+  trap - HUP
+  kill -HUP $$
+}
+
+# Before the integration half: a hung-up gate names the sender and stops here.
+stop_if_hung_up() {
+  if [ "$hung_up" -eq 1 ]; then
+    echo
+    sighup_line
+    end_by_sighup
+  fi
+}
 
 # The pid of the daemon registered on this workspace when that process is running; empty
 # otherwise. The pid file holds one positive integer (PidFile.parse); anything else names none.
@@ -98,18 +176,13 @@ if [ -n "$daemon_pid" ]; then
   fi
 fi
 
+stop_if_hung_up
 started=$(date -u +%s)
 bash -c "$confirm_cmd"
 confirm_rc=$?
+stop_if_hung_up
 
-# Only from here on: a SIGHUP during the confirm half still ends the script at once, rather than
-# starting an integration half nobody waits for. A trapped signal is back at its default in the
-# half's own processes.
-hung_up=0
-trap 'hung_up=1' HUP
-
-output=$(mktemp "${TMPDIR:-/tmp}/ci-halves.XXXXXX")
-trap 'rm -f "$output"' EXIT
+output=$scratch/integration
 # The status is read from $? under pipefail, never PIPESTATUS: bash restores $? after a trap runs
 # but leaves PIPESTATUS the trap's own, so a half the SIGHUP ended would read as exit 0.
 set -o pipefail
@@ -181,12 +254,12 @@ echo
 if [ -n "$daemon_line" ]; then echo "ci: daemon       $daemon_line"; fi
 echo "ci: confirm      $confirm_line"
 echo "ci: integration  $integration_line"
+if [ "$hung_up" -eq 1 ]; then sighup_line; fi
 
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_ok" -eq 1 ]; then exit 0; fi
 if [ "$confirm_rc" -ne 0 ]; then exit "$confirm_rc"; fi
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_hung_up" -eq 1 ]; then
-  trap - HUP
-  kill -HUP $$
+  end_by_sighup
 fi
 if [ "$integration_rc" -ne 0 ]; then exit "$integration_rc"; fi
 exit 1
