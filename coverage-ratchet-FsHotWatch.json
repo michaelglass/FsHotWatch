@@ -2820,6 +2820,11 @@
       "branch": 90,
       "reason": "New file (FSHW-72). First floor measured on macOS on 2026-12-16 from AppendLineTests, RunRecordsTests and BuildTimingsTests alone: line=100% (28/28), branch=100% (10/10); a full run can only cover more. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
     },
+    "StaleArtifacts.fs": {
+      "line": 95,
+      "branch": 90,
+      "reason": "New file (FSHW-95). First floor measured on macOS on 2026-12-16 from the nine test classes the change touches: line=100% (20/20), branch=100% (14/14); a full run can only cover more. Set a few points under the measurement. No platform: covers Linux until a Linux CI run measures it; refresh from CI, never from a dev box."
+    },
     "BuildTimings.fs": {
       "line": 90,
       "branch": 58,

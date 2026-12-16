@@ -8,36 +8,8 @@ open FsHotWatch.Logging
 open FsHotWatch.ProcessHelper
 open FsHotWatch.Lifecycle
 open FsHotWatch.PluginFramework
+open FsHotWatch.StaleArtifacts
 open FsHotWatch.StringHelpers
-
-/// Why a project's compiled artifact is considered stale after a "successful"
-/// build. Detected by post-build verification — either the DLL never appeared
-/// on disk, or the DLL's mtime is older than the newest source file.
-type StaleReason =
-    | DllMissing of dllPath: string
-    | DllOlderThanSources of dllTime: DateTime * srcTime: DateTime
-    /// A dependency assembly the build is responsible for copying into a consumer
-    /// project's output directory matches NO output of the producing project on size
-    /// AND mtime — which is precisely MSBuild's own `SkipUnchangedFiles` predicate, so
-    /// the next real build will re-emit it and a stored `built N projects` that never
-    /// ran is a claim about work still outstanding.
-    ///
-    /// The class the stale-copy wedge is actually made of, and the one the plugin
-    /// could not see: the compile checks above ask about a project's OWN assembly, and
-    /// a working-copy flip refreshes `src/**` outputs while every test project's COPY of
-    /// them is left behind. Reachable from here since the rule moved into core's
-    /// `OutputCopyFreshness`.
-    | CopyPendingFromOrigin of origin: string * copy: string
-    /// A project's published reference assembly (`obj/<cfg>/<tfm>/ref/X.dll`, what its
-    /// dependents compile against) holds other bytes than the one the compiler last wrote
-    /// (`refint/X.dll`): `CopyRefAssembly` skipped the copy because the MVIDs matched, which
-    /// the F# compiler's signature hash allows across a real API change
-    /// (`RefAssemblyFreshness`). Every dependent compiled since was checked against an
-    /// API that no longer exists.
-    | RefAssemblyStale of intermediate: string * published: string
-
-type StaleArtifact =
-    { Project: string; Reason: StaleReason }
 
 type BuildOutcome =
     /// `rebuilt` is how many of the projects the output names this build re-emitted,
@@ -154,8 +126,9 @@ type BuildMsg =
 let internal classifyBuildMsg (summary: BuildOutcome -> ErrorEntry list -> string) (message: BuildMsg) =
     match message with
     | BuildDone(BuildPassed _, _, _) -> Ready
-    | BuildDone(outcome, entries, _) -> Invalid(summary outcome entries)
-    | ForceRebuildRequested -> Invalid "a build worker returned a command instead of a build outcome"
+    | BuildDone(BuildArtifactsStale(stale, _), _, _) -> Invalid(Unusable.StaleOutputs stale)
+    | BuildDone(BuildOutputFailed _ as outcome, entries, _) -> Invalid(Unusable.Failed(summary outcome entries))
+    | ForceRebuildRequested -> Invalid(Unusable.Failed "a build worker returned a command instead of a build outcome")
 
 /// Diagnostic for the "MSBuild exited non-zero but produced no parseable
 /// diagnostics" failure mode (typically a bail during evaluation/restore).
@@ -510,7 +483,7 @@ type internal ArtifactExamination =
 /// guard and this is its temporal complement.
 /// See docs/adr-008-mtime-is-not-a-content-oracle.md.
 ///
-/// It is right only over AUTHORED sources, which is `GetMaxSourceMtime`'s contract and
+/// It is right only over AUTHORED sources, which is `GetNewestSource`'s contract and
 /// not a free property of MSBuild's compile-item list: that list includes generated
 /// files under `obj/` which every design-time evaluation restamps, and a restamp is not
 /// an edit.
@@ -527,13 +500,13 @@ let internal examineArtifact
             { Project = stem
               Reason = DllMissing dllPath }
     | Some dllPath ->
-        let dllTime = File.GetLastWriteTimeUtc dllPath
+        let dll = StampedFile.read dllPath
 
-        match graph.GetMaxSourceMtime(proj) with
-        | Some srcTime when dllTime < srcTime ->
+        match graph.GetNewestSource(proj) with
+        | Some source when dll.WrittenAt < source.WrittenAt ->
             ExaminedStale
                 { Project = stem
-                  Reason = DllOlderThanSources(dllTime, srcTime) }
+                  Reason = DllOlderThanSource(dll, source) }
         | Some _ -> ExaminedFresh
         | None -> NotExamined(NoSourceToCompare stem)
 
@@ -1460,14 +1433,15 @@ let internal createArmedWith
 
     let copyFinding (pair: FsHotWatch.OutputCopyFreshness.CopyPair) : StaleArtifact =
         { Project = pair.Consumer
-          Reason = CopyPendingFromOrigin(pair.PrimaryOrigin, pair.Copy) }
+          Reason =
+            CopyPendingFromOrigin(StampedFile.read pair.PrimaryOrigin, pair.OtherOrigins, StampedFile.read pair.Copy) }
 
     let pendingCopyFindings () : StaleArtifact list =
         pendingCopies () |> List.map copyFinding
 
     let refFinding (pair: FsHotWatch.RefAssemblyFreshness.RefPair) : StaleArtifact =
         { Project = pair.Project
-          Reason = RefAssemblyStale(pair.Intermediate, pair.Published) }
+          Reason = RefAssemblyStale(StampedFile.read pair.Intermediate, StampedFile.read pair.Published) }
 
     /// The projects' published reference assemblies that are not what the compiler last
     /// wrote. Stat-first, so a lookup reads file bodies only for a project whose `refint`
@@ -1620,20 +1594,7 @@ let internal createArmedWith
     let depNames = dependsOn |> Set.ofList
     let allDepsSatisfied deps = Set.isSubset depNames deps
 
-    /// Phrase a single stale-artifact case for human-readable diagnostics.
-    /// Worker-side so cache replay reproduces the same message verbatim.
-    let formatStaleArtifact (s: StaleArtifact) : string =
-        match s.Reason with
-        | DllMissing path -> $"%s{s.Project}: DLL missing at %s{path}"
-        | DllOlderThanSources(dllTime, srcTime) ->
-            sprintf "%s: DLL %O older than newest source %O" s.Project dllTime srcTime
-        | CopyPendingFromOrigin(origin, copy) ->
-            $"%s{s.Project}: %s{origin} has not been copied to %s{copy} — the build still owes that copy"
-        | RefAssemblyStale(intermediate, published) ->
-            $"%s{s.Project}: the reference assembly dependents compile against (%s{published}) is not the \
-              one the compiler wrote (%s{intermediate})"
-
-    /// The same stale-artifact list phrased as a cache-BYPASS diagnostic.
+    /// A stale-artifact list phrased as a cache-BYPASS diagnostic.
     ///
     /// Distinct from `staleDiagnostic`, which condemns a build that just RAN. This one
     /// explains why no stored result was served, and it says the recovery out loud:
@@ -1644,7 +1605,7 @@ let internal createArmedWith
     let replayBypassDiagnostic (stale: StaleArtifact list) : string =
         "Build cache bypassed: a stored result may not be replayed over outputs it no\n"
         + "longer describes. Rebuilding now — no daemon restart is needed.\n\n"
-        + (stale |> List.map formatStaleArtifact |> String.concat "\n")
+        + FsHotWatch.StaleArtifacts.describeAll stale
 
     /// Wrap a stale-artifact list in a "MSBuild lied" diagnostic suitable for
     /// the error ledger / BuildFailed payload.
@@ -1663,10 +1624,10 @@ let internal createArmedWith
             else
                 ""
 
-        "Build subprocess reported success but post-build verification\n"
-        + "found stale artifacts (MSBuild incremental cache likely lied).\n"
-        + "Re-run with `dotnet build --no-incremental` (or delete bin/ and obj/).\n\n"
-        + (stale |> List.map formatStaleArtifact |> String.concat "\n")
+        $"The build reported success but left %d{stale.Length} stale artifact(s):\n"
+        + FsHotWatch.StaleArtifacts.describeAll stale
+        + "\n\nCompile the named projects, then run the command again. A project that this build command does not \
+           build has to be compiled by the command that does. If one stays stale, delete its bin/ and obj/."
         + whyNotRepaired
 
     /// The one-line human verdict for each outcome. Pure, shared by the async
@@ -1676,7 +1637,9 @@ let internal createArmedWith
     let buildSummary (outcome: BuildOutcome) (entries: ErrorEntry list) : string =
         match outcome with
         | BuildPassed(out, rebuilt) -> describeBuildPassed out rebuilt
-        | BuildArtifactsStale(stale, _) -> $"build failed: %d{stale.Length} stale artifacts"
+        | BuildArtifactsStale(stale, _) ->
+            let projects = stale |> List.map _.Project |> List.distinct |> String.concat ", "
+            $"build failed: %d{stale.Length} stale artifacts (%s{projects})"
         | BuildOutputFailed _ ->
             let errCount =
                 entries
@@ -1700,9 +1663,7 @@ let internal createArmedWith
         match outcome with
         | BuildPassed _ -> ctx.Log(buildSummary outcome entries)
         | BuildArtifactsStale(stale, _) ->
-            // Per-project detail, not just the count: an intermittent stale-artifact
-            // failure otherwise surfaces only as "build failed: 1 stale artifacts",
-            // with no way to tell which project.
+            // Each artifact by path and time, not just the count in the summary.
             ctx.Log(staleDiagnostic stale)
             error "build" (staleDiagnostic stale)
         | BuildOutputFailed _ -> ()
@@ -2266,12 +2227,7 @@ let internal createArmedWith
                         ctx.ReportErrors "<build>" (entry :: entries)
                         ctx.EmitBuildCompleted(BuildFailed [ detail ])
 
-                        ctx.ReportStatus(
-                            PluginStatus.failedNow
-                                "Build artifact verification failed"
-                                (buildSummary outcome entries)
-                                elapsed
-                        )
+                        ctx.ReportStatus(PluginStatus.failedNow detail (buildSummary outcome entries) elapsed)
                     | BuildOutputFailed outputs ->
                         ctx.ReportErrors "<build>" entries
                         ctx.EmitBuildCompleted(BuildFailed outputs)
@@ -2463,7 +2419,7 @@ let internal createArmedWith
             // attributable findings govern replay and the post-build verdict.
             //
             // Cheap on the hot path, and it reads no file CONTENTS: two stats per
-            // project (canonical DLL) and per graph source (`GetMaxSourceMtime` walks
+            // project (canonical DLL) and per graph source (`GetNewestSource` walks
             // every source of every project), so ~2 × (projects + sources), plus two
             // more per dependency COPY (37 of them in the consuming repo whose wedges
             // were observed). The copy check is stat-only for the same reason the

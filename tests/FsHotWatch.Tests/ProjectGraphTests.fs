@@ -526,7 +526,7 @@ let ``without a recorded output the path is inferred from the TargetFramework`` 
 // a build-generated compile item is not a source EDIT
 // ---------------------------------------------------------------------------
 //
-// `GetMaxSourceMtime` answers one question for one caller: did an edit land after
+// `GetNewestSource` answers one question for one caller: did an edit land after
 // the build wrote the DLL? MSBuild's compile-item list is not a list of edits.
 // Every SDK project compiles `obj/<cfg>/<tfm>/<Project>.AssemblyInfo.fs`, and
 // every design-time evaluation regenerates it — including the one the daemon runs
@@ -574,12 +574,12 @@ let ``a regenerated obj compile item does not move the max source mtime`` () =
         // implementation that filtered everything would satisfy the assertion below
         // by answering `None` — the silent-degradation shape this gate exists to
         // avoid, reintroduced by the fix for it.
-        test <@ graph.GetMaxSourceMtime proj = Some authoredAt @>
+        test <@ (graph.GetNewestSource proj |> Option.map _.WrittenAt) = Some authoredAt @>
 
         // Discovery regenerates it, hours after the last real edit.
         File.SetLastWriteTimeUtc(generated, DateTime.UtcNow)
 
-        test <@ graph.GetMaxSourceMtime proj = Some authoredAt @>)
+        test <@ (graph.GetNewestSource proj |> Option.map _.WrittenAt) = Some authoredAt @>)
 
 [<Fact(Timeout = 15000)>]
 let ``a real source edit still moves the max source mtime`` () =
@@ -588,13 +588,13 @@ let ``a real source edit still moves the max source mtime`` () =
     withGeneratedSourceProject "realsrc" (fun (graph, authored, _) ->
         let proj = pp (Path.Combine(Path.GetDirectoryName(authored), "MyLib.fsproj"))
         File.SetLastWriteTimeUtc(authored, DateTime.UtcNow.AddHours(-1.0))
-        let before = graph.GetMaxSourceMtime proj
+        let before = graph.GetNewestSource proj
 
         let editedAt = DateTime.UtcNow
         File.SetLastWriteTimeUtc(authored, editedAt)
 
-        test <@ graph.GetMaxSourceMtime proj = Some editedAt @>
-        test <@ before <> graph.GetMaxSourceMtime proj @>)
+        test <@ (graph.GetNewestSource proj |> Option.map _.WrittenAt) = Some editedAt @>
+        test <@ before <> graph.GetNewestSource proj @>)
 
 [<Fact(Timeout = 15000)>]
 let ``a repo nested under a directory named obj still reads its own sources`` () =
@@ -619,6 +619,11 @@ let ``a repo nested under a directory named obj still reads its own sources`` ()
         let graph = ProjectGraph()
         graph.RegisterProject(pp projPath, [ fp authored ], [])
 
-        test <@ graph.GetMaxSourceMtime(pp projPath) = Some editedAt @>
+        test
+            <@
+                graph.GetNewestSource(pp projPath) = Some
+                    { Path = authored
+                      WrittenAt = editedAt }
+            @>
     finally
         Directory.Delete(Path.GetDirectoryName(Path.GetDirectoryName(tmpDir)), true)

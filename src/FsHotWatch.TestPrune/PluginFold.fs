@@ -323,9 +323,9 @@ let internal updateWith
         | Custom(TestsFinished(started, launchedCompletion, launchedAs) as message)
         | Custom(CommandTestsFinished(started, launchedCompletion, launchedAs, _, _) as message) ->
             return! onRunFinished ctx state message started launchedCompletion launchedAs
-        | Custom(ArtifactsUnavailable(reason, owed, reply)) ->
+        | Custom(ArtifactsUnavailable(unusable, owed, reply)) ->
             let message =
-                $"Tests did not run because the preceding build left invalid artifacts: %s{reason}"
+                $"Tests did not run because the preceding build left invalid artifacts: %s{Unusable.describe unusable}"
 
             return unavailableRun ctx state message owed reply
 

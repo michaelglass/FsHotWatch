@@ -1894,7 +1894,9 @@ let ``a test host that cannot start leaves the build artifacts valid for the nex
                     // The control: a launch that really did find the artifacts unusable
                     // must still carry that invalidity forward.
                     unusableArtifactsRelease <-
-                        Some(classify (ArtifactsUnavailable("build output is invalid", Set.empty, None)))
+                        Some(
+                            classify (ArtifactsUnavailable(Unusable.Failed "build output is invalid", Set.empty, None))
+                        )
 
                     SharedClaimed }
 
@@ -1906,7 +1908,7 @@ let ``a test host that cannot start leaves the build artifacts valid for the nex
     // invalid, it refuses every later launch on an unchanged tree — blaming the
     // build — until a build actually runs.
     test <@ hostFaultRelease = Some Ready @>
-    test <@ unusableArtifactsRelease = Some(Invalid "build output is invalid") @>
+    test <@ unusableArtifactsRelease = Some(Invalid(Unusable.Failed "build output is invalid")) @>
 
 [<Fact(Timeout = 20000)>]
 let ``a run receipt keeps its launch seeds when a later cohort flushes while it runs`` () =
@@ -3485,7 +3487,7 @@ let ``unavailable execution revokes a previously earned receipt`` (artifactsUnav
 
         let failure =
             if artifactsUnavailable then
-                ArtifactsUnavailable("new build artifacts are invalid", Set.empty, None)
+                ArtifactsUnavailable(Unusable.Failed "new build artifacts are invalid", Set.empty, None)
             else
                 TestHostUnavailable("new test host could not start", Set.empty, None, None)
 
@@ -3529,7 +3531,7 @@ let ``new dependency debt is not retired by unavailable execution after a pass``
         Assert.True(scheduled.IsSome, "pending dependency work must reach the execution boundary")
         // A real resource refusal, not a synthetic green completion. No subprocess.
         let unavailable =
-            scheduled.Value(Invalid "dependency artifacts unavailable")
+            scheduled.Value(Invalid(Unusable.Failed "dependency artifacts unavailable"))
             |> Async.RunSynchronously
 
         let final =

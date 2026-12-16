@@ -305,7 +305,7 @@ type TestPruneMsg =
     | TestsFinished of started: TestRunStarted * completed: TestRunCompleted * launch: TestRunLaunch
     /// The launch found the build artifacts unusable. `owed` is the dependency fanout the
     /// launch consumed and did not run, which stays owed.
-    | ArtifactsUnavailable of reason: string * owed: Set<string> * reply: Tasks.TaskCompletionSource<string> option
+    | ArtifactsUnavailable of found: Unusable * owed: Set<string> * reply: Tasks.TaskCompletionSource<string> option
     /// The test host could not start, or the run has no result to fold. `owed` as for
     /// `ArtifactsUnavailable`. `opened` is the run the launch had already started, which
     /// nothing else will close.

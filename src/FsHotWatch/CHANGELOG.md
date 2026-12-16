@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: the scan after an interrupted shutdown re-stamps the sources to the moment of that shutdown, not to the present,
+  so an artifact compiled since then is no longer reported stale (FSHW-95).
+- feat!: `SharedResourceState.Invalid` carries an `Unusable`: a failure's reason, or the stale outputs a build left, which
+  `SharedResourceState.recheck` asks the disk about again (FSHW-95).
+- feat!: `StaleArtifacts` holds `StaleArtifact` and `StaleReason`, moved here from `FsHotWatch.Build`, with each file's
+  path and time. `IProjectGraphReader.GetMaxSourceMtime` is replaced by `GetNewestSource`, which names the file
+  (FSHW-95).
 - fix: `fshw format` on a daemon that has not yet discovered its projects waits for them instead of answering
   `formatted 0 of 0 files`, and is refused when no file was offered because discovery failed or never completed. A
   format that faulted is refused too, with the failure (FSHW-83).

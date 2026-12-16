@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: `test-rerun` no longer refuses over stale artifacts that a compile outside fshw has rebuilt since. Each launch
+  asks the disk again, and a refusal names every artifact that is still stale (FSHW-95).
 - fix: a test host that refuses its command line (an invalid `--filter-*`, such as a wildcard in the middle) is reported
   in its own words, with no advice to re-run on a machine with headroom, and a host that ends without a usable report
   sends the last lines of its output in the `run-tests` reply (FSHW-79).

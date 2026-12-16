@@ -72,7 +72,7 @@ let sharedWakeHandlerWithClassifier
                 | FileChanged _ ->
                     let classifyResult =
                         function
-                        | SharedFailed reason -> Invalid reason
+                        | SharedFailed reason -> Invalid(Unusable.Failed reason)
                         | message -> classify message
 
                     match

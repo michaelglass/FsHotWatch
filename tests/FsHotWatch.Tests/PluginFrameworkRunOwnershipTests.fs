@@ -426,7 +426,7 @@ let ``shared classification or release failure retires work without folding a su
 
     match resource with
     | Ready -> Assert.True(releaseFails)
-    | Invalid reason -> Assert.Contains("classifier faulted", reason)
+    | Invalid unusable -> Assert.Contains("classifier faulted", Unusable.describe unusable)
 
     Assert.Equal(Some resource, scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted))
     scheduler.Release("artifacts", Ready)
@@ -861,7 +861,7 @@ let ``shared work whose failure mapper throws invalidates the resource and fails
     let resource =
         released.Task.WaitAsync(System.TimeSpan.FromSeconds 5.0).GetAwaiter().GetResult()
 
-    test <@ resource = Invalid "shared-mapper-failure shared work faulted" @>
+    test <@ resource = Invalid(Unusable.Failed "shared-mapper-failure shared work faulted") @>
     waitUntil (fun () -> not (registration.IsBusy())) 5000
     Assert.Same(mapperFailure, registration.Fault().Value)
 

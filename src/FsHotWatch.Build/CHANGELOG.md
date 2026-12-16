@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: a build refused over stale artifacts names each one in its status, its error and its log: the artifact's path,
+  when it was built, and the newer input. The summary line names the projects (FSHW-95).
+- feat!: `StaleArtifact` and `StaleReason` moved to the core package's `StaleArtifacts` module, and
+  `DllOlderThanSources` became `DllOlderThanSource`, which carries both files (FSHW-95).
+
 ## 0.7.0-alpha.61 - 2026-11-30
 
 - feat: after a build that did not overrun, its restore and per-project compile times are read from its binary log
