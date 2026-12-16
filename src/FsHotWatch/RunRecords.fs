@@ -588,6 +588,23 @@ let pluginOutcome (plugin: string) (outcome: FsHotWatch.Events.RunOutcome) : Out
     | FsHotWatch.Events.FailedRun error -> Outcome.Red(plugin, pluginFailure plugin error)
     | FsHotWatch.Events.TimedOut _ -> Outcome.Red(plugin, FailureClass.Timeout)
 
+/// When a plugin's status transition ends a run.
+///
+/// A run is the interval from `Running` to a terminal status. A terminal with no `Running`
+/// before it is an answer, not a run: one checked file's symbol analysis, or a cached result
+/// replayed. A replay's verdict carries the duration of the work it replays, so counting it
+/// recorded that time again for every unchanged file of every scan (FSHW-67).
+module PluginRunInterval =
+    open FsHotWatch.Events
+
+    /// The run `status` ends, as its start, end and outcome.
+    let ended (previous: PluginStatus option) (status: PluginStatus) : (DateTime * DateTime * RunOutcome) option =
+        match previous, status with
+        | Some(Running since), Completed(at, verdict) -> Some(since, at, RunOutcome.ofCompletedVerdict verdict)
+        | Some(Running since), Failed(error, at, _) -> Some(since, at, FailedRun error)
+        | (None | Some(Idle | Completed _ | Failed _)), (Completed _ | Failed _)
+        | _, (Idle | Running _) -> None
+
 /// One plugin's run that a watcher event started and no check was waiting on. Its tests,
 /// if it ran any, are in its `.fshw/test-runs/` directory; the record keeps its time and
 /// outcome.
