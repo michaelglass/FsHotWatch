@@ -72,6 +72,10 @@
 # mise's pid alone reaches only mise, which does not say who sent it: the line then names the
 # relay and says so.
 #
+# The SIGHUP line goes to stdout, with the rest of the summary, and to stderr (FSHW-98): the
+# factory's merge queue joins a gate's stdout and then its stderr and quotes the last 15 lines, so
+# on stdout alone the line never reached the log sent back with a hung-up gate.
+#
 # Exit: 0 only when the confirm half exited 0 with a verdict AND the integration half exited 0
 # having reported tests. Otherwise the confirm half's non-zero exit, else the integration
 # half's, else 1; by SIGHUP (129) when the confirm half is fine and the signal ended the
@@ -119,25 +123,28 @@ if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
   record_sighup "$relay_group" "$scratch/relay"
 fi
 
-# Who sent the SIGHUP. Ending the recorders first lets a lookup in progress finish.
-sighup_line() {
-  local pid sender
+# Say who sent the SIGHUP, on stdout and on stderr. Ending the recorders first lets a lookup in
+# progress finish.
+report_sighup() {
+  local pid sender line
   kill $recorders 2>/dev/null
   wait $recorders 2>/dev/null
   recorders=
   if [ -s "$scratch/relay" ]; then
     { read -r pid; read -r sender; } <"$scratch/relay"
-    echo "ci: SIGHUP       sent by $sender"
+    line="ci: SIGHUP       sent by $sender"
   elif [ -s "$scratch/own" ]; then
     { read -r pid; read -r sender; } <"$scratch/own"
     if [ "$pid" = "$relay_pid" ]; then
-      echo "ci: SIGHUP       relayed by $sender — signalled alone, by a process the gate cannot see"
+      line="ci: SIGHUP       relayed by $sender — signalled alone, by a process the gate cannot see"
     else
-      echo "ci: SIGHUP       sent by $sender"
+      line="ci: SIGHUP       sent by $sender"
     fi
   else
-    echo "ci: SIGHUP       sender not recorded: no process group the gate watches was signalled"
+    line="ci: SIGHUP       sender not recorded: no process group the gate watches was signalled"
   fi
+  echo "$line"
+  echo "$line" >&2
 }
 
 end_by_sighup() {
@@ -149,7 +156,7 @@ end_by_sighup() {
 stop_if_hung_up() {
   if [ "$hung_up" -eq 1 ]; then
     echo
-    sighup_line
+    report_sighup
     end_by_sighup
   fi
 }
@@ -256,7 +263,7 @@ echo
 if [ -n "$daemon_line" ]; then echo "ci: daemon       $daemon_line"; fi
 echo "ci: confirm      $confirm_line"
 echo "ci: integration  $integration_line"
-if [ "$hung_up" -eq 1 ]; then sighup_line; fi
+if [ "$hung_up" -eq 1 ]; then report_sighup; fi
 
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_ok" -eq 1 ]; then exit 0; fi
 if [ "$confirm_rc" -ne 0 ]; then exit "$confirm_rc"; fi
