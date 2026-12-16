@@ -14,8 +14,8 @@ let private say (line: string) =
 let main argv =
     let dir = argv[0]
     Directory.CreateDirectory dir |> ignore
-    Directory.SetCurrentDirectory dir
-    let stood = Directory.GetCurrentDirectory()
+    Directory.SetCurrentDirectory dir // FSHW-ROOT-001 ok: this process's own working directory IS the subject here
+    let stood = Directory.GetCurrentDirectory() // FSHW-ROOT-001 ok: this process's own working directory IS the subject here
     say ("BEFORE|" + AbsFilePath.value (AbsFilePath.create "before.fs"))
     Directory.Delete dir
 
