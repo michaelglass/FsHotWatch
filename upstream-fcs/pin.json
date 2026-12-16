@@ -46,7 +46,7 @@
       "repository": "https://github.com/michaelglass/FsharpLintAnalyzerShim.git",
       "commit": "41de4ec1e4e27e0b695ee67dca5f1bf1a142f175",
       "version": "0.6.0-alpha.1",
-      "note": "main on 2026-11-08, after v0.6.0-alpha.1; built with upstream-fcs/fsharplint-shim.patch",
+      "note": "main on 2026-11-08, after v0.6.0-alpha.1; built with upstream-fcs/FSharpLintAnalyzerShim.patch",
       "fsharpLint": {
         "repository": "https://github.com/michaelglass/FSharpLint.git",
         "commit": "50e34b163d16dbe928d469936f81d8ca4c38e1dc",

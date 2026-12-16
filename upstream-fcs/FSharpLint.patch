@@ -1,0 +1,39 @@
+diff --git a/src/FSharpLint.Core/Framework/Ast.fs b/src/FSharpLint.Core/Framework/Ast.fs
+index 92847a13..1aa083fd 100644
+--- a/src/FSharpLint.Core/Framework/Ast.fs
++++ b/src/FSharpLint.Core/Framework/Ast.fs
+@@ -452,7 +452,7 @@ match node with
+         | Binding(SynBinding(_, _, _, _, _, _, _, pattern, _, expression, _, _, _)) ->
+             add <| Expression expression
+             add <| Pattern pattern
+-        | ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, unionCase, _, _, _, _)) ->
++        | ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, unionCase, _, _, _, _, _)) ->
+             add <| UnionCase unionCase
+         | TypeDefinition(SynTypeDefn(componentInfo, typeRepresentation, members, implicitCtor, _, _)) ->
+             Option.iter (MemberDefinition >> add) implicitCtor
+diff --git a/src/FSharpLint.Core/Rules/Conventions/Naming/ExceptionNames.fs b/src/FSharpLint.Core/Rules/Conventions/Naming/ExceptionNames.fs
+index f081d01b..34ff2201 100644
+--- a/src/FSharpLint.Core/Rules/Conventions/Naming/ExceptionNames.fs
++++ b/src/FSharpLint.Core/Rules/Conventions/Naming/ExceptionNames.fs
+@@ -8,7 +8,7 @@ open FSharpLint.Rules.Helper.Naming
+ let rule config =
+     let getIdentifiers (args:AstNodeRuleParams) =
+         match args.AstNode with
+-        | AstNode.ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, unionCase, _, _, _, _)) ->
++        | AstNode.ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, unionCase, _, _, _, _, _)) ->
+             match unionCase with
+             | SynUnionCase(_, SynIdent(identifier, _), _, _, _, _, _) ->
+                 Array.singleton (identifier, identifier.idText, None)
+diff --git a/src/FSharpLint.Core/Rules/NamingHelper.fs b/src/FSharpLint.Core/Rules/NamingHelper.fs
+index 08a1d194..dc244bb9 100644
+--- a/src/FSharpLint.Core/Rules/NamingHelper.fs
++++ b/src/FSharpLint.Core/Rules/NamingHelper.fs
+@@ -268,7 +268,7 @@ match node.Actual with
+         | Field(SynField(_, _, _, _, _, _, access, _, _))
+         | ComponentInfo(SynComponentInfo(_, _, _, _, _, _, access, _))
+         | ModuleOrNamespace (SynModuleOrNamespace.SynModuleOrNamespace(_, _, _, _, _, _, access, _, _))
+-        | ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, _, _, _, access, _))
++        | ExceptionRepresentation(SynExceptionDefnRepr.SynExceptionDefnRepr(_, _, _, _, access, _, _))
+         | Pattern(SynPat.Named(_, _, access, _))
+         | Pattern(SynPat.LongIdent(_, _, _, _, access, _)) ->
+             getAccessibility syntaxArray (resolveAccessControlLevel access) isPrivateWhenReachedBinding node.ParentIndex

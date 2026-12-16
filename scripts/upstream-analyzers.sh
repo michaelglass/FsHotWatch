@@ -65,11 +65,18 @@ clone() { # <repository> <commit> <dir>
     git clone --quiet --no-checkout "$1" "$3"
     git -C "$3" checkout --quiet --detach "$2"
 }
+# A source that does not build against this FCS as it stands has a patch beside the pin.
+clone_analyzer() { # <analyzer id>: its pinned source, patched, in <work dir>/<analyzer id>
+    local patch="$repo_root/upstream-fcs/$1.patch"
+    clone "$(pinned "$1" repository)" "$(pinned "$1" commit)" "$work/$1"
+    if [ -f "$patch" ]; then git -C "$work/$1" apply "$patch"; fi
+}
 
 # NuGetAudit is off because a new advisory would otherwise turn a rebuild of an unchanged pin
 # red (these builds treat warnings as errors). The sources' own repositories audit them.
 common_args=(
-    -c Release -o "$packed"
+    -c Release
+    "-p:PackageOutputPath=$packed"
     -p:ContinuousIntegrationBuild=true
     -p:NuGetAudit=false
     "-p:RestoreAdditionalProjectSources=$out%3B$packed"
@@ -84,7 +91,7 @@ common_args=(
 pack_with_changelog() { # <analyzer id> <version> <project in the clone>
     local source="$work/$1" commit date
     commit="$(pinned "$1" commit)"
-    clone "$(pinned "$1" repository)" "$commit" "$source"
+    clone_analyzer "$1"
     date="$(git -C "$source" show -s --format=%cs HEAD)"
     cat >"$work/$1.changelog.md" <<EOF
 # Changelog
@@ -95,8 +102,13 @@ pack_with_changelog() { # <analyzer id> <version> <project in the clone>
 
 - $1 $(pinned "$1" version) built from $commit against FSharp.Compiler.Service $fcs_version
 EOF
-    # From the clone, so its own global.json picks the SDK.
-    (cd "$source" && dotnet pack "$3" "${common_args[@]}" "-p:ChangelogFile=$work/$1.changelog.md")
+    # From the clone, so its own global.json picks the SDK. Two steps, because `dotnet pack`
+    # alone does not compile a project that sets GeneratePackageOnBuild, as the SDK's does.
+    (
+        cd "$source"
+        dotnet build "$3" "${common_args[@]}" "-p:ChangelogFile=$work/$1.changelog.md"
+        dotnet pack "$3" --no-build "${common_args[@]}" "-p:ChangelogFile=$work/$1.changelog.md"
+    )
 }
 
 pack_with_changelog FSharp.Analyzers.SDK "$sdk_version" \
@@ -107,11 +119,11 @@ pack_with_changelog G-Research.FSharp.Analyzers "$gresearch_version" \
 # The shim bundles FSharpLint.Core, which it builds from source where Paket would put it. The
 # clone goes there directly, at the commit the pin names.
 shim="$work/FSharpLintAnalyzerShim"
-clone "$(pinned FSharpLintAnalyzerShim repository)" "$(pinned FSharpLintAnalyzerShim commit)" "$shim"
-git -C "$shim" apply "$repo_root/upstream-fcs/fsharplint-shim.patch"
+clone_analyzer FSharpLintAnalyzerShim
 clone "$(pinned FSharpLintAnalyzerShim fsharpLint.repository)" \
     "$(pinned FSharpLintAnalyzerShim fsharpLint.commit)" \
     "$shim/paket-files/github.com/michaelglass/FSharpLint"
+git -C "$shim/paket-files/github.com/michaelglass/FSharpLint" apply "$repo_root/upstream-fcs/FSharpLint.patch"
 # ReleaseBuild stops RefStamp from appending a local source ref to the version.
 (cd "$shim" && dotnet pack FSharpLintAnalyzerShim.fsproj "${common_args[@]}" \
     "-p:ShimVersion=$shim_version" -p:ReleaseBuild=true)

@@ -63,9 +63,9 @@ let private sampleContext () : CliContext =
     File.WriteAllText(file, sample)
     let source = SourceText.ofString sample
 
-    // This process's own assemblies: the framework and FSharp.Core.
+    // Written by AnalyzerCheck.fsproj's WriteSampleReferences.
     let references =
-        (AppContext.GetData "TRUSTED_PLATFORM_ASSEMBLIES" :?> string).Split Path.PathSeparator
+        File.ReadAllLines(Path.Combine(AppContext.BaseDirectory, "references.txt"))
         |> Array.map (fun path -> $"-r:%s{path}")
 
     let checker =

@@ -1,0 +1,36 @@
+diff --git a/src/FSharp.Analyzers.SDK/ASTCollecting.fs b/src/FSharp.Analyzers.SDK/ASTCollecting.fs
+index 53d8634..490e6de 100644
+--- a/src/FSharp.Analyzers.SDK/ASTCollecting.fs
++++ b/src/FSharp.Analyzers.SDK/ASTCollecting.fs
+@@ -692,7 +692,6 @@ and walkComponentInfo
+                 attributes = AllAttrs attrs
+                 typeParams = typars
+                 constraints = constraints
+-                longId = _
+                 range = _) as s)
+             =
+             walker.WalkComponentInfo(path, s)
+diff --git a/src/FSharp.Analyzers.SDK/FSharp.Analyzers.SDK.fs b/src/FSharp.Analyzers.SDK/FSharp.Analyzers.SDK.fs
+index 24477fa..4538f67 100644
+--- a/src/FSharp.Analyzers.SDK/FSharp.Analyzers.SDK.fs
++++ b/src/FSharp.Analyzers.SDK/FSharp.Analyzers.SDK.fs
+@@ -270,7 +270,8 @@ match x with
+             |> Array.toList
+         | TransparentCompilerOptions(snapshot) ->
+             snapshot.SourceFiles
+-            |> List.map (fun f -> f.FileName)
++            |> Array.map (fun f -> f.FileName)
++            |> Array.toList
+         |> List.map System.IO.Path.GetFullPath
+ 
+     member x.ReferencedProjectsPath =
+@@ -281,7 +282,8 @@ match x with
+             |> Array.toList
+         | TransparentCompilerOptions(snapshot) ->
+             snapshot.ReferencedProjects
+-            |> List.choose (fun p -> p.ProjectFilePath)
++            |> Array.choose (fun p -> p.ProjectFilePath)
++            |> Array.toList
+ 
+     member x.LoadTime =
+         match x with

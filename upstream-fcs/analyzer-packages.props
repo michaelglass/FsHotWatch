@@ -7,7 +7,7 @@
     <_ClonePackagesProps>$([MSBuild]::GetPathOfFileAbove('Directory.Packages.props', '$(MSBuildProjectDirectory)'))</_ClonePackagesProps>
   </PropertyGroup>
   <!-- The shim's own project is outside Central Package Management and has no such file;
-       fsharplint-shim.patch gives it these versions. -->
+       FSharpLintAnalyzerShim.patch gives it these versions. -->
   <Import Project="$(_ClonePackagesProps)" Condition="'$(_ClonePackagesProps)' != ''" />
   <ItemGroup>
     <PackageVersion Update="FSharp.Compiler.Service" Version="[$(FcsVersion)]" />

@@ -33,4 +33,10 @@
       </AssemblyAttribute>
     </ItemGroup>
   </Target>
+  <!-- The sample is checked against what this project compiles against: the framework's reference
+       assemblies. In the runtime's own ones System.String lives in System.Private.CoreLib, and
+       an analyzer that looks for System.Runtime's finds nothing. -->
+  <Target Name="WriteSampleReferences" AfterTargets="CopyFilesToOutputDirectory">
+    <WriteLinesToFile File="$(OutDir)references.txt" Lines="@(ReferencePath)" Overwrite="true" />
+  </Target>
 </Project>
