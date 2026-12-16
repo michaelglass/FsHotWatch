@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: `fshw format` on a daemon that has not yet discovered its projects waits for them instead of answering
+  `formatted 0 of 0 files`, and is refused when no file was offered because discovery failed or never completed. A
+  format that faulted is refused too, with the failure (FSHW-83).
+- feat!: `DaemonRpcConfig.FormatAll` returns a `Result`: what the pass did, or why it was refused (FSHW-83).
 - feat!: `TestsErrored` carries a `HostAbort` (refused arguments, ended with its last output, or not usable) instead of a
   reason string (FSHW-79).
 - feat!: `TestEvidenceStore.CoverageBlob.Content` is a `PackedReport`, the report gzip-compressed, instead of its text.

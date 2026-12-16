@@ -37,7 +37,7 @@ let defaultRpcConfig (host: PluginHost) : DaemonRpcConfig =
       GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle
       GetScanGeneration = fun () -> 0L
       TriggerBuild = fun () -> async { return () }
-      FormatAll = fun () -> async { return "formatted 0 files" }
+      FormatAll = fun () -> async { return Ok "formatted 0 files" }
       WaitForScanGeneration = fun _ -> Task.FromResult(())
       WaitForAllTerminal = fun _ -> Task.FromResult(())
       WaitForRest = fun _ -> Task.FromResult(())
@@ -1301,11 +1301,23 @@ let ``DaemonRpcTarget.FormatAll delegates to config`` () =
 
     let config =
         { defaultRpcConfig host with
-            FormatAll = fun () -> async { return "formatted 5 files" } }
+            FormatAll = fun () -> async { return Ok "formatted 5 files" } }
 
     let target = DaemonRpcTarget(config)
     let result = target.FormatAll().Result
     test <@ CommandReply.parse result = ReplyReading.Tagged(CommandReply.Formatted "formatted 5 files") @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``DaemonRpcTarget.FormatAll answers a format that had no files to offer as a refusal`` () =
+    let host = PluginHost.create (Unchecked.defaultof<_>) "/tmp"
+
+    let config =
+        { defaultRpcConfig host with
+            FormatAll = fun () -> async { return Result.Error "no model" } }
+
+    let target = DaemonRpcTarget(config)
+    let result = target.FormatAll().Result
+    test <@ CommandReply.parse result = ReplyReading.Tagged(CommandReply.Refused "no model") @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``DaemonRpcTarget.RerunPlugin delegates to config`` () =

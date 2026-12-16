@@ -92,7 +92,7 @@ let private config (host: PluginHost) (invocationReleased: string -> Cancellatio
       GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle
       GetScanGeneration = fun () -> 0L
       TriggerBuild = fun () -> async { return () }
-      FormatAll = fun () -> async { return "" }
+      FormatAll = fun () -> async { return Ok "" }
       WaitForScanGeneration = fun _ -> Task.FromResult(())
       WaitForAllTerminal = fun _ -> Task.FromResult(())
       WaitForRest = fun _ -> Task.FromResult(())
