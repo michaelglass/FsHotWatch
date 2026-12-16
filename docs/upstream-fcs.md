@@ -1,16 +1,19 @@
-# Our FSharp.Compiler.Service, built from upstream
+# Our FSharp.Compiler.Service and the analyzers built on it
 
 FsHotWatch needs compiler fixes that no FSharp.Compiler.Service on nuget.org carries yet. We
 build FCS ourselves from a pinned dotnet/fsharp main commit with our open upstream pull requests
-merged on top, and publish it to a public NuGet feed of our own (FSHW-59).
+merged on top, and publish it to a public NuGet feed of our own (FSHW-59). An analyzer runs only on
+the FCS it was compiled against, so every build also rebuilds the analyzer packages the daemon
+hosts and publishes them with it (FSHW-60).
 
 | | |
 |---|---|
 | Feed | `https://michaelglass.github.io/nuget-feed/index.json` (no token needed) |
-| Package | `FSharp.Compiler.Service` `43.14.200-mg.1` |
+| FCS package | `FSharp.Compiler.Service` `43.14.200-mg.2` |
+| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.2`<br>`FSharpLintAnalyzerShim` `0.6.0-alpha.1.fcs.43.14.200.mg.2` |
 | FSharp.Core | nuget.org's `11.0.102`, served unchanged on the feed too |
 | Pin | [`upstream-fcs/pin.json`](../upstream-fcs/pin.json) |
-| Script | [`scripts/upstream-fcs.sh`](../scripts/upstream-fcs.sh) |
+| Scripts | [`scripts/upstream-fcs.sh`](../scripts/upstream-fcs.sh), then [`scripts/upstream-analyzers.sh`](../scripts/upstream-analyzers.sh) |
 | Workflow | [`.github/workflows/upstream-fcs.yml`](../.github/workflows/upstream-fcs.yml) |
 
 The `-mg.N` suffix makes it a prerelease of 43.14.200, so a real NuGet 43.14.200 sorts above it.
@@ -34,6 +37,18 @@ All three merge onto the pin without conflicts. Not carried:
 [#21092](https://github.com/dotnet/fsharp/pull/21092), a release-notes helper that changes no
 compiler code.
 
+## The analyzer packages
+
+Each is built from the commit the pin names, against the FCS of the same build. The version is
+upstream's own, then the FCS build it was compiled against.
+
+| Package | Source commit | Patch |
+|---|---|---|
+| `FSharp.Analyzers.SDK` `0.43.1` | [ionide/FSharp.Analyzers.SDK `a5ada6cf8638`](https://github.com/ionide/FSharp.Analyzers.SDK/commit/a5ada6cf863878c3bb1c9ecf523a11000af62d64) (tag v0.43.1) | [`FSharp.Analyzers.SDK.patch`](../upstream-fcs/FSharp.Analyzers.SDK.patch): FCS 43.14 syntax and snapshot types |
+| `G-Research.FSharp.Analyzers` `0.28.0` | [G-Research/fsharp-analyzers `1e4ce3d27e93`](https://github.com/G-Research/fsharp-analyzers/commit/1e4ce3d27e932e9b6d046c9875982dedf7034563) (two commits after v0.28.0) | none |
+| `FSharpLintAnalyzerShim` `0.6.0-alpha.1` | [michaelglass/FsharpLintAnalyzerShim `41de4ec1e4e2`](https://github.com/michaelglass/FsharpLintAnalyzerShim/commit/41de4ec1e4e27e0b695ee67dca5f1bf1a142f175) (main after v0.6.0-alpha.1) | [`FSharpLintAnalyzerShim.patch`](../upstream-fcs/FSharpLintAnalyzerShim.patch): dependency versions and the FCS line it accepts |
+| `FSharpLint.Core`, bundled in the shim | [michaelglass/FSharpLint `50e34b163d16`](https://github.com/michaelglass/FSharpLint/commit/50e34b163d16dbe928d469936f81d8ca4c38e1dc) (branch `fcs-43.13`) | [`FSharpLint.patch`](../upstream-fcs/FSharpLint.patch): FCS 43.14 syntax |
+
 ## How it is built
 
 `scripts/upstream-fcs.sh <work dir> <out dir>` clones dotnet/fsharp afresh, checks out the pin,
@@ -49,10 +64,17 @@ build fails, it builds FSharp.Core `11.0.200-mg.<build>` as well and ships both.
 serves Microsoft's FSharp.Core 11.0.102 package unchanged beside it, so the feed alone resolves
 FCS's dependencies.
 
-The workflow runs the script whenever the pin, the script or the workflow changes, adds the
+`scripts/upstream-analyzers.sh <work dir> <out dir>` takes that `<out dir>`, clones each analyzer
+source afresh and builds it against the FCS package found there. Before it adds the packages to
+`<out dir>`, [`scripts/upstream-analyzers-check.sh`](../scripts/upstream-analyzers-check.sh) loads
+them in a host on that FCS and runs them over a sample file. The check fails when an analyzer was
+compiled against another FCS, throws, or does not report the finding the sample holds for it.
+
+The workflow runs both scripts whenever the pin, a script or the workflow changes, adds the
 packages to the feed with [Sleet](https://github.com/emgarten/Sleet), pushes the feed with a
 deploy key that can write only michaelglass/nuget-feed (the Actions secret
-`NUGET_FEED_DEPLOY_KEY`), then restores FCS in a fresh container from the feed alone.
+`NUGET_FEED_DEPLOY_KEY`), then restores FCS in a fresh container from the
+feed alone and runs the analyzer check again on the packages the feed serves.
 
 ### Moving the pin
 
@@ -60,12 +82,37 @@ Change `upstream.commit` or a PR's `head` in the pin, bump `build`, and push. A 
 own ticket and happens only on purpose: when one of our PRs changes or merges, or we need another
 upstream fix. Main is not tracked automatically.
 
+`build` covers every package, so any change to an analyzer's commit or patch bumps it too: the feed
+never replaces a version it already holds. When FCS moves to a new minor version, expect the
+patches to need work, and change the FCS line in `FSharpLintAnalyzerShim.patch`; the analyzer
+check fails until it matches.
+
 ## Build time
 
 [Run 49433551974, attempt 2](https://github.com/michaelglass/FsHotWatch/actions/runs/49433551974/attempts/2) (2026-12-15, `ubuntu-latest`) published
 `43.14.200-mg.1`. The script took **4 min 36 s** from clone to packages, and the whole build job
-5 min 10 s, against a target of under 60 minutes. Each run writes its own time to
+5 min 10 s, against a target of under 60 minutes.
+[Run 49784810374](https://github.com/michaelglass/FsHotWatch/actions/runs/49784810374) (2026-12-16) published
+`43.14.200-mg.2` and the three analyzer packages: 4 min 13 s for FCS, 31 s for the analyzers and
+their check, 5 min 9 s for the job. Each run writes its own FCS time to
 `build-result.json` in the `upstream-fcs` artifact and to the run's summary.
+
+## The analyzers run from the feed
+
+The `verify` job of [run 49784810374](https://github.com/michaelglass/FsHotWatch/actions/runs/49784810374)
+restored the published packages from the feed (and their other dependencies from nuget.org) and
+ran them:
+
+```text
+host FCS 43.14.200.0; FSharp.Analyzers.SDK was compiled against FCS 43.14.200.0
+G-Research.FSharp.Analyzers.dll was compiled against FCS 43.14.200.0
+loaded 13 analyzer(s) from …/g-research.fsharp.analyzers/0.28.0-fcs.43.14.200.mg.2/analyzers/dotnet/fs
+findings: ["GRA-STRING-002"]
+FSharpLintAnalyzerShim.dll was compiled against FCS 43.14.200.0
+FSharpLint.Core.dll was compiled against FCS 43.14.200.0
+loaded 1 analyzer(s) from …/fsharplintanalyzershim/0.6.0-alpha.1.fcs.43.14.200.mg.2/lib/net10.0
+findings: ["FL0039"]
+```
 
 ## A clean restore from the feed alone
 

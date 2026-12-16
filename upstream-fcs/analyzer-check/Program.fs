@@ -74,7 +74,10 @@ let private sampleContext () : CliContext =
     let options =
         { checker.GetProjectOptionsFromCommandLineArgs(
               Path.ChangeExtension(file, ".fsproj"),
-              [| "--noframework"; "--targetprofile:netcore"; "--target:library"; yield! references |]
+              [| "--noframework"
+                 "--targetprofile:netcore"
+                 "--target:library"
+                 yield! references |]
           ) with
             SourceFiles = [| file |] }
 
@@ -83,7 +86,10 @@ let private sampleContext () : CliContext =
     if project.HasCriticalErrors || project.Diagnostics.Length > 0 then
         failwith $"the sample does not check cleanly: %A{project.Diagnostics}"
 
-    match checker.ParseAndCheckFileInProject(file, 0, source, options) |> Async.RunSynchronously with
+    match
+        checker.ParseAndCheckFileInProject(file, 0, source, options)
+        |> Async.RunSynchronously
+    with
     | parsed, FSharpCheckFileAnswer.Succeeded checkedFile ->
         Utils.createContext project file source (parsed, checkedFile) (BackgroundCompilerOptions options)
     | _, FSharpCheckFileAnswer.Aborted -> failwith "checking the sample was aborted"
