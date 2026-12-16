@@ -69,6 +69,9 @@ let private measureInChild (filter: string) : int64 =
     let psi = Diagnostics.ProcessStartInfo(exe)
     psi.ArgumentList.Add "--filter-method"
     psi.ArgumentList.Add filter
+    // Never inherited: a test beside this one may have pointed the process's working directory at
+    // a temp directory, and the child's runner crashes if that is deleted before it finishes.
+    psi.WorkingDirectory <- Path.GetDirectoryName exe
     psi.UseShellExecute <- false
     psi.RedirectStandardOutput <- true
     psi.RedirectStandardError <- true

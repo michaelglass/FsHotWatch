@@ -299,3 +299,119 @@ let ``an integration half that completes through a SIGHUP keeps its own result``
         test <@ green = 0 @>
         test <@ red = 2 @>
         test <@ summaryOf "integration" output = [ "ci: integration  ran 151 tests, 3 failed — FAILED (exit 2)" ] @>)
+
+/// FSHW-80: a stand-in for mise, which runs the script in a process group of its own and passes a
+/// SIGHUP on to that group. `set -m` gives each background job its own group, so the stand-in
+/// leads one and the script another, and neither is the test host's.
+let private fakeMise =
+    "set -m; trap 'kill -HUP -- -$task' HUP; "
+    + "bash \"$SCRIPT\" \"$CONFIRM\" \"$INTEGRATION\" true & task=$!; "
+    + "echo $$ > mise.tmp; mv mise.tmp mise.pid; "
+    + "wait $task; wait $task"
+
+/// Run the script under `fakeMise` with a half that waits for the signal (it marks itself with
+/// `half-started`), run `sender` (a bash command, given the stand-in's pid) once it does, and
+/// return the sender's pid and everything the gate printed. `path` goes first on the gate's PATH.
+let private hangUpUnderMise (dir: string) (path: string) (confirm: string) (integration: string) sender =
+    let start = ProcessStartInfo("bash")
+    start.WorkingDirectory <- dir
+    start.UseShellExecute <- false
+    start.RedirectStandardOutput <- true
+    start.RedirectStandardError <- true
+    start.ArgumentList.Add "-c"
+    start.ArgumentList.Add "set -m; bash -c \"$FAKE_MISE\" fake-mise & wait $!"
+    start.Environment["FAKE_MISE"] <- fakeMise
+    start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+    start.Environment["CONFIRM"] <- confirm
+    start.Environment["INTEGRATION"] <- integration
+    start.Environment["PATH"] <- path + ":" + Environment.GetEnvironmentVariable "PATH"
+    use gate = Process.Start start
+    let stdout = gate.StandardOutput.ReadToEndAsync()
+    let stderr = gate.StandardError.ReadToEndAsync()
+
+    waitUntil (fun () -> File.Exists(Path.Combine(dir, "half-started"))) 30000
+
+    let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+    let start = ProcessStartInfo("bash")
+    start.UseShellExecute <- false
+    start.ArgumentList.Add "-c"
+    start.ArgumentList.Add(sender misePid)
+    use sender = Process.Start start
+
+    try
+        gate.WaitForExit()
+        sender.Id, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult()
+    finally
+        if not sender.HasExited then
+            sender.Kill(entireProcessTree = true)
+
+        sender.WaitForExit()
+
+let private halfAwaitingHangUp = "touch half-started; exec sleep 60"
+
+/// Signals the stand-in's whole group, then stays alive. The trailing `:` keeps bash itself
+/// running rather than replaced by `sleep`, so its pid and command are the sender's.
+let private hangUpGroupAndStay (misePid: int) =
+    $"kill -HUP -- -%d{misePid}; sleep 60; :"
+
+[<Fact>]
+let ``a SIGHUP mise relays is traced to the process that sent it first`` () =
+    withTempDir "ci-halves-sender" (fun dir ->
+        let sender, output =
+            hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
+
+        let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
+            @>)
+
+[<Fact>]
+let ``a SIGHUP during the confirm half names its sender and starts no integration half`` () =
+    withTempDir "ci-halves-sender-confirm" (fun dir ->
+        let sender, output =
+            hangUpUnderMise dir dir halfAwaitingHangUp (integrationThatRuns 151 0) hangUpGroupAndStay
+
+        let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
+            @>
+
+        test <@ not (File.Exists(Path.Combine(dir, "integration-ran"))) @>)
+
+[<Fact>]
+let ``a sender that has gone by the time it is looked up is named by pid as exited`` () =
+    withTempDir "ci-halves-sender-gone" (fun dir ->
+        // Holds the recorder's lookup (the only `ps` call asking for `stat=`) until the sender is
+        // gone, so the test does not depend on which of the two is faster. The recorder in the
+        // script's own group looks up the stand-in for mise, which is waiting for the script.
+        let ps = Path.Combine(dir, "ps")
+
+        File.WriteAllText(
+            ps,
+            "#!/bin/sh\ncase \"$*\" in *stat=*) for last; do :; done; [ \"$last\" = \"$(cat \"${0%/*}/mise.pid\")\" ] || while kill -0 \"$last\" 2>/dev/null; do sleep 0.02; done ;; esac\nexec /bin/ps \"$@\"\n"
+        )
+
+        File.SetUnixFileMode(ps, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+        let sender, output =
+            hangUpUnderMise dir dir "true" halfAwaitingHangUp (fun misePid -> $"kill -HUP -- -%d{misePid}")
+
+        test <@ summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}, which had already exited" ] @>)
+
+[<Fact>]
+let ``a SIGHUP sent to mise alone is named as relayed, not blamed on mise`` () =
+    withTempDir "ci-halves-sender-relay" (fun dir ->
+        let _, output =
+            hangUpUnderMise dir dir "true" halfAwaitingHangUp (fun misePid -> $"kill -HUP %d{misePid}")
+
+        let misePid = File.ReadAllText(Path.Combine(dir, "mise.pid")).Trim()
+
+        match summaryOf "SIGHUP" output with
+        | [ line ] ->
+            test <@ line.StartsWith($"ci: SIGHUP       relayed by pid %s{misePid}: ", StringComparison.Ordinal) @>
+            test <@ line.EndsWith("signalled alone, by a process the gate cannot see", StringComparison.Ordinal) @>
+        | lines -> failwithf "expected one SIGHUP line, got %A in:\n%s" lines output)
