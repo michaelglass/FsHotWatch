@@ -73,6 +73,25 @@ let ``an edit run records its plugin's interval as its one phase`` () =
 
     test <@ tryParseLine (toJsonLine (RunRecord.Finished r)) = Some(RunRecord.Finished r) @>
 
+[<Fact>]
+let ``a run is a Running interval: a terminal with no Running before it is no run`` () =
+    let at = t0.AddSeconds 42.0
+    let running = Running(since = t0)
+    // A replay's verdict carries the duration of the work it replays.
+    let verdict = RunVerdict.create "analysed (cached)" (TimeSpan.FromSeconds 9.0)
+    let completed = Completed(at, verdict)
+    let failed = Failed("FS0001", at, verdict)
+
+    test <@ PluginRunInterval.ended (Some running) completed = Some(t0, at, CompletedRun) @>
+    test <@ PluginRunInterval.ended (Some running) failed = Some(t0, at, FailedRun "FS0001") @>
+
+    for before in [ None; Some Idle; Some completed; Some failed ] do
+        test <@ PluginRunInterval.ended before completed = None @>
+        test <@ PluginRunInterval.ended before failed = None @>
+
+    test <@ PluginRunInterval.ended (Some running) running = None @>
+    test <@ PluginRunInterval.ended (Some running) Idle = None @>
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a build an edit started, with no check waiting, leaves an edit record`` () =
     let root = FsHotWatch.TestRoots.TestRoot.freshPath "fshw-edit-runs"

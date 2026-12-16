@@ -13,6 +13,9 @@
 - feat!: `TestEvidenceStore.CoverageBlob.Content` is a `PackedReport`, the report gzip-compressed, instead of its text.
   `PackedReport.ofFile` relativises and compresses a report as it reads it and `PackedReport.writeTo` writes it bound
   to a checkout, neither ever holding the text whole (FSHW-54). The stored format is unchanged.
+- fix: `.fshw/runs.jsonl` records a `build` or `test-prune` run only for a `Running` interval. Each file `test-prune`
+  analysed or replayed from cache was recorded as a run too, a replay with the duration of the analysis it replayed, so
+  a scan of an unchanged tree left one record per source file (FSHW-67).
 
 
 ## 0.10.0-alpha.133 - 2026-12-15

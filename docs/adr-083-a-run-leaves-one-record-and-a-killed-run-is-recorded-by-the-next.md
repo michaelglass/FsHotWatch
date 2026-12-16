@@ -36,6 +36,9 @@ failure.
    held a claim. A run a check waited on is in that check's record and is not recorded
    twice. The analyzers and lint plugins report a terminal status per file, so they are
    not edit runs; their time is in a check's phases.
+   A run is the interval from a plugin's `Running` to its terminal status. `test-prune`
+   also reports a terminal per file it analyses or replays from cache, with no `Running`
+   before it; that is not a run, and leaves no record (FSHW-67, 2026-12-16).
 4. **The trigger and the queue wait a caller knows come from the caller.**
    `FSHW_RUN_TRIGGER` names the run (`land`, `gate`); `FSHW_QUEUE_WAIT_MS` reports a wait
    before fshw started (a heavy-run admission). fshw measures its own queue, the

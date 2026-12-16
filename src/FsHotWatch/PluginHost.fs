@@ -327,16 +327,7 @@ type PluginHost
         // check's own record, so it is not recorded twice. Off this lock: the claim
         // survey and the append touch the disk.
         if RunRecords.EditRunPlugins.Contains name then
-            let ended =
-                match prev, status with
-                | Some(Running since), Completed(at, verdict) -> Some(since, at, RunOutcome.ofCompletedVerdict verdict)
-                | Some(Running since), Failed(err, at, _) -> Some(since, at, FailedRun err)
-                | _, Completed(at, verdict) -> Some(at - verdict.Elapsed, at, RunOutcome.ofCompletedVerdict verdict)
-                | _, Failed(err, at, verdict) -> Some(at - verdict.Elapsed, at, FailedRun err)
-                | _, Idle
-                | _, Running _ -> None
-
-            match ended with
+            match RunRecords.PluginRunInterval.ended prev status with
             | Some(startedAt, endedAt, outcome) ->
                 System.Threading.Tasks.Task.Run(fun () ->
                     if List.isEmpty (RunClaim.live normalizedRepoRoot) then
