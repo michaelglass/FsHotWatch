@@ -1,0 +1,17 @@
+<Project>
+  <!-- The package versions scripts/upstream-analyzers.sh builds the analyzer sources against.
+       It stands in for each clone's own Directory.Packages.props (MSBuild's
+       DirectoryPackagesPropsPath), imports that file, then moves only FCS, FSharp.Core and the
+       analyzers SDK to the builds that ship together. -->
+  <PropertyGroup>
+    <_ClonePackagesProps>$([MSBuild]::GetPathOfFileAbove('Directory.Packages.props', '$(MSBuildProjectDirectory)'))</_ClonePackagesProps>
+  </PropertyGroup>
+  <!-- The shim's own project is outside Central Package Management and has no such file;
+       FSharpLintAnalyzerShim.patch gives it these versions. -->
+  <Import Project="$(_ClonePackagesProps)" Condition="'$(_ClonePackagesProps)' != ''" />
+  <ItemGroup>
+    <PackageVersion Update="FSharp.Compiler.Service" Version="[$(FcsVersion)]" />
+    <PackageVersion Update="FSharp.Core" Version="$(FSharpCoreVersion)" />
+    <PackageVersion Update="FSharp.Analyzers.SDK" Version="[$(AnalyzersSdkVersion)]" />
+  </ItemGroup>
+</Project>
