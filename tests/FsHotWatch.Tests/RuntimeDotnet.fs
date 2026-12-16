@@ -13,7 +13,9 @@
 /// Set on the process environment, so it reaches every child a test starts: bare commands
 /// resolve on it, and `SessionEnvironment.ofProcess` copies it into a session's. A test
 /// that builds a PATH of its own still decides what that PATH holds. TestPrune.Tests
-/// starts its muxer by path instead (FSHW-20).
+/// starts its muxer by path instead (FSHW-20). FsHotWatch.IntegrationTests installs it too:
+/// its scenarios own the `dotnet` they start by pid, and a shim's pid is never the daemon's
+/// (FSHW-107).
 module FsHotWatch.Tests.RuntimeDotnet
 
 open System

@@ -23,11 +23,13 @@
     <Compile Include="../FsHotWatch.Tests/TestRoot.fs" Link="TestRoot.fs" />
     <Compile Include="../FsHotWatch.Tests/UserHomeIsolation.fs" Link="UserHomeIsolation.fs" />
     <Compile Include="../FsHotWatch.Tests/QuotationWarmup.fs" Link="QuotationWarmup.fs" />
+    <Compile Include="../FsHotWatch.Tests/RuntimeDotnet.fs" Link="RuntimeDotnet.fs" />
     <Compile Include="UserHomeIsolationStartup.fs" />
     <Compile Include="QuotationWarmupTests.fs" />
     <Compile Include="../FsHotWatch.Tests/WallClock.fs" Link="WallClock.fs" />
     <Compile Include="../FsHotWatch.Tests/TestHelpers.fs" Link="TestHelpers.fs" />
     <Compile Include="../FsHotWatch.Tests/ProcessWorkingDirectoryGuard.fs" Link="ProcessWorkingDirectoryGuard.fs" />
+    <Compile Include="RuntimeDotnetStartupTests.fs" />
     <Compile Include="ProcessScopeGuard.fs" />
     <Compile Include="ProcessScopeGuardTests.fs" />
     <Compile Include="ProcessHelperTimeoutTests.fs" />
