@@ -1,9 +1,10 @@
 /// Which imported assemblies two sessions of a repository host hold once, through one
 /// checker, and which they must hold apart.
 ///
-/// FCS imports a referenced assembly into a compiler unit (`CcuThunk`) owned by the
-/// importing project's bootstrap. Two sessions hold one import graph for an assembly
-/// exactly when their checks hand back the same unit for it.
+/// FCS imports a referenced assembly into a compiler unit (`CcuThunk`), which projects share
+/// when they resolve the assembly, and everything it can reach, to the same files
+/// (`FSharpChecker.Create`'s `shareImportedAssemblies`, on by default). Two sessions hold one
+/// import graph for an assembly exactly when their checks hand back the same unit for it.
 module FsHotWatch.Tests.ImportSharingTests
 
 #nowarn "57"
@@ -240,9 +241,9 @@ let ``identical sessions under one virtual root hold one import of an assembly o
         test <@ obj.ReferenceEquals(unitA, unitB) @>)
 
 [<Fact(Timeout = 120000)>]
-let ``sessions at their own paths each hold their own import of an assembly outside the worktrees`` () =
-    // Positive control for the probe: two bootstraps, two units.
-    withTempDir "import-sharing-control" (fun dir ->
+let ``sessions at their own paths hold one import of an assembly outside the worktrees`` () =
+    // Two bootstraps, one unit: both resolve the assembly to the same file.
+    withTempDir "import-sharing-own-paths" (fun dir ->
         let checker = Daemon.Daemon.createChecker ()
         let hasher = CheckCache.FileContentHasher()
         let framework = frameworkOptions checker dir
@@ -253,7 +254,7 @@ let ``sessions at their own paths each hold their own import of an assembly outs
         let unitA = unitIn false checker hasher a "Unquote"
         let unitB = unitIn false checker hasher b "Unquote"
 
-        test <@ not (obj.ReferenceEquals(unitA, unitB)) @>)
+        test <@ obj.ReferenceEquals(unitA, unitB) @>)
 
 [<Fact(Timeout = 120000)>]
 let ``identical hosted sessions, each through its own pipeline, hold one import of an assembly outside the worktrees``
@@ -303,7 +304,7 @@ let ``identical hosted sessions hold one import of a vendored assembly through t
 
 [<Fact(Timeout = 120000)>]
 let ``without the store, identical vendored bytes at two worktree paths are two imports`` () =
-    // The control: what the store changes.
+    // The control, for the store and for the probe: two files, two units.
     withTempDir "import-sharing-vendored-control" (fun dir ->
         let w = vendoredWorld dir vendoredSource vendoredSource false
 
@@ -324,9 +325,9 @@ let ``vendored assemblies of different bytes are never one import, even under on
         test <@ not (obj.ReferenceEquals(unitA, unitB)) @>)
 
 [<Fact(Timeout = 120000)>]
-let ``sessions whose reference sets differ hold their own imports, even of identical bytes`` () =
-    // FCS 43.12 imports per project bootstrap, keyed by the whole reference set. A
-    // checker sharing imports across bootstraps would key each by its closure instead.
+let ``sessions whose reference sets differ hold one import of identical bytes through the store`` () =
+    // FCS keys an import by the files the assembly can reach, not by the project's whole
+    // reference set, so B's extra reference does not cost it a second import.
     withTempDir "import-sharing-vendored-extra" (fun dir ->
         let w = vendoredWorld dir vendoredSource vendoredSource true
         let place = w.Store.PlaceReference
@@ -334,7 +335,7 @@ let ``sessions whose reference sets differ hold their own imports, even of ident
         let unitA = unitPlaced place true w.Checker w.Hasher w.A "Vendored"
         let unitB = unitPlaced place true w.Checker w.Hasher w.B "Vendored"
 
-        test <@ not (obj.ReferenceEquals(unitA, unitB)) @>)
+        test <@ obj.ReferenceEquals(unitA, unitB) @>)
 
 [<Fact(Timeout = 120000)>]
 let ``a second identical session under the virtual root starts no second bootstrap`` () =

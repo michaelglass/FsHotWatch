@@ -2,11 +2,9 @@
 
     <PropertyGroup>
         <TargetFramework>net10.0</TargetFramework>
-        <!-- NU1608: FSharp.Analyzers.SDK 0.39.2 declares a pin on FCS 43.12.400, but this
-             analyzer must compile against the EXACT FCS the pinned fshw host ships
-             (Directory.Packages.props), because the host supplies FCS at
-             load time. The skew is ABI-compatible for the syntax-tree surface we use, so the
-             pinned-constraint warning is expected here. -->
+        <!-- NU1608: an FSharp.Analyzers.SDK may declare a pin on another FCS than ours, but
+             this analyzer must compile against the EXACT FCS the fshw host ships
+             (Directory.Packages.props), because the host supplies FCS at load time. -->
         <NoWarn>$(NoWarn);NU1605;NU1608;MSB3277;NETSDK1188</NoWarn>
         <PackageId>TestPrune.Analyzers</PackageId>
         <Authors>Michael Glass</Authors>

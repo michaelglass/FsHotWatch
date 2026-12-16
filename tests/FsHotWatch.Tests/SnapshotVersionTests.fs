@@ -750,7 +750,7 @@ let ``a source read after it moved is refused, not served under its old version`
         let snapshot =
             FsHotWatch.ProjectSnapshots.build firstGeneration (movingHash "before" "after") None opened options
 
-        let otherFile = snapshot.SourceFiles |> List.find (fun f -> f.FileName = other)
+        let otherFile = snapshot.SourceFiles |> Array.find (fun f -> f.FileName = other)
         test <@ otherFile.Version = "before" @>
         raises<IOException> <@ otherFile.GetSource() @>)
 
@@ -974,22 +974,24 @@ let ``a project reached twice is snapshotted once, and non-F# references pass th
         let snapshot =
             FsHotWatch.ProjectSnapshots.build firstGeneration (fun _ -> "h") None opened c
 
-        let outputs = snapshot.ReferencedProjects |> List.map (fun r -> r.OutputFile)
+        let outputs = snapshot.ReferencedProjects |> Array.map (fun r -> r.OutputFile)
 
         test
             <@
-                outputs = [ Path.Combine(dir, "A.dll")
-                            Path.Combine(dir, "B.dll")
-                            Path.Combine(dir, "IL.dll")
-                            Path.Combine(dir, "PE.dll") ]
+                outputs = [| Path.Combine(dir, "A.dll")
+                             Path.Combine(dir, "B.dll")
+                             Path.Combine(dir, "IL.dll")
+                             Path.Combine(dir, "PE.dll") |]
             @>
 
         let aDirect, aThroughB =
             match snapshot.ReferencedProjects with
-            | FSharpReferencedProjectSnapshot.FSharpReference(_, direct) :: FSharpReferencedProjectSnapshot.FSharpReference(_,
-                                                                                                                            viaB) :: _ ->
+            | [| FSharpReferencedProjectSnapshot.FSharpReference(_, direct)
+                 FSharpReferencedProjectSnapshot.FSharpReference(_, viaB)
+                 _
+                 _ |] ->
                 match viaB.ReferencedProjects with
-                | [ FSharpReferencedProjectSnapshot.FSharpReference(_, throughB) ] -> direct, throughB
+                | [| FSharpReferencedProjectSnapshot.FSharpReference(_, throughB) |] -> direct, throughB
                 | other -> failwith $"unexpected %A{other}"
             | other -> failwith $"unexpected %A{other}"
 

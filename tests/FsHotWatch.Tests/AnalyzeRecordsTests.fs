@@ -515,7 +515,7 @@ let private startWith
 
                 return
                     [ { AnalyzerName = "Fixture"
-                        Output = Result.Ok(findingsFor sources[context.FileName]) } ]
+                        Output = Result.Ok(findingsFor sources[context.FileName] |> List.map (reportedBy "Fixture")) } ]
             }
 
     let store =

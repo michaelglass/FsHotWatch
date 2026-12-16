@@ -1379,18 +1379,6 @@ let ``createCliContext carries a real typed tree through the reflection construc
 
     test <@ context.TypedTree |> Option.isSome @>
 
-/// The g-research analyzer set, from the package this test project references.
-/// Resolved rather than assumed: if it is not there the test FAILS, because a
-/// silently-empty analyzer set would make the comparison below pass for the wrong
-/// reason — the exact shape of defect this whole change is about.
-let private gResearchAnalyzerDir =
-    let root =
-        Environment.GetEnvironmentVariable "NUGET_PACKAGES"
-        |> Option.ofObj
-        |> Option.defaultWith (fun () -> FsHotWatch.TestRoots.NuGetCache.root ())
-
-    IO.Path.Combine(root, "g-research.fsharp.analyzers", "0.25.0", "analyzers", "dotnet", "fs")
-
 /// One planted violation per g-research typed rule. Each binding is the smallest shape
 /// its rule reports; the logging rules match calls into the logging abstractions, so
 /// the probe references the copy this test project ships beside itself.
@@ -1417,12 +1405,15 @@ let private gResearchPlants =
 
 [<Fact(Timeout = 120000)>]
 let ``the configured analyzer set walks a typed tree from this FCS and fires every typed rule`` () =
-    // g-research 0.25.0 is built against FSharp.Analyzers.SDK 0.39 and this FCS, so
+    // our g-research build is compiled against this FCS and SDK (docs/upstream-fcs.md), so
     // handed a real typed tree its rules RUN instead of raising `MissingMethodException`
     // on every file (the 0.23.0 state).
     // "No failures" alone would pass for an empty set or a tree nobody walked, so each
     // typed rule must also REPORT its planted violation.
-    Assert.True(IO.Directory.Exists gResearchAnalyzerDir, $"analyzer package missing at {gResearchAnalyzerDir}")
+    // Asserted rather than assumed: a silently empty analyzer set is the very defect this
+    // test is about.
+    let analyzerDir = gResearchAnalyzerDir ()
+    Assert.True(IO.Directory.Exists analyzerDir, $"analyzer package missing at {analyzerDir}")
 
     let checkResults, options, parseResults =
         checkResultsWith true "typedtree-differential" gResearchPlants
@@ -1456,7 +1447,7 @@ let ``the configured analyzer set walks a typed tree from this FCS and fires eve
     let client =
         FSharp.Analyzers.SDK.Client<FSharp.Analyzers.SDK.CliAnalyzerAttribute, FSharp.Analyzers.SDK.CliContext>()
 
-    let loaded = client.LoadAnalyzers gResearchAnalyzerDir
+    let loaded = client.LoadAnalyzers analyzerDir
     Assert.True(loaded.Analyzers > 0, "no analyzers loaded — every assertion below would be vacuous")
 
     let results =
@@ -1467,7 +1458,7 @@ let ``the configured analyzer set walks a typed tree from this FCS and fires eve
             checkResultsObj
             realTypedTree
             (box options)
-        |> client.RunAnalyzersSafely
+        |> client.RunAnalyzers
         |> Async.RunSynchronously
 
     let failures =
@@ -1481,7 +1472,7 @@ let ``the configured analyzer set walks a typed tree from this FCS and fires eve
         results
         |> List.collect (fun r ->
             match r.Output with
-            | Result.Ok messages -> messages |> List.map (fun m -> m.Code)
+            | Result.Ok messages -> messages |> List.map (fun m -> m.Message.Code)
             | Result.Error _ -> [])
         |> Set.ofList
 
@@ -1869,7 +1860,7 @@ let private clean
     (messages: FSharp.Analyzers.SDK.Message list)
     : FSharp.Analyzers.SDK.AnalysisResult =
     { AnalyzerName = analyzer
-      Output = Result.Ok messages }
+      Output = Result.Ok(messages |> List.map (reportedBy analyzer)) }
 
 let private raising (analyzer: string) (ex: exn) : FSharp.Analyzers.SDK.AnalysisResult =
     { AnalyzerName = analyzer

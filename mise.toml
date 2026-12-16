@@ -7,7 +7,7 @@
 # `dotnet restore` honours it but `dotnet build`'s implicit restore does not (measured).
 # MUST equal the FSharp.Core version in Directory.Packages.props (PackageFloorTests checks).
 [env]
-FSharpCoreImplicitPackageVersion = "10.1.402"
+FSharpCoreImplicitPackageVersion = "11.0.102"
 
 [tools]
 dotnet = "10.0.404"

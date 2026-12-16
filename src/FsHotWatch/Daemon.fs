@@ -6593,13 +6593,15 @@ module Daemon =
     /// The checker's cache sizes at `factor`: FCS's own, except that the per-file
     /// type-checks (`TcIntermediate`) are never released while they are current.
     ///
-    /// FCS keys a file's type-check by the content of the file and of the files before
-    /// it, not by the type-check results it was computed from, so a cached file holds
-    /// the types of one particular computation of each file above it. When an upstream
-    /// file's entry is released and a downstream one kept, the next check computes the
-    /// upstream file again and folds the kept entry, which names the first declaration
-    /// of its types, into an environment holding the second: the compiler reports a type
-    /// as incompatible with itself. Entries go in least-recently-used order and a check
+    /// Before dotnet/fsharp#20643 FCS keyed a file's type-check by the content of the file
+    /// and of the files before it, not by the type-check results it was computed from, so a
+    /// cached file held the types of one particular computation of each file above it. When
+    /// an upstream file's entry was released and a downstream one kept, the next check
+    /// computed the upstream file again and folded the kept entry, which named the first
+    /// declaration of its types, into an environment holding the second: the compiler
+    /// reported a type as incompatible with itself. Our FCS carries the fix
+    /// (docs/upstream-fcs.md, `CheckerEvictionTests`); a release now costs a recomputation
+    /// of every file below it instead. Entries go in least-recently-used order and a check
     /// reaches a project's files in dependency order, so once the checked files outnumber
     /// the entries kept strongly (20 × factor), the top of the largest project goes first
     /// and the next collection frees it.

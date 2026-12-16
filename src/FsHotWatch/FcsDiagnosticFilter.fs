@@ -538,10 +538,11 @@ let internal recheckWithBudget
 // A code the file's own `#nowarn` silences (AUTOMATION-1664)
 // ---------------------------------------------------------------------------
 //
-// A long-lived TransparentCompiler checker that has seen a referenced assembly's stamp
-// move reports, from then on, a warning the checked file `#nowarn`s (FS3536, FS1182 seen);
-// `--warnaserror` makes it an error. A fresh checker of the same inputs reports nothing
-// (FCS 43.12.402 and 43.13.101 alike). The record and every signature already leave such
+// Before dotnet/fsharp#20978 a long-lived TransparentCompiler checker that had seen a
+// referenced assembly's stamp move reported, from then on, a warning the checked file
+// `#nowarn`s (FS3536, FS1182 seen); `--warnaserror` made it an error. A fresh checker of the
+// same inputs reported nothing (FCS 43.12.402 and 43.13.101 alike). Our FCS carries the fix
+// (docs/upstream-fcs.md), and FSHW-2 removes what follows. The record and every signature already leave such
 // a diagnostic out (`FileCheckResult.ownDiagnostics`); this is the standing defence for
 // the rest of the answer: a checker that misread one directive of the file is not trusted
 // for anything else it said about it, so the file is checked again on a fresh checker.

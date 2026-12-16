@@ -181,10 +181,10 @@ type internal Built =
         /// The name FCS knows a path of this project by: virtual when framed.
         Name: string -> string
         /// One per source file, in `SourceFiles` order.
-        Files: FSharpFileSnapshot list
+        Files: FSharpFileSnapshot array
         ReferencesOnDisk: ReferenceOnDisk list
         OtherOptions: string list
-        ReferencedProjects: FSharpReferencedProjectSnapshot list
+        ReferencedProjects: FSharpReferencedProjectSnapshot array
         Key: Lazy<string>
     }
 
@@ -481,10 +481,10 @@ let private buildTree
                             upstream.Snapshot
                         )
                     | Other snapshot -> snapshot)
+                |> Array.ofList
 
             let files =
                 Array.map2 (fun path version -> fileSnapshot path version (name path)) opts.SourceFiles sourceVersions
-                |> List.ofArray
 
             let virtualOptions =
                 otherOptions
@@ -556,7 +556,7 @@ let private withOpenFile (openFile: OpenFile) (options: FSharpProjectOptions) (b
             projectId = options.ProjectId,
             sourceFiles =
                 (built.Files
-                 |> List.mapi (fun i file ->
+                 |> Array.mapi (fun i file ->
                      if i = index then
                          openFileSnapshot openFile (built.Name openFile.Path)
                      else

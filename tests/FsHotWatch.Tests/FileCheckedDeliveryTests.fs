@@ -520,10 +520,11 @@ let ``a signature change in a referenced project re-checks its dependents, and a
 
 [<Fact(Timeout = 300000)>]
 let ``a #nowarn file a change batch re-checks leaves no refusal in the analysis receipt or the ledger`` () =
-    // App is built with --warnaserror+ and Use.fs silences FS0057 with #nowarn, so FCS
-    // reports the experimental use at Error severity anyway (dotnet/fsharp#9796). What
-    // reaches the receipt must be filtered exactly as what reaches the ledger is,
-    // whichever cohort delivered the result.
+    // App is built with --warnaserror+ and Use.fs silences FS0057 with #nowarn. Before
+    // dotnet/fsharp#20978 a warm checker reported the code anyway on a change batch's
+    // re-check, at Error severity. Our FCS carries that fix (docs/upstream-fcs.md), so the
+    // warm checker's own answer, read before `FcsSuppression` leaves anything out of it,
+    // must be clean.
     // Installed before the daemon exists, so its workers log here too.
     let lines = System.Collections.Concurrent.ConcurrentQueue<string>()
 
@@ -582,17 +583,12 @@ let ``a #nowarn file a change batch re-checks leaves no refusal in the analysis 
                 fixture.Late
                 "module Late\n[<Experimental(\"try\")>]\nlet tripled = Middle.doubled * 3\nlet extra = 0\n"
 
-        // Positive control: the batch delivered Use, and the warm checker really did report
-        // the suppressed code in it: the pipeline named the fault (AUTOMATION-1664) and
-        // delivered a fresh checker's answer instead, which reports nothing.
         Assert.True(batch.ContainsKey "Use.fs", $"the batch must re-check Use: %A{batch}")
 
-        Assert.True(
-            lines
-            |> Seq.exists (fun line -> line.Contains "FCS FAULT" && line.Contains "Use.fs" && line.Contains "FS0057"),
-            $"the warm checker's answer must name the #nowarn-suppressed code: %A{List.ofSeq lines}"
-        )
-
+        // `batch` counts the errors FCS reported. The pipeline answers a code the file's
+        // #nowarn silences by logging a fault and checking again on a fresh checker
+        // (AUTOMATION-1664), so only with no fault logged is that count the warm checker's.
+        Assert.Empty(lines |> Seq.filter _.Contains("FCS FAULT"))
         Assert.Equal(0, batch["Use.fs"])
 
         Assert.Empty(refusalsFor fixture.Use)

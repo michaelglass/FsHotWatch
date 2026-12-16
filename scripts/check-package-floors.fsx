@@ -22,11 +22,38 @@ open System.Xml.Linq
 
 let watchedPackages = [ "FSharp.Core"; "FSharp.Compiler.Service" ]
 
-let numericVersion (raw: string) =
-    let release = raw.Split('-', '+').[0].Trim()
+/// A prerelease identifier, ordered as NuGet orders them: a number sorts below any text.
+type Identifier =
+    | Number of int
+    | Text of string
 
-    match Version.TryParse release with
-    | true, version -> Some version
+/// The release numbers, then the label. Our own FCS is `43.14.200-mg.2`: without the label a
+/// floor of `-mg.3` would read as equal to it. The union's order is NuGet's: a prerelease sorts
+/// below its release.
+type Label =
+    | Prerelease of Identifier list
+    | Release
+
+type PackageVersion = { Numbers: Version; Label: Label }
+
+let parseVersion (raw: string) =
+    let withoutMetadata = raw.Split('+').[0].Trim()
+
+    let numbers, label =
+        match withoutMetadata.IndexOf '-' with
+        | -1 -> withoutMetadata, Release
+        | dash ->
+            let identifiers =
+                withoutMetadata.Substring(dash + 1).Split('.')
+                |> Array.map (fun identifier ->
+                    match Int32.TryParse identifier with
+                    | true, number -> Number number
+                    | _ -> Text(identifier.ToLowerInvariant()))
+
+            withoutMetadata.Substring(0, dash), Prerelease(List.ofArray identifiers)
+
+    match Version.TryParse numbers with
+    | true, version -> Some { Numbers = version; Label = label }
     | _ -> None
 
 let pinnedVersions (propsPath: string) =
@@ -51,7 +78,7 @@ let pinnedVersions (propsPath: string) =
             Error
                 $"%s{id} is not pinned: Directory.Packages.props declares '%s{version}', so every pack writes whatever restore resolved that day as the floor"
         | Some version ->
-            match numericVersion version with
+            match parseVersion version with
             | Some parsed -> id, Ok(version, parsed)
             | None -> id, Error $"%s{id} pin '%s{version}' is not a version")
 
@@ -118,7 +145,7 @@ let check (propsPath: string) (packageDir: string) =
 
                 match List.tryFind (fun (pinned, _) -> pinned = id) pins with
                 | Some(_, Ok(pinText, pin)) ->
-                    match numericVersion floor with
+                    match parseVersion floor with
                     | Some parsed when parsed <= pin -> None
                     | Some _ ->
                         Some

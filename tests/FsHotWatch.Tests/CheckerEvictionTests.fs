@@ -3,14 +3,13 @@ module FsHotWatch.Tests.CheckerEvictionTests
 // FS0057: `TransparentCompiler.CacheSizes` and project snapshots are experimental in FCS 43.*.
 #nowarn "57"
 
-// The checker caches each file's type-check under a key made of the file's content and
-// the content before it — not of the type-check results it was computed from. A cached
-// file therefore holds the types of the particular computation of each file above it
-// that it was checked against. If an upstream file's entry is released while a
-// downstream one is kept, the next check computes the upstream file again, declares
-// its types a second time, and folds the kept downstream entry — which names the
-// first declaration — into the same environment. The compiler then reports a type as
-// incompatible with itself.
+// A cached type-check of a file holds the types of the particular computation of each file
+// above it that it was checked against. If an upstream file's entry is released while a
+// downstream one is kept, the next check computes the upstream file again and declares its
+// types a second time. FCS used to fold the kept downstream entry, which names the first
+// declaration, into the same environment, and then reported a type as incompatible with
+// itself. Our FCS carries dotnet/fsharp#20643, which keys each entry by the earlier results
+// it was built from, so the downstream file is computed again too.
 //
 // The checker releases entries in least-recently-used order, and a check reaches a
 // project's files in dependency order, so the files at the top of a project are the
@@ -92,13 +91,12 @@ let private checkAcrossACollection (sizes: TransparentCompiler.CacheSizes) : str
         first @ errorsOf "E.fs")
 
 [<Fact(Timeout = 120000)>]
-let ``a checker keeping fewer type-checks than the project has reports a type incompatible with itself`` () =
-    // The control: FCS's own sizes at factor 1 keep 20 per-file type-checks for a
-    // 27-file prefix. If this stops failing, FCS no longer mixes computations across a
-    // release, and `Daemon.checkerCacheSizes` can go back to `CacheSizes.Create`.
+let ``a checker keeping fewer type-checks than the project has does not split a type`` () =
+    // FCS's own sizes at factor 1 keep 20 per-file type-checks for a 27-file prefix, so this
+    // check does release entries it then computes again.
     let errors = checkAcrossACollection (TransparentCompiler.CacheSizes.Create 1)
 
-    test <@ errors |> List.exists FcsDiagnosticFilter.isSelfIncompatibleTypeMessage @>
+    test <@ List.isEmpty errors @>
 
 [<Fact(Timeout = 120000)>]
 let ``the daemon's checker keeps every file's type-check, so a collection cannot split a type`` () =

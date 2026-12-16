@@ -17,9 +17,6 @@
     <IsPackable>false</IsPackable>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
-    <!-- NU1605 (version downgrade) is expected: the shim pins FCS 43.12.x
-         while FSharp.Analyzers.SDK transitively asks for an older FCS. -->
-    <NoWarn>$(NoWarn);NU1605</NoWarn>
     <!-- NU1603 (requested version not found, a HIGHER one substituted) is an error
          here, not NuGet's default warning: the pin above decides which FSharpLint
          findings the check produces (.fshw.json hashes this project for exactly that
@@ -27,13 +24,13 @@
          analyzer wearing the same path. Fail the build by name instead. -->
     <WarningsAsErrors>$(WarningsAsErrors);NU1603</WarningsAsErrors>
     <!-- Outside Central Package Management: transitive pinning would rewrite the FCS and
-         FSharp.Core this restore materializes into the analyzer bin (the shim declares FCS
-         43.12.400), changing the analyzer without changing its pin. -->
+         FSharp.Core this restore materializes into the analyzer bin, changing the analyzer
+         without changing its pin. -->
     <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="FSharpLintAnalyzerShim" Version="0.6.0-alpha.1" />
+    <PackageReference Include="FSharpLintAnalyzerShim" Version="0.6.0-alpha.1.fcs.43.14.200.mg.2" />
     <!-- The security pins Directory.Packages.props applies to every CPM project (see there). -->
     <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.13" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />

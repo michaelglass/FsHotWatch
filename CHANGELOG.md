@@ -74,6 +74,20 @@ All notable changes to FsHotWatch packages are documented here.
 > state that used to be a lie is now **unrepresentable**, so the migration is the
 > compiler telling you where you were guessing.
 
+### build: FsHotWatch runs on our own FSharp.Compiler.Service build
+
+- FCS is pinned at `[43.14.200-mg.2]`, our build of dotnet/fsharp main with open fixes merged on
+  top, and FSharp.Core at `[11.0.102]`. The analyzer packages are pinned to the builds compiled
+  against it: `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`, `G-Research.FSharp.Analyzers`
+  `0.28.0-fcs.43.14.200.mg.2` and `FSharpLintAnalyzerShim`
+  `0.6.0-alpha.1.fcs.43.14.200.mg.2`. An analyzer compiled against FCS 43.12 no longer loads.
+- **These packages are not on nuget.org.** A project that references a FsHotWatch or TestPrune
+  library needs `https://michaelglass.github.io/nuget-feed/index.json` as a source too; see
+  `docs/upstream-fcs.md`.
+- A warm checker no longer reports a code the file's own `#nowarn` silences
+  (dotnet/fsharp#20978), and no longer reports a type as incompatible with itself after it
+  releases an upstream file's entry (dotnet/fsharp#20643).
+
 ### test-prune: a restarted daemon diffs from a full pass instead of running the full suite again
 
 Before this, a restarted daemon ran the full suite in nearly every workspace. Two changes fix
