@@ -137,7 +137,7 @@ let ``a coverage-graded project with no coverage report publishes nothing`` () =
                 (key "c")
                 { green with
                     CoverageRequired = true
-                    Coverage = Some("/r/cov.xml", "<coverage/>") } = None
+                    Coverage = Some "/r/cov.xml" } = None
         @>
 
 [<Fact>]
@@ -323,51 +323,68 @@ let ``reading and deleting tolerate what cannot be read or deleted`` () =
 
 [<Fact>]
 let ``an entry names its project relatively and carries the run's own numbers`` () =
-    let candidate: TestEvidenceRun.Candidate =
-        { Project = "T"
-          ProjectFile = "/work/a/tests/T/T.fsproj"
-          Closure = []
-          TestConfig = "{}" }
+    FsHotWatch.Tests.TestHelpers.withTempDir "evrun-entry" (fun dir ->
+        let candidate: TestEvidenceRun.Candidate =
+            { Project = "T"
+              ProjectFile = IO.Path.Combine(dir, "tests", "T", "T.fsproj")
+              Closure = []
+              TestConfig = "{}" }
 
-    let k = TestEvidenceKey.ofLabels [ "closure", "c" ]
-    let producer = (storeEntry k).Producer
+        let k = TestEvidenceKey.ofLabels [ "closure", "c" ]
+        let producer = (storeEntry k).Producer
+        let coverage = IO.Path.Combine(dir, "T.xml")
+        IO.File.WriteAllText(coverage, $"<source>%s{dir}/src</source>")
 
-    let entry =
-        TestEvidenceRun.entryOf
-            "/work/a"
-            candidate
-            k
-            producer
-            { green with
-                Coverage = Some("/work/a/cov/T.xml", "<source>/work/a/src</source>") }
+        let entryOf run =
+            match TestEvidenceRun.entryOf dir candidate k producer run with
+            | Ok entry -> entry
+            | Error why -> failwith why
 
-    test <@ entry.Project = "tests/T/T.fsproj" @>
+        let entry = entryOf { green with Coverage = Some coverage }
+        test <@ entry.Project = "tests/T/T.fsproj" @>
 
-    test
-        <@
-            entry.Summary.Tests = 2
-            && entry.Summary.Passed = 2
-            && entry.Summary.DurationMs = 3000L
-        @>
+        test
+            <@
+                entry.Summary.Tests = 2
+                && entry.Summary.Passed = 2
+                && entry.Summary.DurationMs = 3000L
+            @>
 
-    test
-        <@
-            entry.Coverage = Some
-                { Path = "cov/T.xml"
-                  Content = $"<source>%s{TestEvidenceStore.RepoRootPlaceholder}/src</source>" }
-        @>
+        test <@ entry.Coverage |> Option.map _.Path = Some "T.xml" @>
+        let rebound = IO.Path.Combine(dir, "rebound.xml")
+        TestEvidenceStore.PackedReport.writeTo "/work/b" rebound entry.Coverage.Value.Content
+        test <@ IO.File.ReadAllText rebound = "<source>/work/b/src</source>" @>
 
-    let noRun =
-        TestEvidenceRun.entryOf
-            "/work/a"
-            candidate
-            k
-            producer
-            { green with
-                Result = TestsErrored(HostAbort.NotUsable "x")
-                Report = None }
+        let noRun =
+            entryOf
+                { green with
+                    Result = TestsErrored(HostAbort.NotUsable "x")
+                    Report = None }
 
-    test <@ noRun.Summary.Tests = 0 && noRun.Summary.DurationMs = 0L && noRun.Report = "" @>
+        test <@ noRun.Summary.Tests = 0 && noRun.Summary.DurationMs = 0L && noRun.Report = "" @>)
+
+[<Fact>]
+let ``a run whose coverage report cannot be read makes no entry, naming the report`` () =
+    FsHotWatch.Tests.TestHelpers.withTempDir "evrun-unreadable" (fun dir ->
+        let candidate: TestEvidenceRun.Candidate =
+            { Project = "T"
+              ProjectFile = IO.Path.Combine(dir, "T.fsproj")
+              Closure = []
+              TestConfig = "{}" }
+
+        let k = TestEvidenceKey.ofLabels [ "closure", "c" ]
+
+        let whyNot path =
+            match
+                TestEvidenceRun.entryOf dir candidate k (storeEntry k).Producer { green with Coverage = Some path }
+            with
+            | Ok _ -> "an entry"
+            | Error why -> why
+
+        // Gone since the run wrote it, and a directory, which no process can read as a file.
+        for path in [ IO.Path.Combine(dir, "gone.xml"); dir ] do
+            let why = whyNot path
+            test <@ why.StartsWith("its coverage report cannot be read: ", StringComparison.Ordinal) @>)
 
 [<Fact>]
 let ``a stored report that is not an object is filed as it was stored`` () =

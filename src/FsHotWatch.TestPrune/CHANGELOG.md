@@ -5,6 +5,12 @@
 - fix: a test host that refuses its command line (an invalid `--filter-*`, such as a wildcard in the middle) is reported
   in its own words, with no advice to re-run on a machine with headroom, and a host that ends without a usable report
   sends the last lines of its output in the `run-tests` reply (FSHW-79).
+- fix: publishing test evidence no longer grows the daemon with the size of the coverage reports (FSHW-54). Every
+  launched project's report was read whole and held as text at once, rewritten with a regex and gzipped from memory;
+  each is now streamed from its file into the compressed form the store keeps, one qualifying project at a time, and
+  reusing evidence writes the report the same way. On a 200,000-line report the live heap's peak fell from 21 MB to
+  3.2 MB. A green whose coverage report exists but cannot be read is withheld, naming why.
+  `TestEvidenceRun.ProducedRun.Coverage` is the report's path, and `entryOf` returns a `Result`.
 
 
 ## 0.13.0-alpha.131 - 2026-12-15

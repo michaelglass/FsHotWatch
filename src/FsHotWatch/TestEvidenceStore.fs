@@ -45,9 +45,17 @@ type Summary =
       Skipped: int
       DurationMs: int64 }
 
+/// A coverage report held gzip-compressed, as the store keeps it: a Cobertura report is
+/// tens of megabytes to gigabytes of repetitive XML per project, and is never held whole
+/// as text (FSHW-54). Measured on one repository's full suite, a 32.5 MB report compressed
+/// to 1.7 MB, so the store holds many trees' evidence. Made only by the `PackedReport`
+/// module, so its bytes always decompress.
+type PackedReport = private PackedReport of gzip: byte[]
+
 /// The project's coverage report, with paths inside the producing checkout written
-/// relative to it (`relativise`), so a reader can `rebind` them into its own.
-type CoverageBlob = { Path: string; Content: string }
+/// relative to it (`PackedReport.ofFile`), so a reader can write it with them bound to its
+/// own (`PackedReport.writeTo`).
+type CoverageBlob = { Path: string; Content: PackedReport }
 
 type Entry =
     {
@@ -135,22 +143,119 @@ let private rootSpellings (repoRoot: string) =
     |> List.distinct
     |> List.sortByDescending String.length
 
-/// `text` with every occurrence of `repoRoot` — under any spelling, and only where it is a
-/// whole path prefix (`/w/repo` never rewrites `/w/repo2`) — replaced by the placeholder.
+/// The characters a rewrite reads at a time.
+[<Literal>]
+let private RewriteBlock = 16384
+
+/// Copy `reader` to `writer` with every match of `pattern` replaced by `replacement`,
+/// holding one block at a time however long the text or its lines are. `longest` is the
+/// length of the longest match. A match is taken only where it starts more than `longest`
+/// characters before the end of what is buffered, so the match and the one character a
+/// lookahead may read are there; a later one waits for the next block.
+let private rewrite
+    (pattern: Text.RegularExpressions.Regex)
+    (longest: int)
+    (replacement: string)
+    (reader: TextReader)
+    (writer: TextWriter)
+    =
+    let buffer: char[] = Array.zeroCreate (RewriteBlock + longest)
+    let mutable held = 0
+    let mutable ended = false
+
+    while not ended do
+        let read = reader.ReadBlock(buffer, held, buffer.Length - held)
+        held <- held + read
+        ended <- held < buffer.Length
+        let settled = if ended then held else held - longest
+        let mutable copied = 0
+        let mutable matches = pattern.EnumerateMatches(ReadOnlySpan(buffer, 0, held))
+
+        while matches.MoveNext() && matches.Current.Index < settled do
+            let found = matches.Current
+            writer.Write(buffer, copied, found.Index - copied)
+            writer.Write replacement
+            copied <- found.Index + found.Length
+
+        let keepFrom = max copied settled
+        writer.Write(buffer, copied, keepFrom - copied)
+        held <- held - keepFrom
+        Array.Copy(buffer, keepFrom, buffer, 0, held)
+
+/// `reader`'s text with every occurrence of `repoRoot` — under any spelling, and only where
+/// it is a whole path prefix (`/w/repo` never rewrites `/w/repo2`) — replaced by the
+/// placeholder.
+let private relativiseInto (repoRoot: string) (reader: TextReader) (writer: TextWriter) =
+    let spellings = rootSpellings repoRoot
+
+    let anySpelling =
+        spellings |> List.map Text.RegularExpressions.Regex.Escape |> String.concat "|"
+
+    rewrite
+        (Text.RegularExpressions.Regex $"(?:%s{anySpelling})(?=[/\\\\\"'<\\s]|$)")
+        spellings.Head.Length
+        RepoRootPlaceholder
+        reader
+        writer
+
+/// `relativiseInto` for a text already in memory, as a CTRF report is.
 let relativise (repoRoot: string) (text: string) =
-    rootSpellings repoRoot
-    |> List.fold
-        (fun (acc: string) spelling ->
-            System.Text.RegularExpressions.Regex.Replace(
-                acc,
-                System.Text.RegularExpressions.Regex.Escape spelling + "(?=[/\\\\\"'<\\s]|$)",
-                RepoRootPlaceholder.Replace("$", "$$")
-            ))
-        text
+    let writer = new StringWriter()
+    relativiseInto repoRoot (new StringReader(text)) writer
+    writer.ToString()
 
 /// `text` with the placeholder bound to `repoRoot`.
 let rebind (repoRoot: string) (text: string) =
     text.Replace(RepoRootPlaceholder, trimmed repoRoot)
+
+/// Streams here are disposed with `using`, not `use`: `use` compiles a null check into the
+/// caller, a branch no test can take and the file's coverage floor counts.
+module PackedReport =
+    let private unpack (gzip: byte[]) =
+        new Compression.GZipStream(new MemoryStream(gzip), Compression.CompressionMode.Decompress)
+
+    /// `reader`'s text relativised to `repoRoot` and compressed, a block at a time.
+    let ofReader (repoRoot: string) (reader: TextReader) : PackedReport =
+        let packed = new MemoryStream()
+
+        // Disposing the writer disposes the gzip stream, which writes its footer, so that
+        // scope ends first; `ToArray` still answers on the closed buffer.
+        using
+            (new StreamWriter(new Compression.GZipStream(packed, Compression.CompressionLevel.Optimal)))
+            (fun writer -> relativiseInto repoRoot reader writer)
+
+        PackedReport(packed.ToArray())
+
+    /// The report at `path` relativised to `repoRoot` and compressed, or why it cannot be
+    /// read.
+    let ofFile (repoRoot: string) (path: string) : Result<PackedReport, string> =
+        try
+            using (new StreamReader(path)) (ofReader repoRoot) |> Ok
+        with
+        | :? IOException
+        | :? UnauthorizedAccessException as ex -> Error ex.Message
+
+    /// Write the report to `path` with its placeholder bound to `repoRoot`.
+    let writeTo (repoRoot: string) (path: string) (PackedReport gzip) : unit =
+        using (new StreamReader(unpack gzip)) (fun reader ->
+            using (new StreamWriter(path)) (fun writer ->
+                rewrite
+                    (Text.RegularExpressions.Regex(Text.RegularExpressions.Regex.Escape RepoRootPlaceholder))
+                    RepoRootPlaceholder.Length
+                    (trimmed repoRoot)
+                    reader
+                    writer))
+
+    /// The report as an entry's JSON holds it: base64 over the gzip bytes.
+    let internal toBase64 (PackedReport gzip) : string = Convert.ToBase64String gzip
+
+    /// The inverse of `toBase64`. Text that is not base64 throws `FormatException`, and
+    /// bytes that are not a gzip stream throw `InvalidDataException`; `decode` reads both
+    /// as corrupt.
+    let internal ofBase64 (stored: string) : PackedReport =
+        let gzip = Convert.FromBase64String stored
+        using (unpack gzip) (fun unpacked -> unpacked.CopyTo Stream.Null)
+        PackedReport gzip
 
 /// Environment variable that turns evidence reuse off: `0` means every project runs
 /// exactly as it would without a store.
@@ -189,39 +294,6 @@ let directoryFor (repoRoot: string) =
 let private isKeyValue (key: string) =
     key.Length = 64 && key |> Seq.forall Uri.IsHexDigit
 
-/// A coverage report as stored: gzip, then base64. A Cobertura report is tens of megabytes
-/// of repetitive XML per project, and written raw as a JSON string inside the envelope's
-/// JSON string it grew by half again in escapes. Measured on one repository's full suite,
-/// a 32.5 MB report compressed to 1.7 MB, so the store holds many trees' evidence rather
-/// than about two.
-let private compress (text: string) : string =
-    let buffer = new MemoryStream()
-    // Disposed explicitly rather than by `use`: the gzip footer is written on dispose, and
-    // `ToArray` still answers on the closed buffer.
-    let gzip = new Compression.GZipStream(buffer, Compression.CompressionLevel.Optimal)
-
-    try
-        let bytes = Text.Encoding.UTF8.GetBytes text
-        gzip.Write(bytes, 0, bytes.Length)
-    finally
-        gzip.Dispose()
-
-    Convert.ToBase64String(buffer.ToArray())
-
-/// The inverse of `compress`. Text that is not base64 throws `FormatException`, and bytes
-/// that are not a gzip stream throw `InvalidDataException`; `decode` reads both as corrupt.
-let private decompress (stored: string) : string =
-    let gzip =
-        new Compression.GZipStream(
-            new MemoryStream(Convert.FromBase64String stored),
-            Compression.CompressionMode.Decompress
-        )
-
-    try
-        (new StreamReader(gzip, Text.Encoding.UTF8)).ReadToEnd()
-    finally
-        gzip.Dispose()
-
 let private serializePayload (entry: Entry) : string =
     let o = JsonObject()
     o["key"] <- entry.Key
@@ -252,7 +324,7 @@ let private serializePayload (entry: Entry) : string =
     | Some c ->
         let co = JsonObject()
         co["path"] <- c.Path
-        co["gzip"] <- compress c.Content
+        co["gzip"] <- PackedReport.toBase64 c.Content
         o["coverage"] <- co
     | None -> ()
 
@@ -303,7 +375,7 @@ let private parsePayload (payload: string) : Entry =
         | Some c when c.ValueKind = JsonValueKind.Object ->
             Some
                 { Path = req c "path"
-                  Content = decompress (req c "gzip") }
+                  Content = PackedReport.ofBase64 (req c "gzip") }
         | _ -> None }
 
 /// The envelope written to disk: schema, a checksum of the payload, and the payload as a

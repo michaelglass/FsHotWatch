@@ -17,6 +17,10 @@ let private keyFor (closure: string) : TestEvidenceKey.Key =
 
 let private t0 = DateTimeOffset(2026, 10, 16, 12, 0, 0, TimeSpan.Zero)
 
+let private packed (text: string) : PackedReport =
+    use reader = new StringReader(text)
+    PackedReport.ofReader "/work/ws-a" reader
+
 let private entryFor (project: string) (key: TestEvidenceKey.Key) (earnedAt: DateTimeOffset) =
     { Key = key.Value
       Project = project
@@ -37,7 +41,7 @@ let private entryFor (project: string) (key: TestEvidenceKey.Key) (earnedAt: Dat
       Coverage =
         Some
             { Path = "coverage/T/coverage.cobertura.xml"
-              Content = $"<source>%s{RepoRootPlaceholder}/src</source>" } }
+              Content = packed "<source>/work/ws-a/src</source>" } }
 
 let private withStore (body: string -> (DateTimeOffset -> unit) -> (unit -> string list) -> Store -> unit) =
     withTempDir "evstore" (fun dir ->
@@ -540,6 +544,36 @@ let ``relativising rewrites only a whole root, under every spelling of it`` () =
             test
                 <@ stored = $"<source>%s{RepoRootPlaceholder}/src</source><source>%s{RepoRootPlaceholder}/src</source>" @>)
 
+// A report is rewritten a block at a time. Cobertura writers may put a whole report on one
+// line, so a root, or the character that decides whether it is one, can fall anywhere
+// across a block's edge. Each text slides a root, a longer sibling and a root at the very
+// end over every offset around two blocks' edges.
+[<Fact>]
+let ``a root is rewritten wherever it falls across a block's edge`` () =
+    let root = "/w/repo"
+
+    for edge in [ 16384; 32768 ] do
+        for offset in edge - 24 .. edge + 24 do
+            let padding = String('x', offset)
+            let text = $"%s{padding}%s{root}/a%s{root}2/b%s{root}"
+            let stored = relativise root text
+
+            let expected =
+                $"%s{padding}%s{RepoRootPlaceholder}/a%s{root}2/b%s{RepoRootPlaceholder}"
+
+            test <@ stored = expected @>
+
+[<Fact>]
+let ``a packed report is written with its placeholder bound, wherever it falls across a block's edge`` () =
+    withTempDir "evstore-packed" (fun dir ->
+        let path = Path.Combine(dir, "report.xml")
+
+        for offset in 16384 - 24 .. 16384 + 24 do
+            let padding = String('x', offset)
+            PackedReport.writeTo "/work/ws-b" path (packed $"%s{padding}/work/ws-a/src/A.fs")
+            let written = File.ReadAllText path
+            test <@ written = $"%s{padding}/work/ws-b/src/A.fs" @>)
+
 [<Fact>]
 let ``a path under a directory that cannot be searched resolves as far as it can`` () =
     if not (OperatingSystem.IsWindows()) then
@@ -607,7 +641,7 @@ let ``a coverage report is stored compressed and read back byte for byte`` () =
     // evicted the last tree's evidence.
     withStore (fun dir _ _ store ->
         let row i =
-            $"""<line number="%d{i}" hits="1" branch="false" /><class name="M%d{i}" filename="%s{RepoRootPlaceholder}/src/A.fs">"""
+            $"""<line number="%d{i}" hits="1" branch="false" /><class name="M%d{i}" filename="/work/ws-a/src/A.fs">"""
 
         let report =
             "<coverage>" + (Seq.init 20_000 row |> String.concat "\n") + "</coverage>"
@@ -619,14 +653,18 @@ let ``a coverage report is stored compressed and read back byte for byte`` () =
                 Coverage =
                     Some
                         { Path = "coverage/T/coverage.cobertura.xml"
-                          Content = report } }
+                          Content = packed report } }
 
         test <@ store.Write entry @>
         let onDisk = entryFiles dir |> List.sumBy (fun f -> FileInfo(f).Length)
         test <@ onDisk * 10L < int64 report.Length @>
 
         match store.Lookup("tests/T/T.fsproj", key) with
-        | Lookup.Hit read -> test <@ read = entry @>
+        | Lookup.Hit read ->
+            test <@ read = entry @>
+            let written = Path.Combine(dir, "rebound.xml")
+            PackedReport.writeTo "/work/ws-a" written read.Coverage.Value.Content
+            test <@ File.ReadAllText written = report @>
         | Lookup.Miss miss -> failwith (describeMiss miss))
 
 [<Fact>]

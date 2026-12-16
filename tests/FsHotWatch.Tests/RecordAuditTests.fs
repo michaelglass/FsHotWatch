@@ -940,7 +940,7 @@ let private fileEvidence
           Coverage =
             Some
                 { Path = $".fshw/test-runs/%s{runId}/T.coverage.cobertura.xml"
-                  Content = runId } }
+                  Content = TestEvidenceStore.PackedReport.ofReader worktree (new StringReader(runId)) } }
 
     let path = Path.Combine(root, key.Substring(0, 2), key + ".json")
     Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore

@@ -206,12 +206,11 @@ let internal tryReuseWith (env: ReuseEnv) (config: TestConfig) : bool =
 
             match Map.tryFind config.Project coveragePathsByProject, entry.Coverage with
             | Some paths, Some blob ->
-                let content = TestEvidenceStore.rebind repoRoot blob.Content
                 // Where a launch would have written it; a fresh checkout has no
                 // such directory until something writes there.
                 Directory.CreateDirectory(Path.GetDirectoryName paths.Baseline) |> ignore
-                File.WriteAllText(paths.Baseline, content)
-                File.WriteAllText(runCoveragePath runDir config.Project, content)
+                TestEvidenceStore.PackedReport.writeTo repoRoot paths.Baseline blob.Content
+                File.Copy(paths.Baseline, runCoveragePath runDir config.Project, true)
 
                 collected.Update(fun c ->
                     { c with

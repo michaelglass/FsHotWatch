@@ -51,7 +51,7 @@ The literals that encode rule 2 live in `tests/FsHotWatch.Tests/TestHelpers.fs`
 (`FantomasRunBudgetMs`, `FantomasRunWaitMs`, `RealFantomasTestCapMs`, `RealCheckWaitMs`,
 `RealCheckTestCapMs`, `DaemonStartupWaitMs`, `SyncHangBackstopMs`, `HangWaitMs`,
 `InProcessEvaluationTestCapMs`, `ScanProgressWaitMs`, `ScanProgressTestCapMs`, `PluginRunWaitMs`,
-`PluginRunTestCapMs`, `HostedSessionTestCapMs`). `FormatCheckPluginTests` pins `FantomasRunBudgetMs` to the
+`PluginRunTestCapMs`, `HostedSessionTestCapMs`, `HeapPinTestCapMs`). `FormatCheckPluginTests` pins `FantomasRunBudgetMs` to the
 product's `FormatTimeoutDefaultSec`, so raising the product bound without the caps goes
 red.
 
