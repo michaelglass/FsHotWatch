@@ -84,18 +84,29 @@ let tryRead (repoRoot: string) : Record option =
 let since (since: DateTime) (record: Record option) : Record option =
     record |> Option.filter (fun r -> r.At >= since.ToUniversalTime())
 
-/// Re-stamp `files` to now and remove the record, when one is owed. Returns the record
-/// that was repaired. A file that cannot be re-stamped is logged and skipped.
+/// How long after a shutdown was requested its killed work may still have written. The
+/// processes are killed, so this covers a write already under way and the disk's clock.
+let WriteGrace = TimeSpan.FromSeconds 5.0
+
+/// Re-stamp `files` past anything the killed work wrote and remove the record, when one is
+/// owed. Returns the record that was repaired. A file that cannot be re-stamped is logged
+/// and skipped.
+///
+/// The stamp is the shutdown's own moment plus `WriteGrace`, never the present: an output
+/// a later compile wrote is newer than it and stays fresh. Stamped "now", every artifact
+/// a compile had written since the shutdown read as stale, and a project fshw's own build
+/// command does not cover stayed so (FSHW-95). A source written after that moment keeps its
+/// own, newer time.
 let repair (repoRoot: string) (files: string list) : Record option =
     match tryRead repoRoot with
     | None -> None
     | Some owed ->
-        let now = DateTime.UtcNow
+        let stamp = min DateTime.UtcNow (owed.At + WriteGrace)
 
         for file in files do
             try
-                if File.Exists file then
-                    File.SetLastWriteTimeUtc(file, now)
+                if File.Exists file && File.GetLastWriteTimeUtc file < stamp then
+                    File.SetLastWriteTimeUtc(file, stamp)
             with ex ->
                 Logging.warn "scan" $"could not re-stamp %s{file} after an interrupted shutdown: %s{ex.Message}"
 

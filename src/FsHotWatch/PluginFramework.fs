@@ -52,9 +52,37 @@ type SharedRunClaim =
     /// This plugin's local slot is already occupied; the caller still owns this debt.
     | LocalSlotBusy
 
+/// Why a shared resource cannot be used.
+[<RequireQualifiedAccess>]
+type Unusable =
+    /// Its last owner failed. Only another owner's success clears it.
+    | Failed of reason: string
+    /// A build that reported success left these outputs stale. A compile run outside fshw
+    /// clears it too, so whoever is handed it asks the disk again (`SharedResourceState.recheck`).
+    | StaleOutputs of StaleArtifacts.StaleArtifact list
+
+module Unusable =
+    let describe (unusable: Unusable) : string =
+        match unusable with
+        | Unusable.Failed reason -> reason
+        | Unusable.StaleOutputs stale ->
+            $"build failed: %d{stale.Length} stale artifacts\n%s{StaleArtifacts.describeAll stale}"
+
 type SharedResourceState =
     | Ready
-    | Invalid of reason: string
+    | Invalid of Unusable
+
+module SharedResourceState =
+    /// The state as the disk has it now: stale outputs that were rebuilt since they were
+    /// found no longer count, and with none left the resource is usable.
+    let recheck (state: SharedResourceState) : SharedResourceState =
+        match state with
+        | Ready
+        | Invalid(Unusable.Failed _) -> state
+        | Invalid(Unusable.StaleOutputs stale) ->
+            match stale |> List.filter StaleArtifacts.isStillStale with
+            | [] -> Ready
+            | still -> Invalid(Unusable.StaleOutputs still)
 
 type SharedRunStarter<'Msg> =
     string
@@ -1158,8 +1186,10 @@ let internal registerHandlerForOwner
                             recovered, lease.Classify message
                         with failure ->
                             error pluginName $"RunExclusiveShared '%s{key}' classifier failed: %s{failure.ToString()}"
-                            Result.Error failure, Invalid $"%s{pluginName} shared result classifier faulted"
-                    | Result.Error _ -> recovered, Invalid $"%s{pluginName} shared work faulted"
+
+                            Result.Error failure,
+                            Invalid(Unusable.Failed $"%s{pluginName} shared result classifier faulted")
+                    | Result.Error _ -> recovered, Invalid(Unusable.Failed $"%s{pluginName} shared work faulted")
 
                 try
                     services.ReleaseSharedRun lease.SharedKey resourceState

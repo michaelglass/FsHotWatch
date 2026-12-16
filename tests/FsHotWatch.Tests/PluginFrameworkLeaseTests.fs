@@ -344,7 +344,7 @@ let ``a cancelled shared run hands the resource back in the state it was handed`
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun _ _ -> Some(Invalid "stale before the run")
+            ClaimOrQueueSharedRun = fun _ _ -> Some(Invalid(Unusable.Failed "stale before the run"))
             ReleaseSharedRun = fun _ state -> releases.Enqueue state }
 
     let harness = registerWithServices services probe true true
@@ -358,7 +358,7 @@ let ``a cancelled shared run hands the resource back in the state it was handed`
     test <@ idle harness @>
     // Not `Ready` (a verdict it never earned) and not "shared work faulted" (a failure
     // it never had): the cancelled run learned nothing about the resource.
-    test <@ List.ofSeq releases = [ Invalid "stale before the run" ] @>
+    test <@ List.ofSeq releases = [ Invalid(Unusable.Failed "stale before the run") ] @>
 
 [<Fact(Timeout = 30000)>]
 let ``a cancelled shared run whose resource cannot be handed back fails instead of vanishing`` () =

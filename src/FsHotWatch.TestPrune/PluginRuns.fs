@@ -400,8 +400,10 @@ let internal runTestHostExclusive
 
                     ctx.EmitTestRunCompleted completed }
 
-    let workFor =
-        function
+    // A build's refusal outlives the build, so it is asked of the disk again here: a compile
+    // run outside fshw, which no watcher reports, may have settled it since (FSHW-95).
+    let workFor state =
+        match SharedResourceState.recheck state with
         | Ready ->
             // Cancelled once every client that wanted it has gone (when `workOf` is
             // cooperative-safe), it folds as withdrawn: it closes the run it opened and
@@ -409,7 +411,7 @@ let internal runTestHostExclusive
             workOf tracked
             |> PluginWork.onAbandon (fun () -> TestRunWithdrawn(owed, reply, opened.Value))
             |> PluginWork.resultFirst
-        | Invalid reason -> PluginWork.resultFirst (async { return ArtifactsUnavailable(reason, owed, reply) })
+        | Invalid unusable -> PluginWork.resultFirst (async { return ArtifactsUnavailable(unusable, owed, reply) })
 
     // What this launch releases into the shared "build-artifacts" lease, which the
     // next claimant is handed. Only a verdict ABOUT the artifacts may change it.
@@ -420,7 +422,7 @@ let internal runTestHostExclusive
     // the build named as the culprit — until something forces a real rebuild.
     let classify =
         function
-        | ArtifactsUnavailable(reason, _, _) -> Invalid reason
+        | ArtifactsUnavailable(unusable, _, _) -> Invalid unusable
         | TestHostUnavailable _ -> Ready
         | _ -> Ready
 

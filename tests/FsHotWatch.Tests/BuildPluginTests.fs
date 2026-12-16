@@ -233,8 +233,8 @@ let ``unreadable source and unreadable destination both refuse copy evidence`` (
 let ``copy verifier passes BuildArtifactsStale through without hashing`` () =
     let stale =
         BuildArtifactsStale(
-            [ { Project = "Lib"
-                Reason = DllMissing "/repo/Lib.dll" } ],
+            [ { FsHotWatch.StaleArtifacts.StaleArtifact.Project = "Lib"
+                Reason = FsHotWatch.StaleArtifacts.DllMissing "/repo/Lib.dll" } ],
             "nominal output"
         )
 
@@ -1187,6 +1187,82 @@ let ``failed build rejects queued and later manual hosts until a success drains 
         host.EmitFileChanged(SourceChanged [ System.IO.Path.Combine(tmpDir, "Fourth.fs") ])
         waitUntil (fun () -> System.IO.File.Exists testStarted) 8000)
 
+/// FSHW-95. The build refused its stale output and nothing fshw watches changed afterwards:
+/// the compile that settles it runs outside fshw and writes only `bin/`.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``run-tests names a stale artifact and runs once a compile outside fshw has rebuilt it`` () =
+    withTempDir "run-tests-stale-artifact" (fun tmpDir ->
+        let projDir = System.IO.Path.Combine(tmpDir, "Lib")
+        let outDir = System.IO.Path.Combine(projDir, "bin", "Debug", "net10.0")
+        System.IO.Directory.CreateDirectory(outDir) |> ignore
+        let projPath = System.IO.Path.Combine(projDir, "Lib.fsproj")
+        let source = System.IO.Path.Combine(projDir, "Lib.fs")
+        let dll = System.IO.Path.Combine(outDir, "Lib.dll")
+        writeMinimalFsproj projPath "net10.0" [ "Lib.fs" ]
+        System.IO.File.WriteAllText(source, "module Lib")
+        System.IO.File.WriteAllText(dll, "before")
+        let editedAt = DateTime.UtcNow.AddMinutes -1.0
+        System.IO.File.SetLastWriteTimeUtc(source, editedAt)
+        System.IO.File.SetLastWriteTimeUtc(dll, editedAt.AddMinutes -10.0)
+
+        let graph = ProjectGraph()
+        graph.RegisterProject(AbsProjectPath.create projPath, [ AbsFilePath.create source ], [])
+        graph.RegisterProjectOutput(AbsProjectPath.create projPath, dll)
+
+        let testStarted = System.IO.Path.Combine(tmpDir, "test-started")
+        let testScript = System.IO.Path.Combine(tmpDir, "test.sh")
+        System.IO.File.WriteAllText(testScript, $"touch '{testStarted}'\n")
+
+        let host = PluginHost.create (Unchecked.defaultof<_>) tmpDir
+
+        host.RegisterHandler(
+            FsHotWatch.TestPrune.TestPrunePlugin.create
+                ":memory:"
+                tmpDir
+                (Some
+                    [ { FsHotWatch.TestPrune.PluginTypes.TestConfig.Project = "ManualTests"
+                        Command = "sh"
+                        Args = testScript
+                        Group = "default"
+                        Environment = []
+                        FilterTemplate = None
+                        ClassJoin = " "
+                        TimeoutSec = None
+                        ReportVerificationFormat = FsHotWatch.TestPrune.PluginTypes.AutoDetect
+                        Starvation = None
+                        CheckSkip = None
+                        NameHungTests = false
+                        Weight = 1.0
+                        AlwaysClasses = [] } ])
+                None
+                None
+                None
+                None
+                []
+        )
+
+        // `true`: a build that reports success and rebuilds nothing.
+        host.RegisterHandler(BuildPlugin.create "true" "" [] graph [] None [] None)
+        host.EmitFileChanged(SourceChanged [ source ])
+        waitForTerminalStatus host "build" 20000
+
+        match host.GetStatus("build") with
+        | Some(Failed(error, _, _)) ->
+            test <@ error.Contains dll @>
+            test <@ error.Contains source @>
+        | other -> Assert.Fail $"the build must fail over its stale output, got %A{other}"
+
+        let refused = host.RunCommand("run-tests", [| "{}" |]) |> Async.RunSynchronously
+        test <@ refused.Value.Contains dll @>
+        test <@ refused.Value.Contains source @>
+        test <@ not (System.IO.File.Exists testStarted) @>
+
+        System.IO.File.WriteAllText(dll, "after")
+
+        let ran = host.RunCommand("run-tests", [| "{}" |]) |> Async.RunSynchronously
+        test <@ not (ran.Value.Contains "invalid artifacts") @>
+        test <@ System.IO.File.Exists testStarted @>)
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``queued template build preserves changes for a second project root`` () =
     withTempDir "queued-template-roots" (fun tmpDir ->
@@ -1958,7 +2034,7 @@ let private stubGraph (sources: string list) (projects: string list) =
         member _.GetAllFiles() = sources |> List.map AbsFilePath.create
         member _.GetTargetFramework _ = None
         member _.GetCanonicalDllPath _ = None
-        member _.GetMaxSourceMtime _ = None }
+        member _.GetNewestSource _ = None }
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``BuildInputsHasher produces stable hash for unchanged files`` () =
@@ -2640,9 +2716,8 @@ let ``build-status returns failed JSON after BuildArtifactsStale demotion`` () =
         test <@ result.IsSome @>
         let doc = JsonDocument.Parse(result.Value)
         Assert.Equal("failed", doc.RootElement.GetProperty("status").GetString())
-        // The stale-diagnostic body must surface the "MSBuild lied" prefix.
         let output = doc.RootElement.GetProperty("output").GetString()
-        test <@ output.Contains("stale") || output.Contains("MSBuild") @>)
+        test <@ output.Contains dllPath && output.Contains srcPath @>)
 
 // ---------------------------------------------------------------------------
 // `force-rebuild`: a cache hit must not assert freshness it never
@@ -2834,7 +2909,16 @@ let ``only a passing build result vouches for the shared artifacts`` () =
         classifyBuildMsg summary (BuildDone(BuildOutputFailed [ "x" ], [], TimeSpan.Zero))
 
     test <@ passed = Ready @>
-    test <@ failed = Invalid "summary" @>
+    test <@ failed = Invalid(Unusable.Failed "summary") @>
+
+    let stale: FsHotWatch.StaleArtifacts.StaleArtifact list =
+        [ { Project = "Lib"
+            Reason = FsHotWatch.StaleArtifacts.DllMissing "/repo/Lib.dll" } ]
+
+    let refused =
+        classifyBuildMsg summary (BuildDone(BuildArtifactsStale(stale, "ok"), [], TimeSpan.Zero))
+
+    test <@ refused = Invalid(Unusable.StaleOutputs stale) @>
 
     match classifyBuildMsg summary ForceRebuildRequested with
     | Invalid _ -> ()

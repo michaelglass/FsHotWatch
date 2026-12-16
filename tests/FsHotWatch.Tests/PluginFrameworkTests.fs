@@ -118,8 +118,11 @@ let ``shared run scheduler preserves invalid idle state until a later owner repa
     let scheduler = SharedRunScheduler()
 
     test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
-    scheduler.Release("artifacts", Invalid "failed build")
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(Invalid "failed build") @>
+    scheduler.Release("artifacts", Invalid(Unusable.Failed "failed build"))
+
+    test
+        <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(Invalid(Unusable.Failed "failed build")) @>
+
     scheduler.Release("artifacts", Ready)
     test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
 
@@ -166,7 +169,7 @@ let private sharedWakeHandlerWithClassifier
                 | FileChanged _ ->
                     let classifyResult =
                         function
-                        | SharedFailed reason -> Invalid reason
+                        | SharedFailed reason -> Invalid(Unusable.Failed reason)
                         | message -> classify message
 
                     match
@@ -238,7 +241,7 @@ let ``shared executor start failure leaves the lease as it was handed`` (handedR
         if handedReady then
             Ready
         else
-            Invalid "build output is invalid"
+            Invalid(Unusable.Failed "build output is invalid")
 
     test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
     scheduler.Release("artifacts", handed)
@@ -290,7 +293,12 @@ let ``shared run that finds the resource unusable still invalidates the lease`` 
     registration.Dispatch(DispatchFileChanged SolutionChanged)
     waitUntil (fun () -> not (registration.IsBusy())) 5000
 
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(Invalid "build output is invalid") @>
+    test
+        <@
+            scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(
+                Invalid(Unusable.Failed "build output is invalid")
+            )
+        @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``faulted shared owner releases its lease and wakes an accounted waiter`` () =
@@ -367,7 +375,7 @@ let ``shared work factory exception releases local and shared ownership`` () =
             services
             (sharedWakeHandler "factory-waiter" (fun resourceState ->
                 async {
-                    test <@ resourceState = Invalid "factory fault" @>
+                    test <@ resourceState = Invalid(Unusable.Failed "factory fault") @>
                     waiterStarted.Set()
                     return SharedFinished
                 }))
@@ -416,7 +424,9 @@ let ``shared result classifier exception invalidates resource and wakes waiter``
             services
             (sharedWakeHandler "classifier-waiter" (fun resourceState ->
                 async {
-                    test <@ resourceState = Invalid "classifier-owner shared result classifier faulted" @>
+                    test
+                        <@ resourceState = Invalid(Unusable.Failed "classifier-owner shared result classifier faulted") @>
+
                     waiterStarted.Set()
                     return SharedFinished
                 }))

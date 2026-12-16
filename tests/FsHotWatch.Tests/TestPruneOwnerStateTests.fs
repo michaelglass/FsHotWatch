@@ -293,7 +293,7 @@ let ``a failed command receipt acknowledges only its published owner outcome`` (
 
     let message =
         if invalidArtifacts then
-            ArtifactsUnavailable("fixture refusal", Set.empty, Some reply)
+            ArtifactsUnavailable(Unusable.Failed "fixture refusal", Set.empty, Some reply)
         else
             TestHostUnavailable("fixture refusal", Set.empty, Some reply, None)
 
@@ -359,7 +359,7 @@ let ``a confirm launch that could not start keeps the full-suite scope`` (invali
 
     let message =
         if invalidArtifacts then
-            ArtifactsUnavailable("fixture refusal", Set.empty, None)
+            ArtifactsUnavailable(Unusable.Failed "fixture refusal", Set.empty, None)
         else
             TestHostUnavailable("fixture refusal", Set.empty, None, None)
 
@@ -670,7 +670,7 @@ let ``a tests run is declared result-first`` () =
 
     let workFor = Assert.Single runs
     Assert.True(PluginWork.isResultFirst (workFor Ready), "the run")
-    Assert.True(PluginWork.isResultFirst (workFor (Invalid "stale artifacts")), "the refusal")
+    Assert.True(PluginWork.isResultFirst (workFor (Invalid(Unusable.Failed "stale artifacts"))), "the refusal")
 
 /// FSHW-5. A daemon under `tests.runOn: "request"` runs the run `check` asks for, and the
 /// cold scan's file checks land while it runs. The rerun they queue is part of what the
@@ -899,7 +899,10 @@ let ``a build folded over owed dependency fanout launches it`` () =
 
     // An unavailable resource hands back exactly what the launch consumed, without
     // starting a test host.
-    match scheduled.Value(Invalid "fixture refusal") |> Async.RunSynchronously with
+    match
+        scheduled.Value(Invalid(Unusable.Failed "fixture refusal"))
+        |> Async.RunSynchronously
+    with
     | ArtifactsUnavailable(_, consumed, _) -> Assert.Equal<Set<string>>(Set.singleton "ProjA", consumed)
     | other -> Assert.Fail($"expected the refused launch to carry its fanout, got %A{other}")
 

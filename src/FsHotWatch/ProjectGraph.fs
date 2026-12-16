@@ -25,7 +25,7 @@ type IProjectGraphReader =
     /// compile items under the project's own `bin/`/`obj/` are build OUTPUT and are
     /// excluded, so this can be compared against one. None when the project has no
     /// authored sources, or every one of their paths is missing.
-    abstract GetMaxSourceMtime: projectPath: AbsProjectPath -> System.DateTime option
+    abstract GetNewestSource: projectPath: AbsProjectPath -> StaleArtifacts.StampedFile option
 
 /// Extract the first <TargetFramework> or first entry of <TargetFrameworks>
 /// from a loaded .fsproj XDocument. Public for unit testing.
@@ -257,7 +257,7 @@ type ProjectGraph() as this =
                 let projName = Path.GetFileNameWithoutExtension(projPath)
                 Some(Path.Combine(projDir, "bin", "Debug", tfm, projName + ".dll"))
 
-    /// Latest `LastWriteTimeUtc` across the project's on-disk AUTHORED sources.
+    /// The most recently written of the project's on-disk AUTHORED sources, with its time.
     /// None when the project has no such sources or every one of their paths is
     /// missing.
     ///
@@ -286,7 +286,7 @@ type ProjectGraph() as this =
     /// disk under `SafeWalk.SourceExcludedDirs`, whose own doc comment names this
     /// precise trap. The two now agree because they are stated in terms of the same
     /// fact (`SafeWalk.BuildOutputDirs`), not because they were separately taught it.
-    member this.GetMaxSourceMtime(projectPath: AbsProjectPath) : System.DateTime option =
+    member this.GetNewestSource(projectPath: AbsProjectPath) : StaleArtifacts.StampedFile option =
         let projectDir = Path.GetDirectoryName(AbsProjectPath.value projectPath)
 
         this.GetSourceFiles(projectPath)
@@ -296,12 +296,12 @@ type ProjectGraph() as this =
             if SafeWalk.isBuildOutput projectDir path then
                 None
             elif File.Exists path then
-                Some(File.GetLastWriteTimeUtc path)
+                Some(StaleArtifacts.StampedFile.read path)
             else
                 None)
         |> function
             | [] -> None
-            | times -> Some(List.max times)
+            | files -> Some(files |> List.maxBy _.WrittenAt)
 
     /// Group projects into parallel tiers where each tier's projects
     /// have all dependencies satisfied by earlier tiers.
@@ -351,4 +351,4 @@ type ProjectGraph() as this =
         member _.GetAllFiles() = this.GetAllFiles()
         member _.GetTargetFramework(projectPath) = this.GetTargetFramework(projectPath)
         member _.GetCanonicalDllPath(projectPath) = this.GetCanonicalDllPath(projectPath)
-        member _.GetMaxSourceMtime(projectPath) = this.GetMaxSourceMtime(projectPath)
+        member _.GetNewestSource(projectPath) = this.GetNewestSource(projectPath)
