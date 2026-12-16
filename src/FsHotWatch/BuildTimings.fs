@@ -151,21 +151,12 @@ let ofJson (node: JsonNode) : BuildTiming =
               Ms = p["ms"].GetValue<int64>() })
         |> List.ofSeq }
 
-/// Append one build to `path`. Returns the failure rather than throwing.
+/// Append one build to `path` as one whole line, whatever else is appending to it
+/// (`AppendLine`). Returns the failure rather than throwing.
 // MGA-ERROR-REPORT-001:ok — the failure is the returned `Error`; measurement never fails
 // the build it describes.
 let tryAppend (path: string) (timing: BuildTiming) : Result<unit, string> =
-    try
-        match Path.GetDirectoryName path with
-        | null
-        | "" -> ()
-        | dir -> Directory.CreateDirectory dir |> ignore
-
-        File.AppendAllText(path, (toJson timing).ToJsonString() + "\n")
-        Ok()
-    with
-    | :? IOException as ex -> Error ex.Message
-    | :? UnauthorizedAccessException as ex -> Error ex.Message
+    AppendLine.tryAppend path ((toJson timing).ToJsonString())
 
 /// How much of the end of the file a reader of recent builds reads: the file is
 /// append-only and a run asks only for the builds inside it.

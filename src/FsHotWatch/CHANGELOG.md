@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: concurrent writers no longer write over each other's lines in `.fshw/runs.jsonl` and `.fshw/build-timings.jsonl`:
+  each record is one `O_APPEND` write of its whole line (FSHW-72).
 - feat!: `TestsErrored` carries a `HostAbort` (refused arguments, ended with its last output, or not usable) instead of a
   reason string (FSHW-79).
 - feat!: `TestEvidenceStore.CoverageBlob.Content` is a `PackedReport`, the report gzip-compressed, instead of its text.
