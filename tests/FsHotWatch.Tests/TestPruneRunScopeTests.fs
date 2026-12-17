@@ -3795,6 +3795,7 @@ let ``a full suite whose report could not vouch for it cannot lend a green to a 
                 (ReportRequested(Error reason))
                 false
                 (TimeSpan.FromSeconds 1.0)
+                ""
                 (ProcessOutcome.Succeeded(ProcessOutput.Drained "exit 0"))
 
         let fullSuite =

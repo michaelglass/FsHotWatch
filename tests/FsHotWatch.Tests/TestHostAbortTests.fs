@@ -47,7 +47,7 @@ let ``a filter with a wildcard in the middle is reported in the host's own words
             runProcess testHost "--filter-class *Foo*Bar" tmpDir [] (ProcessBounds.silent (TimeSpan.FromSeconds 50.0))
 
         let result =
-            classifyTestOutcome (ReportRequested(Error "no readable report")) true TimeSpan.Zero outcome
+            classifyTestOutcome (ReportRequested(Error "no readable report")) true TimeSpan.Zero "" outcome
 
         match result with
         | TestsErrored(HostAbort.RefusedArguments _ as abort) ->
@@ -96,12 +96,61 @@ let ``a host that exits without a report has its last output lines printed by te
         // The tail, not the transcript.
         test <@ not (text.Contains "| line 1.") @>)
 
+/// A host's stdout and stderr are two pipes read by two pumps, and the capture joins
+/// their chunks in the order the pumps read them. Under load the stderr pump can read
+/// the host's last words before the stdout pump reads stdout's last chunk, so the
+/// capture holds them above the stdout lines the host wrote first (FSHW-113: a check at
+/// load 23 printed lines 41-60 and not the stderr line written after them).
+let private stdoutLines = [ 1..60 ] |> List.map (fun i -> $"line %d{i}.")
+
+let private lastWords = "shard pool is already in use"
+
+let private readStderrFirst =
+    stdoutLines.[..29] @ [ lastWords ] @ stdoutLines.[30..] |> String.concat "\n"
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an abort's last lines end with the host's stderr even when the capture read it before stdout's last lines`` () =
+    let tail = (lastLinesOf readStderrFirst lastWords).Split('\n')
+
+    test <@ Array.last tail = lastWords @>
+    test <@ tail.Length = AbortTailLines @>
+    test <@ tail.[tail.Length - 2] = "line 60." @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an abort's last lines are the capture's own when it already ends with the host's stderr`` () =
+    let inOrder = stdoutLines @ [ lastWords ] |> String.concat "\n"
+    let tail = (lastLinesOf inOrder lastWords).Split('\n')
+
+    test <@ tail = Array.ofList (stdoutLines.[41..] @ [ lastWords ]) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an abort's last lines keep a stderr line the capture already holds where the host wrote it`` () =
+    // The host complained, then went on writing: its stderr line is in the tail already,
+    // so nothing is moved.
+    let complainedEarly =
+        stdoutLines.[..49] @ [ lastWords ] @ stdoutLines.[50..] |> String.concat "\n"
+
+    let tail = (lastLinesOf complainedEarly lastWords).Split('\n')
+
+    test <@ Array.last tail = "line 60." @>
+    test <@ tail |> Array.contains lastWords @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a host that exits without a report is quoted with its stderr last, whatever order the pumps read it in`` () =
+    let text, _ =
+        ProcessOutcome.Failed(3, ProcessOutput.Drained readStderrFirst)
+        |> classifyTestOutcome (ReportRequested(Error "no readable report")) true TimeSpan.Zero lastWords
+        |> renderedResult
+
+    test <@ text.Contains lastWords @>
+    test <@ text.Contains "| line 60." @>
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a host that exits without a report and without a word says it wrote nothing`` () =
     for code in [ 3; InvalidCommandLineExitCode ] do
         let text, _ =
             ProcessOutcome.Failed(code, ProcessOutput.Drained "")
-            |> classifyTestOutcome (ReportRequested(Error "no readable report")) true TimeSpan.Zero
+            |> classifyTestOutcome (ReportRequested(Error "no readable report")) true TimeSpan.Zero ""
             |> renderedResult
 
         test <@ text.Contains $"test host exited %d{code} but left no usable report" @>

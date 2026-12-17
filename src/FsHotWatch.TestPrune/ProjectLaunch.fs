@@ -190,20 +190,25 @@ let internal launchArgsOf
 
 /// One project's finished launch, as `projectResultOf` reads it.
 type internal FinishedLaunch =
-    { Config: TestConfig
-      RunDir: string
-      Traces: TraceRunHost option
-      Collected: RunCollector
-      LogToCtx: string -> unit
-      ProcessResult: ProcessOutcome
-      DetectApphostMissing: ProcessOutcome -> bool
-      ProjectSw: Stopwatch
-      Profile: Profile.Recorder
-      RunLog: RunLog.Handle
-      TraceDecision: TraceDecision ref
-      WasFiltered: bool
-      CtrfPath: string option
-      ProjectCoverageLaunch: CoverageArtifactLaunch option }
+    {
+        Config: TestConfig
+        RunDir: string
+        Traces: TraceRunHost option
+        Collected: RunCollector
+        LogToCtx: string -> unit
+        ProcessResult: ProcessOutcome
+        /// What the host that gave `ProcessResult` wrote to stderr, apart from its capture
+        /// (`Spawned.Stderr`): an abort's quoted lines end with it.
+        HostStderr: string
+        DetectApphostMissing: ProcessOutcome -> bool
+        ProjectSw: Stopwatch
+        Profile: Profile.Recorder
+        RunLog: RunLog.Handle
+        TraceDecision: TraceDecision ref
+        WasFiltered: bool
+        CtrfPath: string option
+        ProjectCoverageLaunch: CoverageArtifactLaunch option
+    }
 
 /// Interpret one project's finished launch and report it: its result from the process
 /// outcome and CTRF report, the console and log lines, the collected report and trace.
@@ -275,7 +280,7 @@ let internal projectResultOf (launched: FinishedLaunch) : TestResult * string op
             // `verificationOf`.
             TestsNoMatch(output, projectElapsed)
         else
-            classifyTestOutcome reportEvidence wasFiltered projectElapsed processResult
+            classifyTestOutcome reportEvidence wasFiltered projectElapsed launched.HostStderr processResult
 
     Profile.finish
         profile
@@ -613,6 +618,8 @@ let internal launchProjectWith
         // (`TestHostStop`); the teardown is kept for the timeout marker.
         let spawnedAt = ref DateTime.UtcNow
         let lastTeardown: TreeTeardown option ref = ref None
+        // The last launch's stderr, beside its outcome: a relaunch replaces both.
+        let lastStderr = ref ""
 
         let launch (decision: TraceDecision) =
             async {
@@ -621,7 +628,7 @@ let internal launchProjectWith
 
                 spawnedAt.Value <- DateTime.UtcNow
 
-                let outcome, teardown =
+                let spawned =
                     runProcessToStopping
                         TestHostStop
                         outputSink
@@ -632,8 +639,9 @@ let internal launchProjectWith
                         environment
                         (ProcessBounds.streaming timeoutSpan launchDeadline)
 
-                lastTeardown.Value <- teardown
-                return outcome
+                lastTeardown.Value <- spawned.Teardown
+                lastStderr.Value <- spawned.Stderr
+                return spawned.Outcome
             }
 
         let runOnce = async { return! launch traceDecision.Value }
@@ -770,6 +778,7 @@ let internal launchProjectWith
                   Collected = collected
                   LogToCtx = logToCtx
                   ProcessResult = processResult
+                  HostStderr = lastStderr.Value
                   DetectApphostMissing = detectApphostMissing
                   ProjectSw = projectSw
                   Profile = profile

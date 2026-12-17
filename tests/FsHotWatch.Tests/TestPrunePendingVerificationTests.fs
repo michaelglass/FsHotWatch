@@ -1121,6 +1121,7 @@ let ``classify: non-zero exit with a clean report is GREEN (the shutdown flake)`
             (ReportRequested report)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(7, ProcessOutput.Drained "host crashed during shutdown"))
 
     test <@ TestResult.verifiedGreen result @>
@@ -1134,6 +1135,7 @@ let ``classify: report with a failed test is RED even on exit 0`` () =
             (ReportRequested report)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Succeeded(ProcessOutput.Drained ""))
 
     test <@ isFailed result @>
@@ -1147,6 +1149,7 @@ let ``classify: report with an other (raw-throw) result is RED`` () =
             (ReportRequested report)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(2, ProcessOutput.Drained ""))
 
     test <@ isFailed result @>
@@ -1158,6 +1161,7 @@ let ``classify: non-zero exit with NO report from a capable runner is ERRORED, n
             (ReportRequested missingReport)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(7, ProcessOutput.Drained "aborted"))
 
     test <@ TestResult.isErrored result @>
@@ -1172,6 +1176,7 @@ let ``classify: non-zero exit with no report from an UNKNOWN runner stays FAILED
             NoReportRequested
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(1, ProcessOutput.Drained "boom"))
 
     test <@ isFailed result @>
@@ -1185,6 +1190,7 @@ let ``classify: clean exit with a missing requested report verifies nothing`` ()
             (ReportRequested missingReport)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Succeeded(ProcessOutput.Drained "ok"))
 
     test <@ TestResult.isErrored result @>
@@ -1194,7 +1200,12 @@ let ``classify: clean exit with a missing requested report verifies nothing`` ()
 let ``classify: clean exit with no report from an UNKNOWN runner is PASSED`` () =
     // POSITIVE CONTROL: with no report requested, the exit code is all the evidence there is.
     let result =
-        classifyTestOutcome NoReportRequested false TimeSpan.Zero (ProcessOutcome.Succeeded(ProcessOutput.Drained "ok"))
+        classifyTestOutcome
+            NoReportRequested
+            false
+            TimeSpan.Zero
+            ""
+            (ProcessOutcome.Succeeded(ProcessOutput.Drained "ok"))
 
     test <@ TestResult.verifiedGreen result @>
 
@@ -1206,6 +1217,7 @@ let ``classify: clean unfiltered zero-test report verifies nothing`` () =
             (ReportRequested(rep 0 0 0 0 0))
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Succeeded(ProcessOutput.Drained "no tests"))
 
     test <@ TestResult.isErrored result @>
@@ -1251,6 +1263,7 @@ let ``classify: unfiltered zero-test report with non-zero exit is RED (empty sui
             (ReportRequested report)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(8, ProcessOutput.Drained "Zero tests ran"))
 
     test <@ isFailed result @>
@@ -1264,6 +1277,7 @@ let ``classify: a timeout is TimedOut regardless of a flushed report`` () =
             (ReportRequested report)
             false
             (TimeSpan.FromSeconds 30.0)
+            ""
             (ProcessOutcome.TimedOut(TimeSpan.FromSeconds 30.0, ProcessOutput.Drained "stuck", KillOutcome.Killed))
 
     test <@ TestResult.isTimedOut result @>
@@ -1293,6 +1307,7 @@ let ``a SIGKILLed host is an ABORT even though it flushed a report full of failu
             (ReportRequested phantomMassRegression)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(137, ProcessOutput.Drained "failed FsHotWatch.Tests.AbsFilePath.roundtrips (0ms)"))
 
     test <@ TestResult.isErrored result @>
@@ -1337,6 +1352,7 @@ let ``a killed host's partial report is described by its ROWS, not by a summary 
             (ReportRequested crashedHostReport)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(137, ProcessOutput.Drained ""))
 
     test <@ TestResult.isErrored result @>
@@ -1358,6 +1374,7 @@ let ``THE OTHER DIRECTION — a real mass failure is still RED, not an abort`` (
             (ReportRequested realMassRegression)
             false
             (TimeSpan.FromMinutes 4.0)
+            ""
             (ProcessOutcome.Failed(2, ProcessOutput.Drained "failed FsHotWatch.Tests.Foo.bar (312ms)"))
 
     test <@ isFailed result @>
@@ -1378,6 +1395,7 @@ let ``a SIGABRTed host is an abort even when it wrote a CLEAN report`` () =
             (ReportRequested partialButClean)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(134, ProcessOutput.Drained ""))
 
     test <@ not (TestResult.verifiedGreen result) @>
@@ -1394,6 +1412,7 @@ let ``a SIGABRTed host is reported as having ABORTED itself, not as killed (AUTO
             (ReportRequested(rep 812 812 0 0 0))
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(134, ProcessOutput.Drained ""))
 
     let reason = TestResult.output result
@@ -1424,6 +1443,7 @@ let ``the dirty-shutdown flake (exit 7) is STILL green — no regression`` () =
             (ReportRequested clean)
             false
             TimeSpan.Zero
+            ""
             (ProcessOutcome.Failed(7, ProcessOutput.Drained "host crashed during shutdown"))
 
     test <@ TestResult.verifiedGreen result @>
@@ -1513,6 +1533,7 @@ let ``classify: a timeout whose teardown never answered is still terminal, and s
             (ReportRequested missingReport)
             false
             (TimeSpan.FromSeconds 300.0)
+            ""
             (ProcessOutcome.TimedOut(
                 TimeSpan.FromSeconds 300.0,
                 ProcessOutput.DrainTimedOut("", TimeSpan.FromSeconds 2.0),

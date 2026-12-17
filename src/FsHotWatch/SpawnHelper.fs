@@ -36,6 +36,15 @@ open System.Threading.Tasks
 type SpawnHelperException(message: string) =
     inherit Exception(message)
 
+/// Which of a child's two output pipes a chunk was read from. The two are read by
+/// separate pumps, so the order in which their chunks are joined is the order they were
+/// READ, not the order the child wrote them: a reader that needs what the child said on
+/// one stream keeps that stream apart by this tag (FSHW-113).
+[<RequireQualifiedAccess>]
+type ChildStream =
+    | Stdout
+    | Stderr
+
 /// Run `work`, returning the exception it raised, if any.
 let internal attempt (work: unit -> unit) : exn option =
     try
@@ -91,7 +100,7 @@ type internal Event =
     | Started of id: int64 * pid: int
     | StartFailed of id: int64 * failure: HelperFailure
     /// A chunk from the child's stdout or stderr, in the order the helper read it.
-    | Output of id: int64 * text: string
+    | Output of id: int64 * stream: ChildStream * text: string
     /// One of the child's two streams stopped: at end of stream, or not.
     | Eof of id: int64 * reachedEof: bool
     | Exited of id: int64 * exitCode: int
@@ -175,9 +184,16 @@ let internal writeEvent (writer: BinaryWriter) (event: Event) =
         writer.Write 2uy
         writer.Write id
         writeFailure writer failure
-    | Event.Output(id, text) ->
+    | Event.Output(id, stream, text) ->
         writer.Write 3uy
         writer.Write id
+
+        writer.Write(
+            match stream with
+            | ChildStream.Stdout -> 0uy
+            | ChildStream.Stderr -> 1uy
+        )
+
         writer.Write text
     | Event.Eof(id, reachedEof) ->
         writer.Write 4uy
@@ -207,7 +223,14 @@ let internal readEvent (reader: BinaryReader) : Event option =
         Some(Event.StartFailed(id, readFailure reader))
     | 3 ->
         let id = reader.ReadInt64()
-        Some(Event.Output(id, reader.ReadString()))
+
+        let stream =
+            match reader.ReadByte() with
+            | 0uy -> ChildStream.Stdout
+            | 1uy -> ChildStream.Stderr
+            | other -> raise (InvalidDataException $"unknown output stream %d{other}")
+
+        Some(Event.Output(id, stream, reader.ReadString()))
     | 4 ->
         let id = reader.ReadInt64()
         Some(Event.Eof(id, reader.ReadBoolean()))
@@ -253,7 +276,7 @@ let internal serve (input: Stream) (output: Stream) : unit =
     let send (event: Event) =
         Locking.locked gate (fun () -> attempt (fun () -> writeEvent writer event) |> ignore)
 
-    let pump (id: int64) (stream: StreamReader) () =
+    let pump (id: int64) (which: ChildStream) (stream: StreamReader) () =
         let buffer = Array.zeroCreate<char> 4096
 
         let failure =
@@ -261,7 +284,7 @@ let internal serve (input: Stream) (output: Stream) : unit =
                 let mutable read = stream.Read(buffer, 0, buffer.Length)
 
                 while read > 0 do
-                    send (Event.Output(id, String(buffer, 0, read)))
+                    send (Event.Output(id, which, String(buffer, 0, read)))
                     read <- stream.Read(buffer, 0, buffer.Length))
 
         send (Event.Eof(id, Option.isNone failure))
@@ -295,7 +318,11 @@ let internal serve (input: Stream) (output: Stream) : unit =
                 child.WaitForExitAsync().ContinueWith(fun (_: Task) -> send (Event.Exited(id, child.ExitCode)))
 
             Task
-                .WhenAll(background (pump id child.StandardOutput), background (pump id child.StandardError), exited)
+                .WhenAll(
+                    background (pump id ChildStream.Stdout child.StandardOutput),
+                    background (pump id ChildStream.Stderr child.StandardError),
+                    exited
+                )
                 .ContinueWith(fun (_: Task) -> child.Dispose())
             |> ignore
 
@@ -334,7 +361,7 @@ let internal serve (input: Stream) (output: Stream) : unit =
 /// One item of a child's output stream, delivered in the order it arrived.
 [<RequireQualifiedAccess>]
 type private Delivery =
-    | Chunk of text: string
+    | Chunk of stream: ChildStream * text: string
     /// One of the child's two streams stopped.
     | Stopped of reachedEof: bool
 
@@ -369,7 +396,7 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
     let pending = Collections.Generic.Queue<Delivery>()
     // True while a delivery run owns the queue.
     let mutable delivering = false
-    let mutable reader: (string -> unit) option = None
+    let mutable reader: (ChildStream -> string -> unit) option = None
 
     let stopped (reachedEof: bool) =
         let both =
@@ -382,7 +409,7 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
             drained.TrySetResult bothReachedEof |> ignore
 
     // A reader that throws loses that chunk only; the run goes on to the next one.
-    let rec deliverAll (read: string -> unit) =
+    let rec deliverAll (read: ChildStream -> string -> unit) =
         let next =
             Locking.locked gate (fun () ->
                 if pending.Count = 0 then
@@ -392,8 +419,8 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
                     Some(pending.Dequeue()))
 
         match next with
-        | Some(Delivery.Chunk text) ->
-            attempt (fun () -> read text) |> ignore
+        | Some(Delivery.Chunk(stream, text)) ->
+            attempt (fun () -> read stream text) |> ignore
             deliverAll read
         | Some(Delivery.Stopped reachedEof) ->
             stopped reachedEof
@@ -409,7 +436,7 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
             Some read
         | _ -> None
 
-    let startRun (read: (string -> unit) option) =
+    let startRun (read: (ChildStream -> string -> unit) option) =
         read
         |> Option.iter (fun read ->
             DeadlineWorkers.shared.Post(fun () ->
@@ -449,7 +476,7 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
     member internal _.OnStartFailed(failure: HelperFailure) =
         started.TrySetException(HelperFailure.toException failure) |> ignore
 
-    member internal _.OnOutput(text: string) = enqueue (Delivery.Chunk text)
+    member internal _.OnOutput(stream: ChildStream, text: string) = enqueue (Delivery.Chunk(stream, text))
 
     member internal _.OnEof(reachedEof: bool) = enqueue (Delivery.Stopped reachedEof)
 
@@ -467,7 +494,7 @@ type internal HelperChild(id: int64, kill: int64 -> HelperFailure option, releas
     /// Deliver output to `read`, starting with anything already received. The task
     /// completes once both streams have stopped and everything before the stops has
     /// been delivered: `true` only if both reached their end.
-    member _.Attach(read: string -> unit) : Task<bool> =
+    member _.Attach(read: ChildStream -> string -> unit) : Task<bool> =
         Locking.locked gate (fun () ->
             reader <- Some read
             claimRun ())
@@ -589,7 +616,7 @@ type internal Connection(toHelper: Stream, fromHelper: Stream) =
             match children.TryRemove id with
             | true, child -> child.OnStartFailed failure
             | _ -> ()
-        | Event.Output(id, text) -> withChild id (fun child -> child.OnOutput text)
+        | Event.Output(id, stream, text) -> withChild id (fun child -> child.OnOutput(stream, text))
         | Event.Eof(id, reachedEof) -> withChild id (fun child -> child.OnEof reachedEof)
         | Event.Exited(id, exitCode) -> withChild id (fun child -> child.OnExited exitCode)
         | Event.KillDone(killId, failure) ->

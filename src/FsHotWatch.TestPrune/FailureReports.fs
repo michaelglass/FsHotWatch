@@ -353,13 +353,39 @@ let internal formatFailureReport
 [<Literal>]
 let internal AbortTailLines = 20
 
-/// The last `AbortTailLines` non-blank lines of a host's output.
-let internal lastLinesOf (output: string) : string =
-    output.Split('\n')
+let private nonBlankLines (text: string) : string array =
+    text.Split('\n')
     |> Array.filter (fun l -> not (System.String.IsNullOrWhiteSpace l))
-    |> fun ls -> ls.[max 0 (ls.Length - AbortTailLines) ..]
     |> Array.map _.TrimEnd()
-    |> String.concat "\n"
+
+/// The last `AbortTailLines` non-blank lines of a host's output, ending with what it
+/// last wrote to stderr.
+///
+/// `output` joins the host's stdout and stderr in the order two pumps READ them, and
+/// under load the stderr pump can read the host's last words before the stdout pump
+/// reads stdout's last chunk: the capture then holds them above stdout lines the host
+/// wrote first, and a plain tail drops the one line that says why the host stopped
+/// (FSHW-113: a check at load 23 quoted lines 41-60 and not the stderr line written
+/// after them). So the stderr lines at the end of `stderr` that the plain tail lacks
+/// are moved to its end, in their own order, and the tail gives up as many of its
+/// oldest lines. When the capture already holds them in the tail, nothing moves.
+let internal lastLinesOf (output: string) (stderr: string) : string =
+    let lines = nonBlankLines output
+    let tail = lines.[max 0 (lines.Length - AbortTailLines) ..]
+
+    let missing =
+        nonBlankLines stderr
+        |> Array.rev
+        |> Array.takeWhile (fun l -> not (Array.contains l tail))
+        |> Array.truncate AbortTailLines
+        |> Array.rev
+
+    let rest =
+        lines
+        |> Array.filter (fun l -> not (Array.contains l missing))
+        |> fun ls -> ls.[max 0 (ls.Length - (AbortTailLines - missing.Length)) ..]
+
+    Array.append rest missing |> String.concat "\n"
 
 /// Microsoft.Testing.Platform's exit code for a command line it refuses (`InvalidCommandLine`).
 [<Literal>]
@@ -541,10 +567,14 @@ let internal describeSignalDeath (isMacOS: bool) (signal: TerminatingSignal) : s
 /// digits) and still reaches outcome 1 — the assertion this must survive in BOTH
 /// directions, because a real mass failure dressed as an abort is the same lie with
 /// the sign flipped.
+///
+/// `stderr` is what the host wrote to stderr, kept apart from `outcome`'s capture so an
+/// abort's quoted lines end with it (`lastLinesOf`).
 let internal classifyTestOutcome
     (evidence: ReportEvidence)
     (wasFiltered: bool)
     (elapsed: System.TimeSpan)
+    (stderr: string)
     (outcome: ProcessOutcome)
     : TestResult =
     match outcome, terminatingSignalOf outcome with
@@ -581,7 +611,7 @@ let internal classifyTestOutcome
         TestsErrored(
             HostAbort.Ended(
                 describeSignalDeath (System.OperatingSystem.IsMacOS()) signal + reportNote,
-                lastLinesOf (outputOf outcome)
+                lastLinesOf (outputOf outcome) stderr
             )
         )
     | _, None ->
@@ -604,7 +634,7 @@ let internal classifyTestOutcome
                 TestsErrored(
                     HostAbort.Ended(
                         "test host exited cleanly but its report counts zero tests — nothing verified",
-                        lastLinesOf output
+                        lastLinesOf output stderr
                     )
                 )
             else
@@ -615,7 +645,7 @@ let internal classifyTestOutcome
             let ended (exit: string) =
                 HostAbort.Ended(
                     $"test host %s{exit} but left no usable report (%s{reason}) — nothing verified",
-                    lastLinesOf output
+                    lastLinesOf output stderr
                 )
 
             let abort =
