@@ -3278,13 +3278,64 @@ module internal StallWatch =
     let stalled (threshold: System.TimeSpan) (now: System.DateTime) (watch: StallWatch) : bool =
         now - watch.Since >= threshold
 
+/// Does this publication hold evidence for the model it was taken under?
+///
+/// Three ways to have an answer about the current model: a test run earned a receipt, an
+/// analysis-only cohort sealed one, or a build failed and said so. A host whose plugins
+/// mint no evidence is asked nothing — the same rule the CLI's receipt gate uses, for the
+/// same reason: "nobody owes a receipt" is not "a receipt is missing". A model that is not
+/// available is not waited on either: the verdict refuses a green on it anyway, and
+/// blocking here would hide that answer behind a timeout.
+let internal hasEvidenceForCurrentModel (snapshot: PluginWorkOwner.HostSnapshot) =
+    match snapshot.ProjectModel with
+    | ProjectModel.Observation.Available model when snapshot.OffersEvidence ->
+        let forModel generation = generation = model.Generation
+
+        (snapshot.Evidence |> List.exists (fun evidence -> forModel evidence.Generation))
+        || (snapshot.AnalysisEvidence
+            |> List.exists (fun analysis -> forModel analysis.Generation))
+        || (snapshot.CompletedFailures
+            |> List.exists (fun failure -> forModel failure.Generation))
+    | ProjectModel.Observation.Available _
+    | ProjectModel.Observation.Unobserved
+    | ProjectModel.Observation.Rediscovering _
+    | ProjectModel.Observation.Unavailable _ -> true
+
+/// What a wait asks of the host beyond owning no work.
+type internal RestQuestion =
+    /// Settling rest: nothing further.
+    | Settled
+    /// Evidence for the current model (`hasEvidenceForCurrentModel`). A host that has
+    /// owned no work, with every plugin terminal, for `grace` and still holds none is
+    /// answered without it (FSHW-119): nothing left can earn it, so waiting on is waiting
+    /// for the bound. The answer refuses all the same, since the receipt gate finds
+    /// nothing to grade a green on.
+    | EvidenceWithin of grace: System.TimeSpan
+
+/// How long a verdict wait gives an idle host with no evidence for the current model before
+/// answering without it. Owned work covers every hand-off between plugins, so evidence that
+/// has not arrived by the time the host is idle is not coming; the grace is a margin for a
+/// completion path that publishes a moment after it goes terminal, not a measured gap.
+let internal verdictEvidenceGrace = System.TimeSpan.FromSeconds 60.0
+
+/// Where an evidence wait's grace stands: counting from when the host was last seen idle
+/// with every plugin terminal and no evidence, or not counting.
+type private EvidenceGrace =
+    | Counting of idleSince: System.DateTime
+    | NotCounting
+
+/// A sample's reading of the grace: keep waiting, or answer, having been idle this long.
+type private GraceReading =
+    | KeepWaiting
+    | RanOut of idleFor: System.TimeSpan
+
 /// Sentinel message for shutdown-driven cancellation. Anything that surfaces
 /// this is a daemon-teardown event, not a plugin failure.
 [<Literal>]
 let internal DaemonShuttingDownMessage = "daemon shutting down"
 
 /// Wait for all plugins to settle: one pinned publication of the host's owned work
-/// holds none and satisfies the caller's `restRequires`. There is no time window.
+/// holds none and answers the caller's `question`. There is no time window.
 ///
 /// Rest is read from the owner publication, never from reported statuses: an event is
 /// owned from admission until its state is committed, an exclusive run from its claim
@@ -3300,17 +3351,17 @@ let internal DaemonShuttingDownMessage = "daemon shutting down"
 /// processes blocked on the daemon could either hang (in-process callers) or
 /// race the OS pipe teardown for a clean exit.
 ///
-/// The one wait loop. `restRequires` is the caller's EXTRA condition on the same pinned
+/// The one wait loop. `question` is the caller's EXTRA condition on the same pinned
 /// publication that answers rest — nothing for a settling wait, evidence for the current
-/// model for the verdict-bearing one. Taken as a parameter rather than read from a flag so
-/// the two waits differ by the question they ask, not by a mode the loop switches on.
+/// model for the verdict-bearing one, which the wait stops asking once the host has sat
+/// idle without it for the question's grace.
 ///
 /// `stallClock` is the clock the wedge detector reads, and only it: a threshold is a
 /// duration of silence, so a caller that must decide whether a given silence is a wedge
 /// (a test with a deliberately short threshold) drives it, and a descheduled thread cannot
 /// pass for a stalled host. The deadline and every rendered elapsed time stay on real time.
 let private waitCoreWith
-    (restRequires: PluginWorkOwner.HostSnapshot -> bool)
+    (question: RestQuestion)
     // The wait's own clock: its timeout, its log cadence and its stall detector all read it.
     // Production passes `HostClock.awakeUtc`, which does not count a sleep of the box
     // (AUTOMATION-1488).
@@ -3335,6 +3386,11 @@ let private waitCoreWith
             started + timeout
 
     let mutable lastLogTime = started
+
+    let restRequires (snapshot: PluginWorkOwner.HostSnapshot) =
+        match question with
+        | Settled -> true
+        | EvidenceWithin _ -> hasEvidenceForCurrentModel snapshot
 
     let getRunningPlugins () =
         let now = System.DateTime.UtcNow
@@ -3485,6 +3541,30 @@ let private waitCoreWith
     // Wedge detection state, keyed on `CompletedDispatches` — see `StallWatch`.
     let mutable progress = StallWatch.start started
 
+    let mutable evidenceGrace = NotCounting
+
+    // Called only when the host is not at rest. Has it owned no work, with every plugin
+    // terminal, for the whole grace? Then it is not at rest for want of evidence alone, and
+    // nothing left in it can earn that evidence.
+    let readGrace (now: System.DateTime) =
+        match question with
+        | Settled -> KeepWaiting
+        | EvidenceWithin grace ->
+            let idle =
+                not host.WorkSnapshot.IsBusy
+                && host.GetAllStatuses()
+                   |> Map.forall (fun _ status -> PluginStatus.isTerminal status)
+
+            match idle, evidenceGrace with
+            | false, _ ->
+                evidenceGrace <- NotCounting
+                KeepWaiting
+            | true, NotCounting ->
+                evidenceGrace <- Counting now
+                KeepWaiting
+            | true, Counting idleSince when now - idleSince >= grace -> RanOut(now - idleSince)
+            | true, Counting _ -> KeepWaiting
+
     let checkForWedgedPlugin (stallNow: System.DateTime) =
         // A plugin whose message loop died reports work in flight forever, so
         // waiting on it can only time out. This is the cheapest check and the only
@@ -3573,9 +3653,19 @@ let private waitCoreWith
             if allPluginsAtRest () then
                 return ()
             else
-                logRunningPlugins now
-                do! Async.Sleep 50
-                return! loop ()
+                match readGrace now with
+                | RanOut idleFor ->
+                    // The client grades this as a refusal (no receipt for the current
+                    // model); the daemon's log says which model went unanswered.
+                    Logging.warn
+                        "wait"
+                        $"WaitForComplete: answering without a verdict — every plugin terminal and no work owned for %s{formatElapsed idleFor}: %s{formatTimeoutDetail ()}"
+
+                    return ()
+                | KeepWaiting ->
+                    logRunningPlugins now
+                    do! Async.Sleep 50
+                    return! loop ()
         }
 
     Async.StartAsTask(loop (), cancellationToken = ct)
@@ -3590,7 +3680,7 @@ let internal waitForAllTerminalCoreOn
     (stallThreshold: System.TimeSpan)
     (ct: CancellationToken)
     : Task<unit> =
-    waitCoreWith (fun _ -> true) stallClock host timeout stallThreshold ct
+    waitCoreWith Settled stallClock host timeout stallThreshold ct
 
 /// `waitForAllTerminalCoreOn` with the wedge detector on real time.
 let internal waitForAllTerminalCore
@@ -3604,39 +3694,19 @@ let internal waitForAllTerminalCore
 let internal waitForAllTerminal (host: PluginHost) (timeout: System.TimeSpan) (ct: CancellationToken) : Task<unit> =
     waitForAllTerminalCore host timeout waitForAllTerminalBusyStallThreshold ct
 
-/// Does this publication hold evidence for the model it was taken under?
-///
-/// Three ways to have an answer about the current model: a test run earned a receipt, an
-/// analysis-only cohort sealed one, or a build failed and said so. A host whose plugins
-/// mint no evidence is asked nothing — the same rule the CLI's receipt gate uses, for the
-/// same reason: "nobody owes a receipt" is not "a receipt is missing". A model that is not
-/// available is not waited on either: the verdict refuses a green on it anyway, and
-/// blocking here would hide that answer behind a timeout.
-let internal hasEvidenceForCurrentModel (snapshot: PluginWorkOwner.HostSnapshot) =
-    match snapshot.ProjectModel with
-    | ProjectModel.Observation.Available model when snapshot.OffersEvidence ->
-        let forModel generation = generation = model.Generation
-
-        (snapshot.Evidence |> List.exists (fun evidence -> forModel evidence.Generation))
-        || (snapshot.AnalysisEvidence
-            |> List.exists (fun analysis -> forModel analysis.Generation))
-        || (snapshot.CompletedFailures
-            |> List.exists (fun failure -> forModel failure.Generation))
-    | ProjectModel.Observation.Available _
-    | ProjectModel.Observation.Unobserved
-    | ProjectModel.Observation.Rediscovering _
-    | ProjectModel.Observation.Unavailable _ -> true
-
 /// Verdict-bearing wait, used ONLY by the `WaitForComplete` RPC path: the host owns no
 /// work AND holds evidence for the model it is answering about. A cold daemon that has
 /// simply never run therefore cannot resolve as a vacuous clean — not because a status
 /// says so, but because nothing earned a receipt yet.
 /// Evidence-bearing rest: the host owns no work AND holds an answer about the model it
-/// would be answering for.
+/// would be answering for. A host that sits idle, every plugin terminal, for
+/// `evidenceGrace` without one is answered anyway (FSHW-119), and the receipt gate refuses
+/// that answer rather than grading it green.
 let internal waitForEvidenceCore
     (host: PluginHost)
     (timeout: System.TimeSpan)
     (stallThreshold: System.TimeSpan)
+    (evidenceGrace: System.TimeSpan)
     (ct: CancellationToken)
     : Task<unit> =
     // THE WAIT IS THE OBSERVATION. A client blocked here is a reason not to exit for
@@ -3650,11 +3720,11 @@ let internal waitForEvidenceCore
     task {
         use _observation = host.WorkStore.Observe()
 
-        return! waitCoreWith hasEvidenceForCurrentModel HostClock.awakeUtc host timeout stallThreshold ct
+        return! waitCoreWith (EvidenceWithin evidenceGrace) HostClock.awakeUtc host timeout stallThreshold ct
     }
 
 let internal waitForVerdict (host: PluginHost) (timeout: System.TimeSpan) (ct: CancellationToken) : Task<unit> =
-    waitForEvidenceCore host timeout waitForAllTerminalBusyStallThreshold ct
+    waitForEvidenceCore host timeout waitForAllTerminalBusyStallThreshold verdictEvidenceGrace ct
 
 /// Wait for a single named plugin to leave Running. Returns immediately if the
 /// plugin is not registered or is already terminal. Polling-based; bounded by

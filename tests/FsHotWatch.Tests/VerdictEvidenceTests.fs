@@ -999,3 +999,86 @@ let ``evidence is carried to a new generation only while that generation's model
         // No current model: nothing to carry the evidence to, so it keeps the generation it was earned under.
         test <@ snapshot.ProjectModelInputs = None @>
         test <@ snapshot.Evidence |> List.map (fun evidence -> evidence.Generation) = [ 1L ] @>
+
+// ---------------------------------------------------------------------------
+// A host that ends idle with no evidence is answered, not waited on (FSHW-119).
+// ---------------------------------------------------------------------------
+
+/// A host whose one plugin offers analysis evidence and, on `FileChanged`, reports
+/// `status` while keeping none: the completion path that publishes nothing.
+let private unearnedHost (repoRoot: string) (status: PluginStatus) =
+    let host = FsHotWatch.PluginHost.PluginHost.create sharedChecker.Value repoRoot
+    host.WorkStore.PublishProjectModelWithFiles(fixtureModel, Set.empty)
+
+    host.RegisterHandler
+        { Name = PluginName.create "publishes-nothing"
+          Init = { Analysis = None }
+          Update =
+            fun ctx state _ ->
+                async {
+                    ctx.ReportStatus status
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.singleton SubscribeFileChanged
+          CacheKey = None
+          PrepareCommit = None
+          Teardown = None }
+
+    host.EmitFileChanged(SourceChanged [ "Unearned.fs" ])
+    waitForQuiescent host 10000
+    host
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a verdict wait over an idle host with no evidence is answered within the grace, not the timeout`` () =
+    withTempDir "verdict-wait-idle-unearned" (fun repoRoot ->
+        let host =
+            unearnedHost
+                repoRoot
+                (Completed(DateTime.UtcNow, RunVerdict.create "completed, published nothing" TimeSpan.Zero))
+
+        // The state FSHW-109's hang ended in: every plugin terminal, no work owned, a host
+        // that offers evidence and holds none for the current model.
+        test
+            <@
+                host.GetAllStatuses()
+                |> Map.forall (fun _ status -> PluginStatus.isTerminal status)
+            @>
+
+        test <@ not host.WorkSnapshot.IsBusy @>
+        test <@ host.WorkSnapshot.OffersEvidence @>
+        test <@ not (FsHotWatch.Daemon.hasEvidenceForCurrentModel host.WorkSnapshot) @>
+
+        let started = Diagnostics.Stopwatch.StartNew()
+
+        FsHotWatch.Daemon.waitForEvidenceCore
+            host
+            (TimeSpan.FromMinutes 10.0)
+            FsHotWatch.Daemon.waitForAllTerminalBusyStallThreshold
+            (TimeSpan.FromSeconds 1.0)
+            CancellationToken.None
+        |> fun waiting -> waiting.GetAwaiter().GetResult()
+
+        // Answered after the grace and long before the bound. The answer refuses: the wait
+        // minted nothing, so the receipt gate still finds no evidence to grade a green on.
+        test <@ started.Elapsed >= TimeSpan.FromSeconds 1.0 @>
+        test <@ started.Elapsed < TimeSpan.FromSeconds 30.0 @>
+        test <@ not (FsHotWatch.Daemon.hasEvidenceForCurrentModel host.WorkSnapshot) @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the grace does not answer for a plugin that is still Running`` () =
+    withTempDir "verdict-wait-running-unearned" (fun repoRoot ->
+        // The control: owning no work is not enough. A plugin still reporting `Running` may
+        // yet publish its answer, so the wait keeps to its bound.
+        let host = unearnedHost repoRoot (Running DateTime.UtcNow)
+        test <@ not host.WorkSnapshot.IsBusy @>
+
+        Assert.Throws<TimeoutException>(fun () ->
+            FsHotWatch.Daemon.waitForEvidenceCore
+                host
+                (TimeSpan.FromSeconds 2.0)
+                FsHotWatch.Daemon.waitForAllTerminalBusyStallThreshold
+                (TimeSpan.FromMilliseconds 200.0)
+                CancellationToken.None
+            |> fun waiting -> waiting.GetAwaiter().GetResult())
+        |> ignore)
