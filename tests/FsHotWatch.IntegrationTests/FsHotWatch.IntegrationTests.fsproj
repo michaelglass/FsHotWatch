@@ -40,6 +40,9 @@
     <Compile Include="TestPruneIndexReplayTests.fs" />
     <Compile Include="NuGetToolBarrierOracleTests.fs" />
     <Compile Include="WorkingDirectoryDeletionTests.fs" />
+    <Compile Include="ProcessTable.fs" />
+    <Compile Include="CpuLoad.fs" />
+    <Compile Include="CpuLoadTests.fs" />
     <Compile Include="ColdCheckFixture.fs" />
     <Compile Include="ColdCheckCommandTests.fs" />
     <Compile Include="ConsumerScaleFixtureTests.fs" />
@@ -68,6 +71,8 @@
     <!-- Built for LauncherGroupSurvivalTests, which runs it from its own bin directory; not referenced as code. -->
     <ProjectReference Include="../Fixtures/DeletedWorkingDirectoryFixture/DeletedWorkingDirectoryFixture.fsproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../Fixtures/LauncherLifetimeFixture/LauncherLifetimeFixture.fsproj" ReferenceOutputAssembly="false" />
+    <!-- Built for CpuLoadTests, which runs it from its own bin directory and stops it with SIGTERM. -->
+    <ProjectReference Include="../Fixtures/CpuLoadHostFixture/CpuLoadHostFixture.fsproj" ReferenceOutputAssembly="false" />
     <ProjectReference Include="../../src/FsHotWatch.Cli/FsHotWatch.Cli.fsproj" />
     <ProjectReference Include="../../src/FsHotWatch/FsHotWatch.fsproj" />
     <!-- FsHotWatch.Core, which FsHotWatch references privately (AUTOMATION-1695). -->

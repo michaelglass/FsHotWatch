@@ -194,32 +194,6 @@ let ``hangs once when armed, passes alone`` () =
         Thread.Sleep Timeout.Infinite
 """
 
-/// Busy-loop processes at the lowest priority, for the life of `body`: the CPU contention
-/// under which a consumer's land starves. The starvation DECISION is pinned by config
-/// (`loadPerCore: 0`), so the scenario does not depend on the box's load average.
-let private withLoad (body: unit -> 'a) : 'a =
-    let workers = max 2 (Environment.ProcessorCount / 2)
-
-    let injected =
-        [ for _ in 1..workers ->
-              let info =
-                  ProcessStartInfo("nice", [ "-n"; "19"; "sh"; "-c"; "while :; do :; done" ])
-
-              info.UseShellExecute <- false
-              Process.Start info ]
-
-    try
-        body ()
-    finally
-        for p in injected do
-            try
-                if not p.HasExited then
-                    p.Kill(entireProcessTree = true)
-
-                p.WaitForExit 10000 |> ignore
-            finally
-                p.Dispose()
-
 [<Fact(Timeout = 900000)>]
 let ``1352 - a project starved and killed at its timeout, then re-run alone, still reports its coverage`` () =
     let clock = budget ()
@@ -239,7 +213,10 @@ let ``1352 - a project starved and killed at its timeout, then re-run alone, sti
             // re-run alone was the LAST run, so it is here too.
             assertGreen (check clock root cli)
 
-            withLoad (fun () ->
+            // The starvation DECISION is pinned by config (`loadPerCore: 0`), so the
+            // scenario does not depend on the box's load average; the load is the CPU
+            // contention under which a consumer's land starves.
+            CpuLoad.withLoad (fun _ ->
                 Directory.CreateDirectory(Path.Combine(root, "fixture-receipts")) |> ignore
                 File.WriteAllText(markerPath root "Starved-armed", "hang once")
                 writeValue (Path.Combine(root, "src", "Subject")) "Subject" "1 + 1"
