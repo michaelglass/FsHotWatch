@@ -678,6 +678,10 @@ type TestRunInputs =
         /// cover whole under the current model run in full, so this run's own evidence can
         /// support a green.
         Earned: EarnedEvidence option
+        /// The evidence this daemon's own completions earned (`TestPruneState.Earned`), never
+        /// what an earlier daemon recorded: all a launch that executes nothing can keep, since
+        /// restored evidence is never published as this daemon's (FSHW-109).
+        OwnEvidence: EarnedEvidence option
         /// The input tree the held test-evidence receipt is bound to; `None` when there
         /// is none. A launch over any other tree has nothing it may skip on.
         EvidenceTree: string option
@@ -714,6 +718,7 @@ module TestRunInputs =
           Seeds = state.LastSeeds
           SeedFanout = state.LastSeedFanout
           Earned = TestPruneState.coverageEvidence state
+          OwnEvidence = state.Earned
           // With no receipt standing, a held checkout baseline's tree and manifest are the
           // evidence the tree moved from (AUTOMATION-1587).
           EvidenceTree =

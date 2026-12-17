@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: `check` no longer hangs until its hour-long bound, every plugin terminal, after a restarted daemon finds that an
+  edit made while it was stopped changed only symbols no test covers (FSHW-109). The "nothing to verify" skip runs
+  no test and keeps the evidence the daemon already earned; a restarted daemon has earned none (what an earlier one
+  recorded is never published as its own), so the skip completed holding no evidence for the current project model,
+  which is all the verdict wait resolves on. A zero-affected skip is now taken only when this daemon holds evidence
+  of its own to keep for the model, and runs otherwise; and a skip's completion with nothing to keep publishes
+  evidence of its own that refuses for having executed nothing, so `check` is always answered.
 - fix: `test-rerun` no longer refuses over stale artifacts that a compile outside fshw has rebuilt since. Each launch
   asks the disk again, and a refusal names every artifact that is still stale (FSHW-95).
 - fix: a test host that refuses its command line (an invalid `--filter-*`, such as a wildcard in the middle) is reported
