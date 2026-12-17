@@ -2360,6 +2360,18 @@ let private processBatchAttempt
     (advanceSnapshot: string list -> unit)
     =
     async {
+        // A daemon watches before its startup scan discovers, and that scan restores
+        // first, so the restore's own write of an assets file reaches a batch while no
+        // model exists. Captured then, the batch discovered the tree and checked every file,
+        // and the scan checked them all again (FSHW-103: a fresh checkout's daemon replayed
+        // each check record twice). Admitted after that discovery has loaded those bytes,
+        // the write is absorbed (`absorbedByDiscovery`), and the scan checks each file once.
+        let firstDiscovery = ctx.Discovery.WaitForFirstDiscoveryToBegin()
+
+        if not firstDiscovery.IsCompleted then
+            Logging.info "daemon" "change batch is waiting for the first project discovery"
+
+        do! firstDiscovery.WaitAsync(ctx.DaemonCt.Value) |> Async.AwaitTask
         // An incremental batch — the FCS re-check a file
         // change provokes while a check is already waiting — is daemon wall time no
         // plugin owns. One record per batch, on every exit.
