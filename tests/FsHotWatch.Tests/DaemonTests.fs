@@ -7798,6 +7798,126 @@ let ``a change batch restores a project whose deps it changed before it re-disco
         daemon.ScanAll() |> Async.RunSynchronously
         test <@ loader.Loads = 2 @>)
 
+/// FSHW-103: a serving daemon watches before its startup scan discovers, and the scan
+/// restores first. The restore's write of `obj/project.assets.json` reached a change batch
+/// while no model existed: the batch discovered the tree and checked every file, then the
+/// scan checked them all again. On a fresh checkout with check records that was every
+/// record replayed twice (8 against 4 in CI run 49870064349). The restore here holds until
+/// the batch has had its chance to discover, so the race goes the bad way every time.
+[<Fact(Timeout = 60000)>]
+let ``a cold daemon's startup restore does not provoke a change batch that checks the tree before the scan`` () =
+    withTempDir "startup-restore-echo" (fun tmpDir ->
+        let directory = Path.Combine(tmpDir, "src", "App")
+        Directory.CreateDirectory directory |> ignore
+        let projectPath = Path.Combine(directory, "App.fsproj")
+        let sourcePath = Path.Combine(directory, "App.fs")
+        File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+        File.WriteAllText(sourcePath, "module App\nlet x = 1\n")
+        let assets = Path.Combine(directory, "obj", "project.assets.json")
+
+        let loader =
+            CountingWorkspaceLoader(
+                [ { minimalLoadedProject projectPath with
+                      SourceFiles = [ sourcePath ] } ]
+            )
+
+        let callback = ref None
+        let restores = ref 0
+
+        let fakeRestore (_: string) : DepsFreshness.RestoreRunner =
+            fun _ ->
+                Directory.CreateDirectory(Path.GetDirectoryName assets) |> ignore
+                File.WriteAllText(assets, assetsJson "Xunit" "restore")
+
+                if Interlocked.Increment &restores.contents = 1 then
+                    // The watcher's echo of this write, while the scan is still restoring.
+                    Assert.True(
+                        SpinWait.SpinUntil((fun () -> callback.Value.IsSome), TimeSpan.FromSeconds 10.0),
+                        "the daemon must watch before its startup scan restores"
+                    )
+
+                    (callback.Value |> Option.get) (ProjectChanged [ assets ])
+                    // A batch that does not wait for the scan's discovery loads the model now.
+                    SpinWait.SpinUntil((fun () -> loader.Loads > 0), TimeSpan.FromSeconds 3.0)
+                    |> ignore
+
+                ProcessHelper.Succeeded(ProcessHelper.ProcessOutput.Drained "restored")
+
+        let watcher: Daemon.WatcherFactory =
+            fun _ onChange _ _ _ ->
+                callback.Value <- Some onChange
+
+                { Mode = FsHotWatch.Watcher.WatcherMode.NativeEvents
+                  Disposables = [] }
+
+        let daemon =
+            Daemon.createWithWorkspaceLoaderAndWatcher
+                sharedChecker.Value
+                tmpDir
+                { watchingDaemonOptions with
+                    Restore = fakeRestore }
+                loader
+                (fun loaded ->
+                    loaded
+                    |> List.map (fun p -> makeProjectOptions p.ProjectFileName [ sourcePath ] []))
+                watcher
+
+        let batchSeals = System.Collections.Concurrent.ConcurrentQueue<BatchChecked>()
+
+        daemon.RegisterHandler
+            { Name = PluginName.create "seal-recorder"
+              Init = ()
+              Update =
+                fun _ state event ->
+                    async {
+                        match event with
+                        | BatchChecked batch when batch.Trigger <> BootScan -> batchSeals.Enqueue batch
+                        | _ -> ()
+
+                        return state
+                    }
+              Commands = []
+              Subscriptions = Set.ofList [ SubscribeBatchChecked ]
+              CacheKey = None
+              PrepareCommit = None
+              Teardown = None }
+
+        let cts = new CancellationTokenSource()
+        let task = Async.StartAsTask(daemon.RunWithIpc($"fshw-{Guid.NewGuid():N}", cts))
+
+        try
+            test <@ daemon.StartupScanSettled.Wait(HangWait) @>
+            // One discovery, the scan's.
+            test <@ loader.Loads = 1 @>
+
+            // An edit after the scan. Its batch runs after the echo's, in the one change
+            // worker, so once it seals the echo's batch has run as well.
+            File.WriteAllText(sourcePath, "module App\nlet x = 2\n")
+            (callback.Value |> Option.get) (SourceChanged [ sourcePath ])
+
+            Assert.True(
+                SpinWait.SpinUntil((fun () -> not batchSeals.IsEmpty), TimeSpan.FromSeconds 20.0),
+                "the edit must produce a sealed cohort"
+            )
+
+            // The echo was absorbed by the scan's discovery: no batch loaded the model again,
+            // and the only cohort is the edit's.
+            test <@ loader.Loads = 1 @>
+
+            test
+                <@
+                    batchSeals
+                    |> Seq.map (fun batch -> batch.Files |> List.map AbsFilePath.value)
+                    |> List.ofSeq = [ [ sourcePath ] ]
+                @>
+        finally
+            cts.Cancel()
+
+            try
+                task.Wait(TimeSpan.FromSeconds 10.0) |> ignore
+            with :? AggregateException ->
+                ())
+
 
 [<Fact(Timeout = 5000)>]
 let ``the batch line names the changed files that caused it and counts the dependents`` () =
