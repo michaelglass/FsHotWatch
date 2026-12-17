@@ -408,3 +408,48 @@ let ``an evaluation that starts standing in a tree being deleted waits for the d
             finally
                 release.Set()
                 deletion.Wait HangWait |> ignore))
+
+[<Fact(Timeout = InProcessEvaluationTestCapMs)>]
+let ``deleting a tree waits for the discovery in it, not only for its evaluation`` () =
+    // FSHW-108: discovery keeps writing in its tree after the evaluation returns (mapping
+    // options, registering them, dumping them into `.fshw/logs/projinfo`). A teardown let
+    // go when only the evaluation ended deleted the tree under those writes, and a loaded
+    // gate found the tree still there afterwards. Held here past the evaluation, in the
+    // options mapping, the discovery must still hold the deletion back.
+    withTempDir "discovery-after-evaluation" (fun root ->
+        let repo = Path.Combine(root, "repo")
+        let projectDir = repository root "repo"
+        use mapping = new ManualResetEventSlim(false)
+        use release = new ManualResetEventSlim(false)
+
+        use daemon =
+            Daemon.createWithWorkspaceLoader
+                Unchecked.defaultof<FSharpChecker>
+                repo
+                oneShotDaemonOptions
+                (DirectoryMovingLoader(projectDir, ignore, ignore))
+                (fun _ ->
+                    mapping.Set()
+                    release.Wait(HangWait) |> ignore
+                    [])
+
+        let discovery =
+            Task.Run(fun () -> daemon.DiscoverAndRegisterProjects() |> Async.RunSynchronously |> ignore)
+
+        let mutable ran = false
+
+        try
+            test <@ mapping.Wait HangWait @>
+
+            let deletion =
+                Task.Run(fun () -> whileNoEvaluationRunsUnder [ repo ] (fun () -> ran <- true))
+
+            waitUntilOr "the deletion waiting for the discovery" (fun () -> treeWaiters () = 1) HangWaitMs
+            test <@ not ran @>
+            release.Set()
+            test <@ deletion.Wait HangWait @>
+            test <@ ran @>
+            test <@ discovery.Wait HangWait @>
+        finally
+            release.Set()
+            discovery.Wait HangWait |> ignore)

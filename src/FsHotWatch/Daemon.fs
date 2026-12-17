@@ -971,6 +971,8 @@ let private trees = obj ()
 let mutable private evaluatingIn: string list = []
 /// The directory the evaluation in flight puts the process back in when it finishes.
 let mutable private returningTo: string option = None
+/// The repository roots of the discoveries in flight, one entry per discovery.
+let mutable private discoveringIn: string list = []
 /// The roots being deleted.
 let mutable private deleting: string list = []
 let mutable private waitingOnTrees = 0
@@ -1048,6 +1050,26 @@ let internal evaluateInProcessIn (projectDirs: string list) (load: unit -> 'a) :
                 returningTo <- None
                 Monitor.PulseAll trees))
 
+/// Run `discover`, which discovers the projects of the repository at `repoRoot`, with that
+/// tree held against deletion. Discovery keeps writing in its tree after the evaluation
+/// returns (registering the options, dumping them into `.fshw/logs/projinfo`), so a
+/// deletion that waited for the evaluation alone deleted the tree under those writes, and
+/// a loaded gate found the tree still there afterwards (FSHW-108). A discovery in a tree
+/// being deleted waits for the deletion, as an evaluation does.
+let internal discoveringUnder (repoRoot: string) (discover: Async<'a>) : Async<'a> =
+    async {
+        lock trees (fun () ->
+            waitOnTrees (fun () -> overlap [ repoRoot ] deleting)
+            discoveringIn <- repoRoot :: discoveringIn)
+
+        try
+            return! discover
+        finally
+            lock trees (fun () ->
+                discoveringIn <- withoutEach [ repoRoot ] discoveringIn
+                Monitor.PulseAll trees)
+    }
+
 /// Run `action` while no in-process evaluation runs: one in flight finishes first, and
 /// none starts until `action` returns. An evaluation whose project directory is deleted
 /// under it never returns, and leaves the process standing in a directory that no longer
@@ -1056,12 +1078,16 @@ let internal whileNoEvaluationRuns (action: unit -> 'a) : 'a = lock inProcessEva
 
 /// Run `action`, which deletes the trees at `roots`, while no evaluation stands in them:
 /// an evaluation in one of them, or one that will put the process back in one, finishes
-/// first, and none starts in one until `action` returns. An evaluation elsewhere neither
+/// first, as does a discovery in one of them (`discoveringUnder`), and none starts in one
+/// until `action` returns. An evaluation elsewhere neither
 /// waits nor is waited for, so deleting a tree no daemon evaluates in is not held behind
 /// other evaluations, which have no bound.
 let internal whileNoEvaluationRunsUnder (roots: string list) (action: unit -> 'a) : 'a =
     lock trees (fun () ->
-        waitOnTrees (fun () -> overlap roots evaluatingIn || returningTo |> Option.exists (underAny roots))
+        waitOnTrees (fun () ->
+            overlap roots evaluatingIn
+            || overlap roots discoveringIn
+            || returningTo |> Option.exists (underAny roots))
 
         deleting <- roots @ deleting)
 
@@ -1088,7 +1114,8 @@ let private discoverAndRegisterProjects
     (excludePatterns: string list)
     (clearCheckCache: bool)
     : Async<DiscoverySnapshot> =
-    async {
+    discoveringUnder repoRoot
+    <| async {
         // Discovery is wall time a `check` blocks on — 8 s
         // cold, 47 s when a project-file change provokes it mid-run — and no plugin
         // owns it. Recorded on every exit, with the evaluation's own summary line.
