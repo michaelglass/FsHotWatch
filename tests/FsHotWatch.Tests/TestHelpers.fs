@@ -294,6 +294,10 @@ type Deadline private (now: unit -> TimeSpan, budget: TimeSpan) =
     /// Whether any of the budget is left.
     member _.Remains = now () - start < budget
 
+    /// The budget not yet spent, never negative: the timeout for a wait that shares this
+    /// deadline with the waits before it.
+    member _.Left = max TimeSpan.Zero (budget - (now () - start))
+
 /// `waitUntilTrue` with the deadline it measures against made by `deadlineFor`.
 [<WallClock("polling primitive: the interval between polls of a condition the caller then asserts on; never the claim, and the caller's budget reports a condition that never holds")>]
 let waitUntilTrueOn (deadlineFor: TimeSpan -> Deadline) (condition: unit -> bool) (timeoutMs: int) : bool =

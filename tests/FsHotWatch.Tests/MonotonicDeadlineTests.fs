@@ -89,6 +89,17 @@ let ``a deadline runs out on the clock it was given, and only then`` () =
     test <@ not deadline.Remains @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``what is left of a deadline is its budget less its clock's time, and never below zero`` () =
+    let clock = HandClock()
+    clock.Now <- TimeSpan.FromSeconds 5.0
+    let deadline = Deadline.On((fun () -> clock.Now), TimeSpan.FromSeconds 30.0)
+    test <@ deadline.Left = TimeSpan.FromSeconds 30.0 @>
+    clock.Now <- TimeSpan.FromSeconds 17.0
+    test <@ deadline.Left = TimeSpan.FromSeconds 18.0 @>
+    clock.Now <- TimeSpan.FromSeconds 40.0
+    test <@ deadline.Left = TimeSpan.Zero @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``waitUntilTrue gives up only when its deadline's clock has run out`` () =
     // The poll count is the claim: with the clock held still, a wait whose condition never
     // holds keeps polling, whatever the wall clock does; once the clock passes the budget,

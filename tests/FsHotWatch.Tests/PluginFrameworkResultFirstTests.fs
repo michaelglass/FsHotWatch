@@ -164,45 +164,63 @@ let private changed name =
 /// How long `launch` may take to commit when the pool has a thread for its fold.
 let private admission = TimeSpan.FromSeconds 5.0
 
-/// How long `launch` may take to commit under `withEveryPoolThreadBusy`. Its fold is a pool
-/// item queued behind the held work the helper queues beyond the pool's threads, so it
-/// runs once the pool has added a thread for each of those, at about two a second.
-let private starvedAdmission = TimeSpan.FromSeconds 90.0
+/// The hang budget of the whole starved test, every wait in it included. Each fold there
+/// is a pool item that runs only once the pool has added a thread for it: `launch` waits
+/// behind the held work `withEveryPoolThreadBusy` queues beyond the pool's threads, and
+/// each later fold behind whatever the rest of the run has queued. The pool adds about
+/// two threads a second, and fewer on a loaded box: alone the test takes 28-31 s, and
+/// at load 53 one step's 10 s wait ran out while the pool completed nothing for 5 s
+/// (FSHW-127). The budget only ends a test that hangs. The order the folds ran in is
+/// decided by the gates, never by how fast the pool grows.
+let private starvedBudget = TimeSpan.FromSeconds 150.0
+
+/// Whether the pool has a thread for each fold, and so how long each wait may take.
+[<NoComparison; NoEquality>]
+type private Pool =
+    /// `launch` commits within `admission`, and each later fold starts within `bound`.
+    | Free
+    /// Every wait takes what is left of one deadline, `starvedBudget` from the start.
+    | Starved of TestHelpers.Deadline
+
+/// The timeout for a wait whose own bound, with a thread free, is `free`.
+let private within (pool: Pool) (free: TimeSpan) =
+    match pool with
+    | Free -> free
+    | Starved deadline -> deadline.Left
 
 /// Run 1 is live, `slow-1` holds the mailbox, and `behind` are queued after it. Run 1
-/// then finishes, so its result is queued behind all of them. `launch` commits within
-/// `launchBound`.
-let private resultQueuedBehind (launchBound: TimeSpan) (h: Harness) (behind: string list) =
+/// then finishes, so its result is queued behind all of them.
+let private resultQueuedBehind (pool: Pool) (h: Harness) (behind: string list) =
     match h.Registration.DispatchTracked(changed "launch") with
-    | Some receipt -> receipt.Wait(launchBound).GetAwaiter().GetResult()
+    | Some receipt -> receipt.Wait(within pool admission).GetAwaiter().GetResult()
     | None -> failwith "fixture expected a subscribed event"
 
     h.Registration.Dispatch(changed "slow-1")
-    test <@ (h.Started "slow-1").Wait bound @>
+    test <@ (h.Started "slow-1").Wait(within pool bound) @>
 
     for name in behind do
         h.Registration.Dispatch(changed name)
 
     h.FinishRun 1
-    test <@ (h.Retired 1).Wait bound @>
+    test <@ (h.Retired 1).Wait(within pool bound) @>
 
 let private folds (h: Harness) = h.Folds.ToArray() |> List.ofArray
 
-let private resultFoldsAheadOfTheQueue (launchBound: TimeSpan) =
+let private resultFoldsAheadOfTheQueue (pool: Pool) =
     let h = harness true false
 
     try
-        resultQueuedBehind launchBound h [ "slow-2"; "slow-3"; "slow-4"; "slow-5" ]
+        resultQueuedBehind pool h [ "slow-2"; "slow-3"; "slow-4"; "slow-5" ]
         h.Release "slow-1"
 
         // `slow-2` .. `slow-5` each block until released, and none is: a result that
         // waited for them would never fold.
-        test <@ (h.ResultFolded 1).Wait bound @>
+        test <@ (h.ResultFolded 1).Wait(within pool bound) @>
         test <@ List.truncate 3 (folds h) = [ "launch claimed run 1"; "slow-1"; "result 1" ] @>
 
         // `slow-2` folds next and holds the mailbox. The run's verdict is the status the
         // plugin shows, and the key is free: nothing is left of run 1 to wait for.
-        test <@ (h.Started "slow-2").Wait bound @>
+        test <@ (h.Started "slow-2").Wait(within pool bound) @>
 
         test
             <@
@@ -217,11 +235,14 @@ let private resultFoldsAheadOfTheQueue (launchBound: TimeSpan) =
 
 [<Fact(Timeout = 30000)>]
 let ``a result-first run's result folds after the fold in flight, not after the events queued behind it`` () =
-    resultFoldsAheadOfTheQueue admission
+    resultFoldsAheadOfTheQueue Free
 
-[<Fact(Timeout = 150000)>]
+/// The cap sits above `starvedBudget`, the helper's 200 ms to fill the pool and its 10 s
+/// to drain the held work.
+[<Fact(Timeout = 180000)>]
 let ``a result-first run's result folds ahead of the queue with every pool thread busy`` () =
-    TestHelpers.withEveryPoolThreadBusy (fun () -> resultFoldsAheadOfTheQueue starvedAdmission)
+    TestHelpers.withEveryPoolThreadBusy (fun () ->
+        resultFoldsAheadOfTheQueue (Starved(TestHelpers.Deadline.After starvedBudget)))
 
 /// The guarantee the reorder must keep: a claim of run N+1 is only ever made by a fold
 /// that runs after run N's result has folded. The events that overtaken still claim, in
@@ -231,7 +252,7 @@ let ``no fold claims the next run before the previous run's result has folded`` 
     let h = harness true false
 
     try
-        resultQueuedBehind admission h [ "claim-a"; "claim-b"; "claim-c" ]
+        resultQueuedBehind Free h [ "claim-a"; "claim-b"; "claim-c" ]
         h.Release "slow-1"
         test <@ (h.ResultFolded 1).Wait bound @>
         // Run 2 is result-first as well: finishing it before `claim-c` is taken would let
@@ -267,7 +288,7 @@ let ``a message the run posted folds before its result, and both ahead of the di
     let h = harness true true
 
     try
-        resultQueuedBehind admission h [ "slow-2"; "slow-3" ]
+        resultQueuedBehind Free h [ "slow-2"; "slow-3" ]
         h.Release "slow-1"
         test <@ (h.ResultFolded 1).Wait bound @>
 
@@ -282,7 +303,7 @@ let ``an undeclared run's result still waits behind the events queued before it`
     let h = harness false false
 
     try
-        resultQueuedBehind admission h [ "slow-2" ]
+        resultQueuedBehind Free h [ "slow-2" ]
         h.Release "slow-1"
         test <@ (h.Started "slow-2").Wait bound @>
         test <@ not (h.ResultFolded 1).IsSet @>
