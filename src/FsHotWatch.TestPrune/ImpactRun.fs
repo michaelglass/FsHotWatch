@@ -178,10 +178,10 @@ let internal runTestsWithImpactWith
             //      set by `flushAndQueryAffected` as it dropped them), so even a
             //      cold-start full suite would verify nothing about them. Sound
             //      WITHOUT a session baseline, unlike route 1, because it is gated on
-            //      symbols having existed and provably lacking any test. Without it
-            //      an all-uncovered cold run falls through to the full suite and
-            //      hangs, never resolving WaitForComplete. A genuine cold start with
-            //      NO pending symbols leaves the flag false, so the baseline runs.
+            //      symbols having existed and provably lacking any test. A genuine cold
+            //      start with NO pending symbols leaves the flag false, so the baseline
+            //      runs. Like route 1, it is taken only with evidence of this daemon's to
+            //      keep (`nothingToKeepFor`, below).
             //
             //  Route 1 also needs evidence bound to THIS tree. Test-equivalence is a
             //  claim about symbols; a receipt is a claim about bytes, and an edit the
@@ -197,13 +197,45 @@ let internal runTestsWithImpactWith
             // no run of this session behind it: its evidence tree is T, a tree this daemon
             // never ran, so a skip would keep no evidence of its own and `check` would never
             // be answered (AUTOMATION-1587). It runs instead, as its first launch always has.
-            // A plain cold start keeps route 2: there it is what resolves the check.
             let nothingToVerify =
                 UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered
                 && not inputs.OnCheckoutBaselineOnly
 
             let nothingForced =
                 totalClasses = 0 && Set.isEmpty forceRunProjects && not hasQuarantinedFailures
+
+            // Either route runs no test, so it earns no evidence: its completion keeps what
+            // this daemon already earned for the model, by the completion's own rule
+            // (`EarnedEvidence.retainedForZeroSelection`). The verdict wait resolves only on
+            // evidence for the current model, so a skip with none to keep would answer
+            // `check` with nothing at all and leave it blocked to its bound, every plugin
+            // terminal (FSHW-109): a restarted daemon has earned none, and what an earlier
+            // one recorded is never published as its own. It runs instead, and earns some.
+            // With no model observed, the wait asks for no evidence. The model a skip would
+            // keep nothing for, when there is one:
+            let nothingToKeepFor =
+                match launch.ModelGeneration with
+                | Some generation when
+                    EarnedEvidence.retainedForZeroSelection
+                        launch.ModelGeneration
+                        (ObservedModel.inputs ctx.ProjectGraph)
+                        inputs.OwnEvidence
+                    |> Option.isNone
+                    ->
+                    Some generation
+                | Some _
+                | None -> None
+
+            let skipWanted =
+                nothingForced && not alwaysOnly && (baselineEquivalent || nothingToVerify)
+
+            match nothingToKeepFor with
+            | Some generation when skipWanted ->
+                Logging.info
+                    "test-prune"
+                    $"No affected classes, but this daemon holds no test evidence of its own for project model generation %d{generation} for a skip to keep — running instead of skipping"
+            | Some _
+            | None -> ()
 
             // Either route's green must also stand on `tests.beforeRun` over this tree
             // (AUTOMATION-1835, ADR-080): the skip runs no test, so it never reaches the run
@@ -214,7 +246,7 @@ let internal runTestsWithImpactWith
             // passed and left a tree the symbol diff still describes. A failing hook throws
             // to the aborted lifecycle below, which closes the skip's lifecycle.
             let skipGround =
-                if nothingForced && not alwaysOnly && (baselineEquivalent || nothingToVerify) then
+                if skipWanted && nothingToKeepFor.IsNone then
                     let started: TestRunStarted =
                         { RunId = Guid.NewGuid()
                           StartedAt = DateTime.UtcNow }

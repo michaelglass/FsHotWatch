@@ -175,6 +175,18 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
         | ReceiptTransition.Earned _, _
         | ReceiptTransition.Revoked _, _ -> None
 
+    let ofThisCompletion () =
+        EarnedEvidence.fromCompletion
+            started.RunId
+            launch.ModelGeneration
+            currentModelGeneration
+            currentInputs
+            (ObservedModel.projectFiles ctx.ProjectGraph)
+            runnableProjects
+            pendingObligations
+            (TestPruneState.coverageEvidence state)
+            completed
+
     let earned =
         match keptWithReceipt, completed.Verification with
         | Some kept, _ -> Some kept
@@ -186,22 +198,16 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
             ->
             // Nothing needed running, so this completion proves nothing new.
             // The evidence it was already verified by stands, while it belongs
-            // to the current model.
+            // to the current model. With none to keep, it publishes its own, which
+            // refuses for having executed nothing: a completion under the current model
+            // that publishes no evidence leaves `check`'s verdict wait nothing to resolve
+            // on, and it blocks until its bound with every plugin terminal (FSHW-109).
             EarnedEvidence.retainedForZeroSelection currentModelGeneration currentInputs state.Earned
+            |> Option.orElseWith ofThisCompletion
         | None, NoProjectsSelected
         | None, AllZeroMatch _
         | None, NothingExecuted
-        | None, Ran _ ->
-            EarnedEvidence.fromCompletion
-                started.RunId
-                launch.ModelGeneration
-                currentModelGeneration
-                currentInputs
-                (ObservedModel.projectFiles ctx.ProjectGraph)
-                runnableProjects
-                pendingObligations
-                (TestPruneState.coverageEvidence state)
-                completed
+        | None, Ran _ -> ofThisCompletion ()
 
     Logging.info
         "test-prune"

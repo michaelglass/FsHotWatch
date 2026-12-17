@@ -16,7 +16,10 @@ open Xunit
 open Swensen.Unquote
 open TestPrune.Database
 open FsHotWatch.Events
+open FsHotWatch.PluginFramework
 open FsHotWatch.TestPrune
+open FsHotWatch.TestPrune.RunLaunch
+open FsHotWatch.TestPrune.PluginState
 open FsHotWatch.TestPrune.PluginTypes
 open FsHotWatch.TestPrune.InputTrees
 open FsHotWatch.Tests.TestHelpers
@@ -103,16 +106,18 @@ let ``a restarted daemon whose tree moved by a non-source edit does not skip`` (
     test <@ launch.ZeroSelection = ZeroSelection.NotAZero @>
 
 // ---------------------------------------------------------------------------
-// The nothing-to-verify route, across a restart: once the restarted daemon's symbol diff
-// has found the edited symbol and proved no test covers it, that route skips without a
-// session baseline. Pinned so the design can say which half of the measured case is the
-// refusal and which half is the cold scan's ordering (BuildCompleted before the diff).
+// The nothing-to-verify route, across a restart (FSHW-109). The daemon's verdict wait
+// (`WaitForComplete`) resolves only once the host holds evidence for the current project
+// model. The nothing-to-verify skip earns none of its own: it keeps the evidence this
+// daemon was already verified by. A restarted daemon has earned none yet (what an earlier
+// one recorded closes its evidence gap, but is never published as its own), so a skip there
+// completed holding nothing, and `check` blocked until its hour-long bound with every
+// plugin terminal. A restarted daemon whose diff found only an uncovered symbol runs
+// instead, and ends holding evidence a green can stand on.
 // ---------------------------------------------------------------------------
 
-[<Fact(Timeout = 30000)>]
-let ``a restarted daemon whose diff found only an uncovered symbol runs nothing`` () =
-    let f, _ = setUp ()
-
+/// `Orphan.uncovered`: a symbol in the index that no test covers.
+let private orphanIndexed (f: Fixture) =
     let orphan: TestPrune.AstAnalyzer.SymbolInfo =
         { FullName = "Orphan.uncovered"
           Kind = TestPrune.AstAnalyzer.SymbolKind.Value
@@ -121,25 +126,145 @@ let ``a restarted daemon whose diff found only an uncovered symbol runs nothing`
     let db = Database.create (Path.Combine(f.Ctx.RepoRoot, "tp.db"))
     db.RebuildProjects([ TestPrune.AstAnalyzer.AnalysisResult.Create([ orphan ], [], []) ])
     clearSqlitePoolForDb db
+
+/// `state` with `Orphan.uncovered` changed and owed.
+let private owingOrphan (state: TestPruneState) =
+    { state with
+        ChangedSymbols = [ "Orphan.uncovered" ]
+        Debt =
+            { state.Debt with
+                PendingQueue = Set.singleton "Orphan.uncovered" } }
+
+/// The restarted daemon's first build with `Orphan.uncovered` owed and proved uncovered,
+/// folded through to its completion: the state the launch ends in, and the launch.
+/// `moveCompileInputs`: the edit also moved ProjA's compile inputs, as an API edit to a
+/// file it compiles does.
+let private uncoveredEditAfterRestart (moveCompileInputs: bool) =
+    let f, identities = setUp ()
+    orphanIndexed f
     confirmedThenPublished f
     write f "src/Orphan.fs" "module Orphan\nlet uncovered x = x + 0\n"
 
+    if moveCompileInputs then
+        identities.Value <- Map.add (fsprojOf "ProjA") "a2" identities.Value
+
+    let next = restarted f
+    next.Scheduled.Value <- None
+
+    let launched =
+        update next (owingOrphan next.Handler.Init) (BuildCompleted BuildSucceeded)
+
+    Assert.True(next.Scheduled.Value.IsSome, "the build must reach a launch")
+
+    match next.Scheduled.Value.Value Ready |> Async.RunSynchronously with
+    | TestsFinished(started, completed, launch) as finished ->
+        // A skip completes as it reported itself; a run completes green, as `finishedGreen`
+        // reports exactly that launch, under the run id it launched with.
+        let message =
+            if Map.isEmpty launch.Selection then
+                Custom finished
+            else
+                match finishedGreen launch with
+                | Custom(TestsFinished(_, ran, _)) ->
+                    Custom(TestsFinished(started, { ran with RunId = completed.RunId }, launch))
+                | other -> failwith $"finishedGreen built %A{other}"
+
+        update next launched message, launch
+    | other -> failwith $"expected TestsFinished, got %A{other}"
+
+/// The evidence `state` holds for model generation 1, the restarted daemon's current model:
+/// what the verdict wait resolves on.
+let private evidenceForCurrentModel (state: TestPruneState) =
+    state.Earned |> Option.filter (fun evidence -> evidence.Generation = 1L)
+
+[<Fact(Timeout = 30000)>]
+let ``a restarted daemon whose diff found only an uncovered symbol runs, and ends holding evidence for its model`` () =
+    let finished, launch = uncoveredEditAfterRestart false
+
+    test <@ launch.ZeroSelection = ZeroSelection.NotAZero @>
+    test <@ not (Map.isEmpty launch.Selection) @>
+    test <@ (evidenceForCurrentModel finished |> Option.map _.FailureReasons) = Some [] @>
+
+[<Fact(Timeout = 30000)>]
+let ``a restarted daemon whose uncovered-only edit moved compile inputs runs the moved project, and ends holding evidence for its model``
+    ()
+    =
+    let finished, launch = uncoveredEditAfterRestart true
+
+    test <@ launch.ZeroSelection = ZeroSelection.NotAZero @>
+    test <@ launch.Selection.ContainsKey "ProjA" @>
+    test <@ (evidenceForCurrentModel finished |> Option.map _.FailureReasons) = Some [] @>
+
+[<Fact(Timeout = 30000)>]
+let ``a daemon that ran this session still skips an uncovered-only edit, keeping the evidence it earned`` () =
+    // The positive control: evidence this daemon earned under the current model is what the
+    // skip keeps, so the skip stays sound and cheap once a session has run.
+    let f, _ = setUp ()
+    orphanIndexed f
+
+    let ran =
+        update
+            f
+            f.Handler.Init
+            (finishedGreen
+                { fullSuiteLaunch [ "ProjA"; "ProjB" ] with
+                    ModelGeneration = Some 1L
+                    InputTree = ReceiptInputTree.readTree f.Ctx.RepoRoot })
+
+    let earned = ran.Earned
+    Assert.True(earned.IsSome, "positive control: the session's full run earned evidence")
+    write f "src/Orphan.fs" "module Orphan\nlet uncovered x = x + 0\n"
+
+    f.Scheduled.Value <- None
+    let launched = update f (owingOrphan ran) (BuildCompleted BuildSucceeded)
+    Assert.True(f.Scheduled.Value.IsSome, "the build must reach a launch")
+
+    match f.Scheduled.Value.Value Ready |> Async.RunSynchronously with
+    | TestsFinished(_, _, launch) as finished ->
+        test <@ Map.isEmpty launch.Selection @>
+
+        match launch.ZeroSelection with
+        | ZeroSelection.ChangesUncovered _ -> ()
+        | other -> Assert.Fail($"expected the nothing-to-verify skip, got %A{other}")
+
+        let after = update f launched (Custom finished)
+        test <@ (after.Earned |> Option.map _.RunId) = (earned |> Option.map _.RunId) @>
+    | other -> Assert.Fail($"expected TestsFinished, got %A{other}")
+
+[<Fact(Timeout = 30000)>]
+let ``a skip's completion with no evidence of this daemon's to keep publishes a refusing one of its own`` () =
+    // Whatever launched it, a completion under the current model that published no evidence
+    // would leave the verdict wait blocked to its bound. With nothing to keep, the skip's
+    // completion answers it with a refusal: it executed no tests.
+    let f, _ = setUp ()
+    confirmedThenPublished f
     let next = restarted f
 
-    let owed =
-        { next.Handler.Init with
-            ChangedSymbols = [ "Orphan.uncovered" ]
-            Debt =
-                { next.Handler.Init.Debt with
-                    PendingQueue = Set.singleton "Orphan.uncovered" } }
+    let runId = System.Guid.NewGuid()
 
-    let _, launch = buildAndLaunch next owed
+    let started: TestRunStarted =
+        { RunId = runId
+          StartedAt = System.DateTime.UtcNow }
 
-    test <@ Map.isEmpty launch.Selection @>
+    let completed: TestRunCompleted =
+        { RunId = runId
+          TotalElapsed = System.TimeSpan.Zero
+          Outcome = Normal
+          Results = Map.empty
+          Verification = NoProjectsSelected }
 
-    match launch.ZeroSelection with
-    | ZeroSelection.ChangesUncovered _ -> ()
-    | other -> Assert.Fail($"expected the nothing-to-verify skip, got %A{other}")
+    let skip =
+        { fullSuiteLaunch [] with
+            ModelGeneration = Some 1L
+            InputTree = ReceiptInputTree.readTree f.Ctx.RepoRoot
+            ZeroSelection = ZeroSelection.ChangesUncovered([ "Orphan.uncovered" ], Map.empty) }
+
+    let after =
+        update next next.Handler.Init (Custom(TestsFinished(started, completed, skip)))
+
+    match evidenceForCurrentModel after with
+    | Some evidence -> test <@ not (List.isEmpty evidence.FailureReasons) @>
+    | None -> Assert.Fail "the skip's completion published no evidence for the current model"
 
 // ---------------------------------------------------------------------------
 // The same seam over the box-wide evidence store (AUTOMATION-1587 design §4.2). A restart
