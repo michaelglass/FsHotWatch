@@ -174,8 +174,8 @@ let ``output reaches the sink while the helper's child is still running`` () =
             if chunk.Contains "ready" then
                 ready.TrySetResult() |> ignore
 
-        let outcome, _ =
-            runProcessCore
+        let outcome =
+            (runProcessCore
                 true
                 false
                 None
@@ -185,13 +185,53 @@ let ``output reaches the sink while the helper's child is still running`` () =
                 (shell "echo ready; read line < gate; echo done")
                 directory
                 []
-                tenSeconds
+                tenSeconds)
+                .Outcome
 
         opener.Wait()
 
         match outcome with
         | Succeeded(ProcessOutput.Drained text) -> Assert.Equal("ready\ndone", text)
         | other -> failwith $"expected success, got %A{other}")
+
+/// A child that writes to both streams, spawned through the helper or not: its stderr as
+/// the spawn returns it apart, and its whole capture.
+let private stderrApart (viaHelper: bool) (directory: string) : string * ProcessOutcome =
+    let spawned =
+        runProcessCore
+            viaHelper
+            false
+            None
+            None
+            ignore
+            "/bin/sh"
+            (shell "echo out; echo err >&2; echo more-out")
+            directory
+            []
+            tenSeconds
+
+    spawned.Stderr, spawned.Outcome
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a child's stderr is returned apart from its capture, through the helper as without it`` () =
+    // The abort report needs the host's stderr apart from the capture that interleaves it
+    // with stdout in whatever order the pumps read them (FSHW-113).
+    withTempDir "spawn-helper-streams" (fun directory ->
+        let check (stderr: string, outcome: ProcessOutcome) =
+            Assert.Equal("err\n", stderr)
+
+            match outcome with
+            | Succeeded(ProcessOutput.Drained text) ->
+                Assert.Contains("out", text)
+                Assert.Contains("more-out", text)
+                Assert.Contains("err", text)
+            | other -> failwith $"expected success, got %A{other}"
+
+        check (stderrApart false directory)
+
+        use helper = new InProcessHelper()
+        use _ = SpawnHelper.install helper.Connection
+        check (stderrApart true directory))
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a helper child that overruns its timeout is killed through the helper`` () =
@@ -392,7 +432,7 @@ let ``output received before a reader attaches is replayed in order, and a broke
     | other -> failwith $"expected Running, got %A{other}"
 
     Assert.False(child.HasExited)
-    helper.Send(Event.Output(id, "first "))
+    helper.Send(Event.Output(id, ChildStream.Stdout, "first "))
     helper.Send(Event.Exited(id, 0))
     // Events are dispatched in order, so the exit being seen means the output was too.
     owned.WaitForExit 10000
@@ -400,14 +440,18 @@ let ``output received before a reader attaches is replayed in order, and a broke
     // The helper's child carries no identity of its own: the launcher adds the escalation.
     Assert.Equal(ProcessRegistry.EscalationResult.NoIdentity, owned.Escalate())
 
-    let seen = Collections.Generic.List<string>()
-    let drained = child.Attach seen.Add
-    helper.Send(Event.Output(id, "second"))
+    let seen = Collections.Generic.List<ChildStream * string>()
+    let drained = child.Attach(fun stream text -> seen.Add(stream, text))
+    helper.Send(Event.Output(id, ChildStream.Stderr, "second"))
     helper.Send(Event.Eof(id, false))
     helper.Send(Event.Eof(id, true))
 
     Assert.False(drained.Result, "a stream that stopped short is not a complete capture")
-    Assert.Equal<string list>([ "first "; "second" ], List.ofSeq seen)
+
+    Assert.Equal<(ChildStream * string) list>(
+        [ ChildStream.Stdout, "first "; ChildStream.Stderr, "second" ],
+        List.ofSeq seen
+    )
 
 [<Fact(Timeout = 30000)>]
 let ``a child whose reader blocks does not hold up another child's output`` () =
@@ -431,7 +475,7 @@ let ``a child whose reader blocks does not hold up another child's output`` () =
     let seenA = Collections.Concurrent.ConcurrentQueue<string>()
 
     let drainedA =
-        childA.Attach(fun text ->
+        childA.Attach(fun _ text ->
             seenA.Enqueue text
             blocked.TrySetResult() |> ignore
             release.Wait())
@@ -439,15 +483,15 @@ let ``a child whose reader blocks does not hold up another child's output`` () =
     let arrivedB =
         TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously)
 
-    childB.Attach(fun text -> arrivedB.TrySetResult text |> ignore) |> ignore
+    childB.Attach(fun _ text -> arrivedB.TrySetResult text |> ignore) |> ignore
 
-    helper.Send(Event.Output(a, "one"))
+    helper.Send(Event.Output(a, ChildStream.Stdout, "one"))
     blocked.Task.Wait()
     // Queued behind the blocked delivery of "one".
-    helper.Send(Event.Output(a, "two"))
+    helper.Send(Event.Output(a, ChildStream.Stdout, "two"))
     helper.Send(Event.Eof(a, true))
     helper.Send(Event.Eof(a, true))
-    helper.Send(Event.Output(b, "other"))
+    helper.Send(Event.Output(b, ChildStream.Stdout, "other"))
 
     Assert.Equal("other", arrivedB.Task.Result)
     Assert.False(drainedA.IsCompleted, "a child's streams stop only after its queued output is delivered")
@@ -466,7 +510,7 @@ let ``events for children the connection does not hold are ignored`` () =
     let id = startId (helper.NextRequest())
     let stranger = id + 100L
     helper.Send(Event.Started(stranger, 1))
-    helper.Send(Event.Output(stranger, "noise"))
+    helper.Send(Event.Output(stranger, ChildStream.Stdout, "noise"))
     helper.Send(Event.Eof(stranger, true))
     helper.Send(Event.Exited(stranger, 0))
     helper.Send(Event.KillDone(stranger, None))
@@ -569,7 +613,8 @@ let ``every event survives the wire`` () =
               { sampleFailure with
                   NativeErrorCode = None }
           )
-          Event.Output(4L, "text")
+          Event.Output(4L, ChildStream.Stdout, "text")
+          Event.Output(4L, ChildStream.Stderr, "text")
           Event.Eof(5L, true)
           Event.Exited(6L, -1)
           Event.KillDone(7L, None)

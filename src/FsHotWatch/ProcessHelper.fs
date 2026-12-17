@@ -2303,7 +2303,11 @@ let internal killIfUndecided (kill: unit -> 'Killed) (decide: unit -> 'T) : 'T =
 /// on a scheduler it is itself blocking — `runProcessCore` parks it in the watchdog
 /// loop — would never start it: the child's output would go unread and a healthy
 /// run would come back as a drain timeout.
-let private pumpReader (reader: IO.StreamReader) (onChunk: string -> unit) : Task<bool> =
+let private pumpReader
+    (reader: IO.StreamReader)
+    (stream: SpawnHelper.ChildStream)
+    (onChunk: SpawnHelper.ChildStream -> string -> unit)
+    : Task<bool> =
     Task.Factory.StartNew(
         (fun () ->
             let mutable failure = None
@@ -2315,7 +2319,10 @@ let private pumpReader (reader: IO.StreamReader) (onChunk: string -> unit) : Tas
                 while go do
                     let n = reader.Read(buf, 0, buf.Length)
 
-                    if n = 0 then go <- false else onChunk (String(buf, 0, n))
+                    if n = 0 then
+                        go <- false
+                    else
+                        onChunk stream (String(buf, 0, n))
             with ex ->
                 failure <- Some ex
 
@@ -2340,9 +2347,10 @@ type internal Launched =
         WaitForExit: int -> unit
         ExitCode: unit -> int
         KillTree: unit -> unit
-        /// Start delivering the child's stdout and stderr to the handler. Each task
-        /// completes when its stream stops, `true` only at end of stream.
-        Pump: (string -> unit) -> Task<bool> * Task<bool>
+        /// Start delivering the child's stdout and stderr to the handler, each chunk
+        /// tagged with the stream it was read from. Each task completes when its stream
+        /// stops, `true` only at end of stream.
+        Pump: (SpawnHelper.ChildStream -> string -> unit) -> Task<bool> * Task<bool>
         /// Let go of the child's handle.
         Release: unit -> unit
     }
@@ -2357,7 +2365,10 @@ let private launchDirect (psi: ProcessStartInfo) : Launched =
       WaitForExit = fun ms -> proc.WaitForExit(ms: int) |> ignore
       ExitCode = fun () -> proc.ExitCode
       KillTree = fun () -> proc.Kill(entireProcessTree = true)
-      Pump = fun onChunk -> pumpReader proc.StandardOutput onChunk, pumpReader proc.StandardError onChunk
+      Pump =
+        fun onChunk ->
+            pumpReader proc.StandardOutput SpawnHelper.ChildStream.Stdout onChunk,
+            pumpReader proc.StandardError SpawnHelper.ChildStream.Stderr onChunk
       Release = proc.Dispose }
 
 /// Start `psi` through the helper. The helper receives the child's complete
@@ -2381,6 +2392,21 @@ let private launchViaHelper (connection: SpawnHelper.Connection) (psi: ProcessSt
             let drained = child.Attach onChunk
             drained, drained
       Release = child.Dispose }
+
+/// A child `runProcessCore` outlived: its outcome, and what it wrote to stderr alone.
+[<NoComparison; NoEquality>]
+type internal Spawned =
+    {
+        Outcome: ProcessOutcome
+        /// The child's stderr as its pump read it, apart from `Outcome`'s capture, which
+        /// joins stdout and stderr in the order the two pumps READ them: under load that
+        /// is not the order the child wrote them (FSHW-113). Complete exactly when the
+        /// capture is `ProcessOutput.Drained`.
+        Stderr: string
+        /// Which tree a timeout's teardown aimed at and what survived it, for an
+        /// accounted teardown that ran (`TreeTeardown`).
+        Teardown: TreeTeardown option
+    }
 
 /// THE spawn. Polls `HasExited` (never a single blocking `WaitForExit(-1)`, which
 /// a machine sleep turns into a permanent wait) and ALWAYS bounds the post-exit
@@ -2437,7 +2463,7 @@ let internal runProcessCore
     (workDir: string)
     (env: (string * string) list)
     (bounds: ProcessBounds)
-    : ProcessOutcome * TreeTeardown option =
+    : Spawned =
     let timeout = bounds.Timeout
     let launchDeadline = bounds.LaunchDeadline
 
@@ -2524,6 +2550,9 @@ let internal runProcessCore
     // a latch on the FIRST byte — the liveness signal the launch deadline keys off
     // (`ReadToEnd` only returns at EOF, which a wedged launch never reaches).
     let output = StringBuilder()
+    // The stderr chunks again, on their own: `output` joins the two streams in the order
+    // the pumps READ them, which under load is not the order the child wrote them.
+    let stderr = StringBuilder()
     let outputLock = Lock()
     let mutable sawOutput = 0
     let mutable sinkBroken = false
@@ -2551,9 +2580,14 @@ let internal runProcessCore
     // Each chunk joins the capture and the sink, then marks the child alive. In that
     // order, so a timeout armed on the first write (`ProcessBounds.armedWhen`) only
     // starts once that write is in both.
-    let onChunk (chunk: string) =
+    let onChunk (stream: SpawnHelper.ChildStream) (chunk: string) =
         Locking.locked outputLock (fun () ->
             output.Append(chunk) |> ignore
+
+            match stream with
+            | SpawnHelper.ChildStream.Stderr -> stderr.Append(chunk) |> ignore
+            | SpawnHelper.ChildStream.Stdout -> ()
+
             emit chunk)
 
         Volatile.Write(&sawOutput, 1)
@@ -2687,7 +2721,9 @@ let internal runProcessCore
         finally
             ProcessRegistry.untrackChild child.Key
 
-    outcome, teardown.Value
+    { Outcome = outcome
+      Stderr = Locking.locked outputLock (fun () -> stderr.ToString())
+      Teardown = teardown.Value }
 
 /// See `runProcessCore`.
 let runProcessTo
@@ -2698,8 +2734,7 @@ let runProcessTo
     (env: (string * string) list)
     (bounds: ProcessBounds)
     : ProcessOutcome =
-    runProcessCore false false None sink ignore command args workDir env bounds
-    |> fst
+    (runProcessCore false false None sink ignore command args workDir env bounds).Outcome
 
 /// `runProcess`, plus — when the child overran and was torn down — WHICH tree the
 /// kill was aimed at and which of its members survived (`TreeTeardown`). For callers
@@ -2730,6 +2765,7 @@ let internal runProcessAccounted
         workDir
         env
         bounds
+    |> fun spawned -> spawned.Outcome, spawned.Teardown
 
 /// `runProcessTo` with an accounted teardown that asks the tree to stop before killing it:
 /// a child that overruns is signalled as `stop` says, given its grace to exit, and only
@@ -2741,6 +2777,9 @@ let internal runProcessAccounted
 ///
 /// `onStarted` receives the child's pid, as in `runProcessCore` (a test run's profile
 /// samples the host's CPU time by it).
+///
+/// Returns the child's stderr apart from its capture (`Spawned.Stderr`): a test host's
+/// abort report ends with it.
 let internal runProcessToStopping
     (stop: TreeStop)
     (sink: (string -> unit) option)
@@ -2750,7 +2789,7 @@ let internal runProcessToStopping
     (workDir: string)
     (env: (string * string) list)
     (bounds: ProcessBounds)
-    : ProcessOutcome * TreeTeardown option =
+    : Spawned =
     runProcessCore false true (Some stop) sink onStarted command args workDir env bounds
 
 
@@ -2778,8 +2817,7 @@ let runProcessObserved
     (env: (string * string) list)
     (bounds: ProcessBounds)
     : ProcessOutcome =
-    runProcessCore true false None None onStarted command args workDir env bounds
-    |> fst
+    (runProcessCore true false None None onStarted command args workDir env bounds).Outcome
 
 /// The expiry policy of `runWithCancellableTimeoutTracked`, with the deadline wait and
 /// the worker pool injected: `awaitWork task` returns true iff the work finished inside
