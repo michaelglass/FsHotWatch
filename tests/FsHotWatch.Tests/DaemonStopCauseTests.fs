@@ -125,9 +125,9 @@ let ``a stop record keeps the first cause and cancels on every request`` () =
     use first = new CancellationTokenSource()
     use second = new CancellationTokenSource()
     test <@ record.Cause = DaemonStop.Cancelled @>
-    record.Request(DaemonStop.IdleExit, first)
+    record.Request(DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full, first)
     record.Request(DaemonStop.ConfigChanged, second)
-    test <@ record.Cause = DaemonStop.IdleExit @>
+    test <@ record.Cause = DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full @>
     test <@ first.IsCancellationRequested && second.IsCancellationRequested @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -144,7 +144,10 @@ let ``every stop cause has its own line`` () =
           DaemonStop.Signal DaemonStop.SigInt
           DaemonStop.Signal DaemonStop.SigHup
           DaemonStop.ConfigChanged
-          DaemonStop.IdleExit
+          DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full
+          DaemonStop.IdleExit(
+              DaemonStop.IdleExitWindow.PressureShortened (DaemonStop.PressureShortening.tryCreate 30 2).Value
+          )
           DaemonStop.RootVanished
           DaemonStop.Wedged
           DaemonStop.InProcessCaller

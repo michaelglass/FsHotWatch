@@ -26,8 +26,9 @@ open System.Text.Json.Nodes
 /// The reason a daemon left, as it or the CLI that stopped it wrote it.
 [<RequireQualifiedAccess>]
 type ExitReason =
-    /// No activity for the idle window (`IdleExit`).
-    | IdleExit
+    /// No activity for the idle window (`IdleExit`), on the window it fired on: the full
+    /// one, or one memory pressure shortened (FSHW-87).
+    | IdleExit of DaemonStop.IdleExitWindow
     /// `.fshw.json` changed: the daemon saw the edit, or a CLI found the hash it was
     /// started with stale and restarted it.
     | ConfigChanged
@@ -53,7 +54,7 @@ module ExitReason =
         | DaemonStop.InProcessCaller -> ExitReason.StopRequested
         | DaemonStop.Signal signal -> ExitReason.Signalled signal
         | DaemonStop.ConfigChanged -> ExitReason.ConfigChanged
-        | DaemonStop.IdleExit -> ExitReason.IdleExit
+        | DaemonStop.IdleExit window -> ExitReason.IdleExit window
         | DaemonStop.RootVanished -> ExitReason.RootVanished
         | DaemonStop.Wedged -> ExitReason.Wedged
         | DaemonStop.Cancelled -> ExitReason.Cancelled
@@ -61,7 +62,8 @@ module ExitReason =
     /// The reason's token on the wire.
     let token (reason: ExitReason) : string =
         match reason with
-        | ExitReason.IdleExit -> "idle-exit"
+        | ExitReason.IdleExit DaemonStop.IdleExitWindow.Full -> "idle-exit"
+        | ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened _) -> "memory-pressure-idle-exit"
         | ExitReason.ConfigChanged -> "config-change"
         | ExitReason.BinaryChanged -> "binary-change"
         | ExitReason.StopRequested -> "stop-requested"
@@ -70,13 +72,21 @@ module ExitReason =
         | ExitReason.RootVanished -> "root-vanished"
         | ExitReason.Cancelled -> "cancelled"
 
-    /// Write `reason` into `node`: its token as `kindKey`, and a signal's name beside it.
+    /// Write `reason` into `node`: its token as `kindKey`, a signal's name beside it, and
+    /// beside a pressure-shortened idle exit its full window, the window it exited on and how
+    /// far that brought the exit forward (`forwardMs`, written for readers and not read back).
     let writeTo (node: JsonObject) (kindKey: string) (reason: ExitReason) : unit =
         node[kindKey] <- JsonValue.Create(token reason)
 
         match reason with
         | ExitReason.Signalled signal -> node["signal"] <- JsonValue.Create(DaemonStop.DaemonSignal.name signal)
-        | ExitReason.IdleExit
+        | ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened shortening) ->
+            node["fullWindowMin"] <- JsonValue.Create(DaemonStop.PressureShortening.fullMin shortening)
+            node["windowMin"] <- JsonValue.Create(DaemonStop.PressureShortening.windowMin shortening)
+
+            node["forwardMs"] <-
+                JsonValue.Create(int64 (DaemonStop.PressureShortening.forward shortening).TotalMilliseconds)
+        | ExitReason.IdleExit DaemonStop.IdleExitWindow.Full
         | ExitReason.ConfigChanged
         | ExitReason.BinaryChanged
         | ExitReason.StopRequested
@@ -92,7 +102,14 @@ module ExitReason =
     /// does not know.
     let tryReadFrom (node: JsonNode) (kindKey: string) : ExitReason option =
         match node[kindKey].GetValue<string>() with
-        | "idle-exit" -> Some ExitReason.IdleExit
+        | "idle-exit" -> Some(ExitReason.IdleExit DaemonStop.IdleExitWindow.Full)
+        | "memory-pressure-idle-exit" ->
+            match node["fullWindowMin"], node["windowMin"] with
+            | null, _
+            | _, null -> None
+            | fullMin, windowMin ->
+                DaemonStop.PressureShortening.tryCreate (fullMin.GetValue<int>()) (windowMin.GetValue<int>())
+                |> Option.map (DaemonStop.IdleExitWindow.PressureShortened >> ExitReason.IdleExit)
         | "config-change" -> Some ExitReason.ConfigChanged
         | "binary-change" -> Some ExitReason.BinaryChanged
         | "stop-requested" -> Some ExitReason.StopRequested

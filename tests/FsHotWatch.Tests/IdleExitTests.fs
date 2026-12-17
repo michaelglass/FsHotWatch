@@ -373,7 +373,7 @@ let private makeDeps (idleMinutes: float) (busy: bool) =
           Now = fun () -> now
           Inhibitors = fun () -> if busy then [ IdleInhibitor.PluginBusy ] else []
           LastActivityAt = fun () -> now.AddMinutes(-idleMinutes)
-          Shutdown = fun () -> Interlocked.Increment(shutdownCalls) |> ignore
+          Shutdown = fun _ -> Interlocked.Increment(shutdownCalls) |> ignore
           Log = fun msg -> lock logs (fun () -> logs.Add msg) }
 
     deps, shutdownCalls, logs
@@ -415,7 +415,7 @@ let ``runTick defers when busy then fires when free`` () =
           Now = fun () -> now
           Inhibitors = fun () -> if busy.Value then [ IdleInhibitor.PluginBusy ] else []
           LastActivityAt = fun () -> now.AddMinutes(-31.0)
-          Shutdown = fun () -> Interlocked.Increment(shutdownCalls) |> ignore
+          Shutdown = fun _ -> Interlocked.Increment(shutdownCalls) |> ignore
           Log = ignore }
 
     let latch = FireLatch.create ()
@@ -443,7 +443,7 @@ let private makePressureDeps (idleMinutes: float) (pressure: bool ref) (floor: i
           Now = fun () -> now
           Inhibitors = fun () -> []
           LastActivityAt = fun () -> now.AddMinutes(-idleMinutes)
-          Shutdown = fun () -> Interlocked.Increment(shutdownCalls) |> ignore
+          Shutdown = fun _ -> Interlocked.Increment(shutdownCalls) |> ignore
           Log = fun msg -> lock logs (fun () -> logs.Add msg) }
 
     deps, shutdownCalls, logs
@@ -462,6 +462,43 @@ let ``runTick under pressure fires at the floor boundary`` () =
     test <@ runTick deps (FireLatch.create ()) = TickOutcome.Fired @>
     test <@ shutdownCalls.Value = 1 @>
     test <@ logs |> Seq.exists (fun m -> m.Contains "memory pressure shortened") @>
+
+[<Fact>]
+let ``the shutdown is handed the window the exit fired on`` () =
+    // FSHW-87: the daemon leaves this as its reason, so the next cold start can tell an
+    // exit memory pressure brought forward from one at the full window.
+    let firedOn (idleMinutes: float) (pressure: bool) (floor: int option) =
+        let deps, _, _ = makePressureDeps idleMinutes (ref pressure) floor
+        let handed = ref None
+
+        let deps =
+            { deps with
+                Shutdown = fun window -> handed.Value <- Some window }
+
+        test <@ runTick deps (FireLatch.create ()) = TickOutcome.Fired @>
+        handed.Value
+
+    let shortened =
+        DaemonStop.PressureShortening.tryCreate 30 2
+        |> Option.map DaemonStop.IdleExitWindow.PressureShortened
+
+    test <@ firedOn 2.0 true (Some 2) = shortened @>
+    // Pressure with no floor, or no pressure, waits the whole window.
+    test <@ firedOn 31.0 true None = Some DaemonStop.IdleExitWindow.Full @>
+    test <@ firedOn 31.0 false (Some 2) = Some DaemonStop.IdleExitWindow.Full @>
+    // A floor no shorter than the window shortens nothing.
+    test <@ firedOn 31.0 true (Some 45) = Some DaemonStop.IdleExitWindow.Full @>
+
+[<Fact>]
+let ``a pressure shortening must shorten a positive window`` () =
+    test
+        <@
+            (DaemonStop.PressureShortening.tryCreate 30 2
+             |> Option.map DaemonStop.PressureShortening.forward) = Some(TimeSpan.FromMinutes 28.0)
+        @>
+
+    test <@ DaemonStop.PressureShortening.tryCreate 2 2 = None @>
+    test <@ DaemonStop.PressureShortening.tryCreate 30 0 = None @>
 
 [<Fact>]
 let ``the idle-exit line names the memory-pressure reading it acted on`` () =
@@ -568,7 +605,7 @@ let ``runTick swallows a throwing shutdown without escaping`` () =
           Now = fun () -> now
           Inhibitors = fun () -> []
           LastActivityAt = fun () -> now.AddMinutes(-31.0)
-          Shutdown = fun () -> failwith "boom"
+          Shutdown = fun _ -> failwith "boom"
           Log = fun msg -> logs.Add msg }
 
     let latch = FireLatch.create ()
@@ -650,7 +687,7 @@ let private makeScanDeps (leases: ScanActivity.ScanLeases) (idleMinutes: float) 
           Now = fun () -> now
           Inhibitors = fun () -> idleInhibitors false 0 (ScanActivity.ScanLeases.inFlight leases)
           LastActivityAt = fun () -> now.AddMinutes(-idleMinutes)
-          Shutdown = fun () -> Interlocked.Increment(shutdownCalls) |> ignore
+          Shutdown = fun _ -> Interlocked.Increment(shutdownCalls) |> ignore
           Log = fun msg -> lock logs (fun () -> logs.Add msg) }
 
     deps, shutdownCalls, logs
@@ -724,7 +761,7 @@ let ``a tick in flight when the timer is disposed shuts down before the daemon's
                         hold ()
                         []
                   LastActivityAt = fun () -> now - TimeSpan.FromHours 1.0
-                  Shutdown = shutdown
+                  Shutdown = fun _ -> shutdown ()
                   Log = ignore })
 
     test <@ seen = None @>
@@ -852,7 +889,7 @@ let private autoDeps (idleMinutes: float) (selection: Restart.Selection ref) (pr
           Now = fun () -> now
           Inhibitors = fun () -> []
           LastActivityAt = fun () -> now.AddMinutes(-idleMinutes)
-          Shutdown = fun () -> Interlocked.Increment(shutdownCalls) |> ignore
+          Shutdown = fun _ -> Interlocked.Increment(shutdownCalls) |> ignore
           Log = fun msg -> lock logs (fun () -> logs.Add msg) }
 
     deps, shutdownCalls, logs

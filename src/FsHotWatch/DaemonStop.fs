@@ -63,12 +63,48 @@ type StopCaller =
 
 type RpcStopRequest = { Rpc: StopRpc; Caller: StopCaller }
 
+/// How far memory pressure brought an idle exit forward (FSHW-87): the daemon exited on
+/// its pressure floor's window instead of its full one. Built only by
+/// `PressureShortening.tryCreate`, so a shortening that did not shorten cannot exist.
+type PressureShortening =
+    private { FullMin: int; WindowMin: int }
+
+module PressureShortening =
+    /// An exit on a `windowMin`-minute window in place of a `fullMin`-minute one, when the
+    /// first is positive and shorter than the second.
+    let tryCreate (fullMin: int) (windowMin: int) : PressureShortening option =
+        if 0 < windowMin && windowMin < fullMin then
+            Some
+                { FullMin = fullMin
+                  WindowMin = windowMin }
+        else
+            None
+
+    /// The window the daemon would have waited without pressure, in minutes.
+    let fullMin (shortening: PressureShortening) : int = shortening.FullMin
+
+    /// The window the daemon exited on, in minutes.
+    let windowMin (shortening: PressureShortening) : int = shortening.WindowMin
+
+    /// How much earlier than its full window the daemon exited.
+    let forward (shortening: PressureShortening) : System.TimeSpan =
+        System.TimeSpan.FromMinutes(float (shortening.FullMin - shortening.WindowMin))
+
+/// Which window an idle exit fired on (FSHW-87).
+[<RequireQualifiedAccess>]
+type IdleExitWindow =
+    /// The full idle window elapsed.
+    | Full
+    /// Memory pressure shortened the window the daemon exited on.
+    | PressureShortened of PressureShortening
+
 type StopCause =
     | RpcStop of RpcStopRequest
     | Signal of DaemonSignal
     /// `.fshw.json` now holds a different configuration than the one loaded.
     | ConfigChanged
-    | IdleExit
+    /// No activity for the idle window, on the window it fired on.
+    | IdleExit of IdleExitWindow
     /// The repository root this daemon serves was deleted.
     | RootVanished
     /// A plugin stopped making progress past its bound.
@@ -95,7 +131,9 @@ let line (cause: StopCause) : string =
             $"%s{rpcName rpc} RPC from a client that did not describe itself (an fshw CLI older than this daemon, or IpcClient.shutdown / releaseIfSole)"
         | Signal signal -> $"signal %s{DaemonSignal.name signal}"
         | ConfigChanged -> ".fshw.json changed"
-        | IdleExit -> "idle exit"
+        | IdleExit IdleExitWindow.Full -> "idle exit"
+        | IdleExit(IdleExitWindow.PressureShortened shortening) ->
+            $"idle exit, memory pressure shortened the %d{PressureShortening.fullMin shortening}min window to %d{PressureShortening.windowMin shortening}min"
         | RootVanished -> "the repository root vanished"
         | Wedged -> "a plugin wedged"
         | InProcessCaller -> "an in-process caller (DaemonRpcConfig.RequestShutdown)"

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: a `cold-start` record after an idle exit that memory pressure brought forward names it as `startCause` kind
+  `memory-pressure-idle-exit`, with `fullWindowMin`, `windowMin` and `forwardMs` beside it. An exit at the full window
+  stays `idle-exit` (FSHW-87).
+- feat!: `DaemonStop.StopCause.IdleExit` and `DaemonLifecycle.ExitReason.IdleExit` carry an `IdleExitWindow` (`Full`, or
+  `PressureShortened` with its `PressureShortening`), and `IdleExit.IdleExitDeps.Shutdown` is handed that window
+  (FSHW-87).
 - fix: the scan after an interrupted shutdown re-stamps the sources to the moment of that shutdown, not to the present,
   so an artifact compiled since then is no longer reported stale (FSHW-95).
 - feat!: `SharedResourceState.Invalid` carries an `Unusable`: a failure's reason, or the stale outputs a build left, which

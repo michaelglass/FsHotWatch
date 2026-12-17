@@ -97,31 +97,61 @@ let ``after fshw stop the next cold start names a stop on request`` () =
 
         test <@ cause = StartCause.After ExitReason.StopRequested @>)
 
+/// Fire the idle-exit tick of a daemon with a 30-minute window and the default 2-minute
+/// pressure floor, idle for `idleMin` minutes under the kernel's memory-pressure `level`,
+/// with its shutdown wired as `RunWith` wires it.
+let private idleExitTick (idleMin: float) (level: int) (served: Served) : unit =
+    let now = DateTime.UtcNow
+
+    let deps: IdleExit.IdleExitDeps =
+        { Window = IdleExit.IdleWindow.Fixed (IdleExit.PositiveMinutes.tryCreate 30).Value
+          RestartSelection = fun () -> Restart.Selection.WouldRunFullSuite "unused by a fixed window"
+          Source = IdleExit.ThresholdSource.Auto
+          PressureFloorMin = IdleExit.resolvePressureFloor IdleExit.PressureFloorConfig.Absent
+          Pressure = fun () -> IdleExit.PressureReading.KernelLevel level
+          Now = fun () -> now
+          Inhibitors = fun () -> []
+          LastActivityAt = fun () -> now.AddMinutes -idleMin
+          Shutdown = fun window -> served.Daemon.Stop(DaemonStop.IdleExit window, served.Cts)
+          Log = ignore }
+
+    test <@ IdleExit.runTick deps (IdleExit.FireLatch.create ()) = IdleExit.TickOutcome.Fired @>
+
+/// The `startCause` object of the `n`th cold-start line in `root`'s run records, as written.
+let private nthColdCauseNode (root: string) (n: int) : System.Text.Json.Nodes.JsonNode =
+    File.ReadAllLines(RunRecords.recordPath root)
+    |> Array.map System.Text.Json.Nodes.JsonNode.Parse
+    |> Array.filter (fun node -> node["trigger"].GetValue<string>() = "cold-start")
+    |> fun cold -> cold[n - 1]["startCause"]
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
-let ``after an idle exit the next cold start names the idle exit`` () =
+let ``after an idle exit at the full window the next cold start names the idle exit`` () =
     withTempDir "start-after-idle" (fun root ->
-        let cause =
-            causeAfter root (fun served ->
-                // The idle-exit tick, idle past its window, firing the daemon's shutdown as
-                // `RunWith` wires it.
-                let window = (IdleExit.PositiveMinutes.tryCreate 1).Value
-                let now = DateTime.UtcNow
+        // Idle past the whole 30 minutes on a machine at the normal level.
+        let cause = causeAfter root (idleExitTick 31.0 1)
+        test <@ cause = StartCause.After(ExitReason.IdleExit DaemonStop.IdleExitWindow.Full) @>
+        let node = nthColdCauseNode root 2
+        test <@ node["kind"].GetValue<string>() = "idle-exit" @>)
 
-                let deps: IdleExit.IdleExitDeps =
-                    { Window = IdleExit.IdleWindow.Fixed window
-                      RestartSelection = fun () -> Restart.Selection.WouldRunFullSuite "unused by a fixed window"
-                      Source = IdleExit.ThresholdSource.Auto
-                      PressureFloorMin = None
-                      Pressure = fun () -> IdleExit.PressureReading.KernelLevel 1
-                      Now = fun () -> now
-                      Inhibitors = fun () -> []
-                      LastActivityAt = fun () -> now.AddMinutes -2.0
-                      Shutdown = fun () -> served.Daemon.Stop(DaemonStop.IdleExit, served.Cts)
-                      Log = ignore }
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``after memory pressure brings an idle exit forward the next cold start names it and by how much`` () =
+    withTempDir "start-after-pressure-idle" (fun root ->
+        // Idle 3 minutes at the critical level: the 2-minute floor fires 28 minutes early.
+        let cause = causeAfter root (idleExitTick 3.0 4)
+        let shortened = (DaemonStop.PressureShortening.tryCreate 30 2).Value
 
-                test <@ IdleExit.runTick deps (IdleExit.FireLatch.create ()) = IdleExit.TickOutcome.Fired @>)
+        test <@ cause = StartCause.After(ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened shortened)) @>
 
-        test <@ cause = StartCause.After ExitReason.IdleExit @>)
+        let node = nthColdCauseNode root 2
+        test <@ node["kind"].GetValue<string>() = "memory-pressure-idle-exit" @>
+
+        test
+            <@
+                node["fullWindowMin"].GetValue<int>() = 30
+                && node["windowMin"].GetValue<int>() = 2
+            @>
+
+        test <@ node["forwardMs"].GetValue<int64>() = 28L * 60_000L @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``after a config-hash restart the next cold start names the config change`` () =
@@ -192,6 +222,10 @@ let ``a reason already left is kept by the daemon that leaves after it`` () =
         test <@ leave root ExitReason.StopRequested = Ok() @>
         test <@ fst (start root 8 true) = StartCause.After ExitReason.BinaryChanged @>)
 
+/// An idle exit that memory pressure brought forward from a 30-minute window to 2.
+let private pressureShortened =
+    DaemonStop.IdleExitWindow.PressureShortened (DaemonStop.PressureShortening.tryCreate 30 2).Value
+
 [<Fact>]
 let ``every stop cause leaves its own reason`` () =
     let client: DaemonStop.StopClient =
@@ -207,7 +241,8 @@ let ``every stop cause leaves its own reason`` () =
           DaemonStop.InProcessCaller, ExitReason.StopRequested
           DaemonStop.Signal DaemonStop.SigHup, ExitReason.Signalled DaemonStop.SigHup
           DaemonStop.ConfigChanged, ExitReason.ConfigChanged
-          DaemonStop.IdleExit, ExitReason.IdleExit
+          DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full, ExitReason.IdleExit DaemonStop.IdleExitWindow.Full
+          DaemonStop.IdleExit pressureShortened, ExitReason.IdleExit pressureShortened
           DaemonStop.RootVanished, ExitReason.RootVanished
           DaemonStop.Wedged, ExitReason.Wedged
           DaemonStop.Cancelled, ExitReason.Cancelled ]
@@ -226,7 +261,8 @@ let ``every start cause reads back from its record`` () =
           StartCause.Unrecorded
           StartCause.CrashOrKill
           StartCause.NoDaemon
-          StartCause.After ExitReason.IdleExit
+          StartCause.After(ExitReason.IdleExit DaemonStop.IdleExitWindow.Full)
+          StartCause.After(ExitReason.IdleExit pressureShortened)
           StartCause.After ExitReason.ConfigChanged
           StartCause.After ExitReason.BinaryChanged
           StartCause.After ExitReason.StopRequested
@@ -244,7 +280,7 @@ let ``a cold-start record names its cause, and a warm record carries none`` () =
     let at = DateTime(2026, 12, 14, 9, 0, 0, DateTimeKind.Utc)
 
     let coldRecord =
-        RunRecord.Finished(coldStart (StartCause.After ExitReason.IdleExit))
+        RunRecord.Finished(coldStart (StartCause.After(ExitReason.IdleExit DaemonStop.IdleExitWindow.Full)))
 
     let cold = System.Text.Json.Nodes.JsonNode.Parse(toJsonLine coldRecord)
 
@@ -302,7 +338,9 @@ let ``a lifecycle file this build cannot read means the daemon before left no re
           """{"schema":"fshw-lifecycle-v1","state":"paused"}"""
           """{"schema":"fshw-lifecycle-v1","state":"left","reason":"moved-away"}"""
           """{"schema":"fshw-lifecycle-v1","state":"left","reason":"signal"}"""
-          """{"schema":"fshw-lifecycle-v1","state":"left","reason":"signal","signal":"SIGUSR1"}""" ]
+          """{"schema":"fshw-lifecycle-v1","state":"left","reason":"signal","signal":"SIGUSR1"}"""
+          """{"schema":"fshw-lifecycle-v1","state":"left","reason":"memory-pressure-idle-exit"}"""
+          """{"schema":"fshw-lifecycle-v1","state":"left","reason":"memory-pressure-idle-exit","fullWindowMin":2,"windowMin":2}""" ]
 
     for text in unreadable do
         test <@ causeOver text = StartCause.CrashOrKill @>
@@ -321,7 +359,7 @@ let ``a lifecycle file that cannot be written is reported, not thrown`` () =
         let cause, marked = start root 9 false
         test <@ cause = StartCause.FirstStart @>
         test <@ Result.isError marked @>
-        test <@ Result.isError (leave root ExitReason.IdleExit) @>)
+        test <@ Result.isError (leave root (ExitReason.IdleExit DaemonStop.IdleExitWindow.Full)) @>)
 
 [<Fact>]
 let ``a record naming a start cause this build does not know is dropped whole`` () =

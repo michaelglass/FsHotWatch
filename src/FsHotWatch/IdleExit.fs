@@ -520,9 +520,10 @@ type IdleExitDeps =
         Inhibitors: unit -> IdleInhibitor list
         /// UTC of the most recent activity (event / completed work).
         LastActivityAt: unit -> DateTime
-        /// The graceful-shutdown action (cts.Cancel() in production). Invoked at
+        /// The graceful-shutdown action (cts.Cancel() in production), given the window the
+        /// exit fired on so the daemon can leave it as its reason (FSHW-87). Invoked at
         /// most once, guaranteed by the atomic latch.
-        Shutdown: unit -> unit
+        Shutdown: DaemonStop.IdleExitWindow -> unit
         /// Structured logger: `log message`.
         Log: string -> unit
     }
@@ -577,11 +578,18 @@ let runTick (deps: IdleExitDeps) (latch: FireLatch) : TickOutcome =
         match decide threshold idleFor inhibitors false with
         | TickOutcome.Fired ->
             if FireLatch.tryFire latch then
+                // `effectiveThreshold` only ever shortens under pressure, so a window shorter
+                // than the base one is exactly a pressure-shortened exit.
+                let exitWindow =
+                    match DaemonStop.PressureShortening.tryCreate baseMin effectiveMin with
+                    | Some shortening -> DaemonStop.IdleExitWindow.PressureShortened shortening
+                    | None -> DaemonStop.IdleExitWindow.Full
+
                 let pressureNote =
-                    if pressure && effectiveMin < baseMin then
+                    match exitWindow with
+                    | DaemonStop.IdleExitWindow.PressureShortened _ ->
                         $" (memory pressure shortened the %d{baseMin}min window)"
-                    else
-                        ""
+                    | DaemonStop.IdleExitWindow.Full -> ""
 
                 // The reading this decision acted on, whether or not it shortened the
                 // window: an exit taken at the full window under a "normal" reading is
@@ -589,7 +597,7 @@ let runTick (deps: IdleExitDeps) (latch: FireLatch) : TickOutcome =
                 deps.Log
                     $"[idle-exit] idle for %d{effectiveMin}min — shutting down (next fshw command auto-restarts)%s{pressureNote}%s{windowNote}; memory: %s{PressureReading.describe reading}"
 
-                deps.Shutdown()
+                deps.Shutdown exitWindow
                 TickOutcome.Fired
             else
                 TickOutcome.AlreadyFired

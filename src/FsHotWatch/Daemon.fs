@@ -4513,7 +4513,7 @@ type Daemon
                                         (observingClients ())
                                         (ScanActivity.ScanLeases.inFlight scanLeases)
                               LastActivityAt = host.LastActivityAt
-                              Shutdown = fun () -> this.Stop(DaemonStop.IdleExit, cts)
+                              Shutdown = fun window -> this.Stop(DaemonStop.IdleExit window, cts)
                               Log = fun message -> Logging.info "idle-exit" message }
 
                         IdleExit.createTimer deps
