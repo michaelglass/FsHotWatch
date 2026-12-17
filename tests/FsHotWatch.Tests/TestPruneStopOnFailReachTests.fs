@@ -589,7 +589,7 @@ let private shortRedReport =
     """{"results":{"summary":{"tests":1,"passed":0,"failed":1,"pending":0,"skipped":0,"other":0},"tests":[{"name":"Ns.A.a1","status":"failed","duration":1,"suite":["h1","h2","Ns.A","a1"]}]}}"""
 
 let private classify (evidence: ReportEvidence) (outcome: FsHotWatch.ProcessHelper.ProcessOutcome) =
-    classifyTestOutcome evidence false (TimeSpan.FromSeconds 1.0) outcome
+    classifyTestOutcome evidence false (TimeSpan.FromSeconds 1.0) "" outcome
 
 let private settleOne (result: TestResult) =
     let handler =
