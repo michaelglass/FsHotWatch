@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: `check` no longer blocks until its hour-long bound when no plugin is `Running`, no work is owned and nothing has
+  published evidence for the current project model, including a plugin never triggered and left `Idle` (FSHW-119).
+  After 60 seconds idle like that, the verdict wait answers
+  without evidence, the daemon log names the model generation that went unanswered, and the receipt gate refuses the
+  answer (exit 2, "no evidence receipt … at project model generation N") instead of grading it green. A plugin still
+  `Running` keeps the wait to its bound.
 - feat: a `cold-start` record after an idle exit that memory pressure brought forward names it as `startCause` kind
   `memory-pressure-idle-exit`, with `fullWindowMin`, `windowMin` and `forwardMs` beside it. An exit at the full window
   stays `idle-exit` (FSHW-87).

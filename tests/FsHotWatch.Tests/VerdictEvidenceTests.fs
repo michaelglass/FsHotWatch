@@ -7,6 +7,7 @@ open Swensen.Unquote
 open FsHotWatch.Events
 open FsHotWatch.PluginFramework
 open FsHotWatch.Tests.TestHelpers
+open FsHotWatch.Tests.FakeClock
 
 let private completed runId results =
     { RunId = runId
@@ -999,3 +1000,132 @@ let ``evidence is carried to a new generation only while that generation's model
         // No current model: nothing to carry the evidence to, so it keeps the generation it was earned under.
         test <@ snapshot.ProjectModelInputs = None @>
         test <@ snapshot.Evidence |> List.map (fun evidence -> evidence.Generation) = [ 1L ] @>
+
+// ---------------------------------------------------------------------------
+// A host that ends idle with no evidence is answered, not waited on (FSHW-119).
+// Time moves only on a `ManualClock`, so the grace is crossed when the test says.
+// ---------------------------------------------------------------------------
+
+/// How the one plugin of `unearnedHost` ends up: run by a change, reporting a status while
+/// keeping no evidence, or never triggered at all (left `Idle`, FSHW-126).
+type private UnearnedEnd =
+    | ReportsOnChange of PluginStatus
+    | NeverTriggered
+
+/// A host whose one plugin offers analysis evidence and never earns any: the completion
+/// path that publishes nothing.
+let private unearnedHost (repoRoot: string) (ending: UnearnedEnd) =
+    let host = FsHotWatch.PluginHost.PluginHost.create sharedChecker.Value repoRoot
+    host.WorkStore.PublishProjectModelWithFiles(fixtureModel, Set.empty)
+
+    let report =
+        match ending with
+        | ReportsOnChange status -> fun (ctx: PluginCtx<_>) -> ctx.ReportStatus status
+        | NeverTriggered -> ignore
+
+    host.RegisterHandler
+        { Name = PluginName.create "publishes-nothing"
+          Init = { Analysis = None }
+          Update =
+            fun ctx state _ ->
+                async {
+                    report ctx
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.singleton SubscribeFileChanged
+          CacheKey = None
+          PrepareCommit = None
+          Teardown = None }
+
+    match ending with
+    | ReportsOnChange _ ->
+        host.EmitFileChanged(SourceChanged [ "Unearned.fs" ])
+        waitForQuiescent host 10000
+    | NeverTriggered -> ()
+
+    // The state FSHW-109's hang ended in: no work owned, a host that offers evidence and
+    // holds none for the current model.
+    test <@ not host.WorkSnapshot.IsBusy @>
+    test <@ host.WorkSnapshot.OffersEvidence @>
+    test <@ not (FsHotWatch.Daemon.hasEvidenceForCurrentModel host.WorkSnapshot) @>
+    host
+
+let private evidenceGrace = TimeSpan.FromSeconds 60.0
+
+/// The verdict wait on `clock`, with a timeout the test never advances to unless it says.
+let private verdictWaitOn (clock: ManualClock) host (timeout: TimeSpan) =
+    FsHotWatch.Daemon.waitForEvidenceCore
+        (FsHotWatch.HostClock.awakeUtcOn clock.Clock)
+        host
+        timeout
+        FsHotWatch.Daemon.waitForAllTerminalBusyStallThreshold
+        evidenceGrace
+        CancellationToken.None
+
+/// The wait holds until the grace has passed on its clock, then returns, far inside its
+/// ten-minute bound. The answer refuses: the wait minted nothing, so the receipt gate still
+/// finds no evidence to grade a green on.
+let private answeredOnceTheGraceRunsOut host =
+    let clock = ManualClock()
+    let wait = verdictWaitOn clock host (TimeSpan.FromMinutes 10.0)
+
+    // The grace starts at the first idle sample.
+    clock.AwaitSamples wait
+    clock.Advance(evidenceGrace - TimeSpan.FromSeconds 1.0)
+    clock.AwaitSamples wait
+    test <@ not wait.IsCompleted @>
+
+    clock.AdvanceSeconds 1.0
+    waitUntilOr "the verdict wait answering once the grace ran out" (fun () -> wait.IsCompleted) HangWaitMs
+
+    wait.GetAwaiter().GetResult()
+    test <@ not (FsHotWatch.Daemon.hasEvidenceForCurrentModel host.WorkSnapshot) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a verdict wait over an idle host with no evidence is answered within the grace, not the timeout`` () =
+    withTempDir "verdict-wait-idle-unearned" (fun repoRoot ->
+        let host =
+            unearnedHost
+                repoRoot
+                (ReportsOnChange(
+                    Completed(DateTime.UtcNow, RunVerdict.create "completed, published nothing" TimeSpan.Zero)
+                ))
+
+        test
+            <@
+                host.GetAllStatuses()
+                |> Map.forall (fun _ status -> PluginStatus.isTerminal status)
+            @>
+
+        answeredOnceTheGraceRunsOut host)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a verdict wait over a plugin left Idle with no work owned is answered within the grace`` () =
+    withTempDir "verdict-wait-idle-never-ran" (fun repoRoot ->
+        let host = unearnedHost repoRoot NeverTriggered
+        test <@ host.GetAllStatuses() |> Map.forall (fun _ status -> status = Idle) @>
+        answeredOnceTheGraceRunsOut host)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the grace does not answer for a plugin that is still Running`` () =
+    withTempDir "verdict-wait-running-unearned" (fun repoRoot ->
+        // The control: owning no work is not enough. A plugin still reporting `Running` may
+        // yet publish its answer, so the wait keeps to its bound.
+        let host = unearnedHost repoRoot (ReportsOnChange(Running DateTime.UtcNow))
+        let clock = ManualClock()
+        let timeout = TimeSpan.FromMinutes 10.0
+        let wait = verdictWaitOn clock host timeout
+
+        clock.AwaitSamples wait
+        clock.Advance(evidenceGrace + TimeSpan.FromSeconds 1.0)
+        clock.AwaitSamples wait
+        clock.AwaitSamples wait
+        test <@ not wait.IsCompleted @>
+
+        clock.Advance timeout
+
+        let failure =
+            Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult())
+
+        test <@ failure.Message.Contains "timed out" @>)
