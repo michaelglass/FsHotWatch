@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.62 - 2026-12-19
+
 - fix: a build refused over stale artifacts names each one in its status, its error and its log: the artifact's path,
   when it was built, and the newer input. The summary line names the projects (FSHW-95).
 - feat!: `StaleArtifact` and `StaleReason` moved to the core package's `StaleArtifacts` module, and

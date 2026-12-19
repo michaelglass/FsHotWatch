@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.171 - 2026-12-19
+
 - fix: `fshw format` exits 1, saying why, when no file was offered to the formatter because project discovery failed or
   never completed; on a cold daemon it waits for discovery first (FSHW-83).
 - fix: `test-rerun` prints, under each project that produced no result, why: the host's refusal of its filter, the last

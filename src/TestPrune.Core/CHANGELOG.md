@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 17.2.1 - 2026-12-19
+
+- build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
+
+
 ## 17.2.0 - 2026-12-15
 
 - feat: `readCobertura` (a `TextReader`) and `readCoberturaFile` (a path) read a Cobertura report's rows as a lazy

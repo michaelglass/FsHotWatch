@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.64 - 2026-12-19
+
+- build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
+
+
 ## 0.7.0-alpha.63 - 2026-11-23
 
 - fix: a replayed analysis reports the analyzers' own summary (AUTOMATION-1836): `analyzed E files, replayed R from

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.49 - 2026-12-19
+
+- build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
+
+
 ## 0.7.0-alpha.48 - 2026-11-23
 
 - fix: a replayed lint reports lint's own summary (AUTOMATION-1836): `linted N files, M issues; E examined, R

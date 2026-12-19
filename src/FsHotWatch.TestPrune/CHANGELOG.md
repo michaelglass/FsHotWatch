@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.132 - 2026-12-19
+
 - fix: `check` no longer hangs until its hour-long bound, every plugin terminal, after a restarted daemon finds that an
   edit made while it was stopped changed only symbols no test covers (FSHW-109). The "nothing to verify" skip runs
   no test and keeps the evidence the daemon already earned; a restarted daemon has earned none (what an earlier one

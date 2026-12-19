@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.134 - 2026-12-19
+
 - fix: `check` no longer blocks until its hour-long bound when no plugin is `Running`, no work is owned and nothing has
   published evidence for the current project model, including a plugin never triggered and left `Idle` (FSHW-119).
   After 60 seconds idle like that, the verdict wait answers

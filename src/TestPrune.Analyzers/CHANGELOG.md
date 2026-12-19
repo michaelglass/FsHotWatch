@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.1.0-alpha.8 - 2026-12-19
+
+- build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
+
+
 ## 0.1.0-alpha.7 - 2026-11-02
 
 - build: the package's source link points at github.com/michaelglass/FsHotWatch, where TestPrune

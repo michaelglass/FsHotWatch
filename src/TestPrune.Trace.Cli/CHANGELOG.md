@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.11.2 - 2026-12-19
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.11.1 - 2026-12-15
 
 - chore: rebuild to bundle updated dependencies

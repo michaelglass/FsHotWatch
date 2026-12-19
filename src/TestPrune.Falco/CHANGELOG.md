@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 4.0.7 - 2026-12-19
+
+- build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
+
+
 ## 4.0.6 - 2026-11-11
 
 - fix: a route named in an attribute above a top-level declaration belongs to that declaration, not the one before it
