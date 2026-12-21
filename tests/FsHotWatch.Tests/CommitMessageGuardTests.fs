@@ -254,6 +254,38 @@ let ``--git-base with no usable base checks only the commits not on origin/main`
     finally
         Directory.Delete(dir, true)
 
+// AUTOMATION-2373: two trailers reached main, whose history is never rewritten. A re-run on
+// that head (a manual dispatch) and the next clean push must pass; a new trailer must not.
+[<Fact>]
+let ``a trailer already on main is not refused again, a new one after it is`` () =
+    let trailer = "Claude-Session: https://claude.ai/code/session_x"
+    let dir, _ = historyEndingWith $"published\n\n%s{trailer}"
+
+    try
+        let published = git dir [ "rev-parse"; "HEAD" ]
+
+        git dir [ "update-ref"; "refs/remotes/origin/main"; published ] |> ignore
+
+        let dispatchCode, dispatchOutput = runGuardIn dir [ "--git-base"; "" ]
+        test <@ dispatchCode = 0 @>
+        test <@ dispatchOutput.Contains "0 commits clean" @>
+
+        git dir [ "commit"; "-q"; "--allow-empty"; "-m"; "clean" ] |> ignore
+        let cleanCode, cleanOutput = runGuardIn dir [ "--git-base"; published ]
+        test <@ cleanCode = 0 @>
+        test <@ cleanOutput.Contains "1 commit clean" @>
+
+        git dir [ "commit"; "-q"; "--allow-empty"; "-m"; $"new\n\n%s{trailer}" ]
+        |> ignore
+
+        let added = git dir [ "rev-parse"; "HEAD" ]
+        let newCode, newOutput = runGuardIn dir [ "--git-base"; published ]
+        test <@ newCode = 1 @>
+        test <@ newOutput.Contains added @>
+        test <@ not (newOutput.Contains published) @>
+    finally
+        Directory.Delete(dir, true)
+
 [<Fact>]
 let ``--git-base with no usable base and no origin/main refuses to guess`` () =
     let dir, _ = historyEndingWith "tip"
