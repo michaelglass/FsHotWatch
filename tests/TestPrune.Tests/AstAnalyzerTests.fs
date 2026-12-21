@@ -3474,6 +3474,11 @@ type DependsOnFileAttribute(path: string) =
     member _.Path = path
 
 [<AttributeUsage(AttributeTargets.Method, AllowMultiple = true)>]
+type DependsOnGlobAttribute(pattern: string) =
+    inherit Attribute()
+    member _.Pattern = pattern
+
+[<AttributeUsage(AttributeTargets.Method, AllowMultiple = true)>]
 type ReadsFromAttribute(table: string, column: string) =
     inherit Attribute()
     member _.Table = table
@@ -3487,6 +3492,15 @@ let quote () = ()
 
 [<DependsOnFile("data/a,b.json")>]
 let comma () = ()
+
+[<DependsOnGlob("data\\glob\\*.json")>]
+let globBackslash () = ()
+
+[<DependsOnGlob("data/glob\"*.json")>]
+let globQuote () = ()
+
+[<DependsOnGlob("data/glob,*.json")>]
+let globComma () = ()
 
 [<ReadsFrom("schema,table", "col\"umn\\x")>]
 let reader () = ()
@@ -3521,6 +3535,21 @@ let reader () = ()
     let ``a DependsOnFile path with a comma seeds its tests`` () =
         let result = analyze source
         test <@ selectsTestA result "comma" "data/a,b.json" @>
+
+    [<Fact>]
+    let ``a DependsOnGlob pattern with a backslash seeds its tests`` () =
+        let result = analyze source
+        test <@ selectsTestA result "globBackslash" "data/glob/cases.json" @>
+
+    [<Fact>]
+    let ``a DependsOnGlob pattern with a quote seeds its tests`` () =
+        let result = analyze source
+        test <@ selectsTestA result "globQuote" "data/glob\"name.json" @>
+
+    [<Fact>]
+    let ``a DependsOnGlob pattern with a comma seeds its tests`` () =
+        let result = analyze source
+        test <@ selectsTestA result "globComma" "data/glob,name.json" @>
 
     [<Fact>]
     let ``SQL attribute arguments with a comma, a quote and a backslash read back whole`` () =
