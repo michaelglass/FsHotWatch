@@ -2912,7 +2912,7 @@ let ``a beforeRun hook that hangs TIMES OUT instead of wedging the tests slot`` 
     // behaviour): it then blocks for 60s, past the xUnit budget. The outcome is the proof,
     // not a clock: a hook left to finish `sleep 60` succeeds, and says nothing of a timeout.
     let hook =
-        FsHotWatch.Cli.DaemonConfig.makeShellHookWithResult "beforeRun" (Some 1) "." (fun () -> false) "sleep 60"
+        FsHotWatch.Cli.DaemonConfig.makeShellHookWithResult "beforeRun" None (Some 1) "." (fun () -> false) "sleep 60"
 
     let (success, output) = hook ()
 
@@ -2933,6 +2933,7 @@ let ``a beforeRun hook whose grandchild holds the stdout pipe still returns`` ()
     let hook =
         FsHotWatch.Cli.DaemonConfig.makeShellHookWithResult
             "beforeRun"
+            None
             (Some 60)
             "."
             (fun () -> false)

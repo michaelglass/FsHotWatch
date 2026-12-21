@@ -2888,8 +2888,12 @@ let internal runShellSteps
 /// Run one shell hook, returning whether it succeeded and what it wrote.
 /// `stopped` says whether the hook was ended by its run's signal rather than by its own
 /// failure: a stopped hook is logged as stopped, not blamed.
+/// `relay`, when given, receives the hook's output as the hook writes it, besides the
+/// capture returned at its end (AUTOMATION-668): a hook that waits, as a heavy-gate
+/// acquire does, is otherwise silent until it exits, whether it is waiting or dead.
 let internal makeShellHookWithResult
     (label: string)
+    (relay: (string -> unit) option)
     (timeoutSec: int option)
     (repoRoot: string)
     (stopped: unit -> bool)
@@ -2917,7 +2921,10 @@ let internal makeShellHookWithResult
 
             Logging.info label $"Started %s{HookStep.describe step}"
 
-        let result = runProcessObserved onStarted command args repoRoot [] bounds
+        // `runProcessObserved` with the relay as its sink: the same spawn, helper included.
+        let result =
+            (runProcessCore true false None relay onStarted command args repoRoot [] bounds).Outcome
+
         let success = isSucceeded result
         let output = outputOf result
 
@@ -2947,7 +2954,8 @@ let private makeShellHook
     (repoRoot: string)
     (cmd: string)
     : unit -> unit =
-    let hook = makeShellHookWithResult label timeoutSec repoRoot (fun () -> false) cmd
+    let hook =
+        makeShellHookWithResult label None timeoutSec repoRoot (fun () -> false) cmd
 
     fun () ->
         let (success, output) = hook ()

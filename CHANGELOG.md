@@ -74,6 +74,15 @@ All notable changes to FsHotWatch packages are documented here.
 > state that used to be a lie is now **unrepresentable**, so the migration is the
 > compiler telling you where you were guessing.
 
+### cli: a run-level hook's output streams to the console as the hook writes it
+
+- `beforeRun` and `afterRun` output now reaches the run's stderr (in `-a` mode, its transcript)
+  while the hook runs. Before this the CLI captured it and printed it only when the hook failed,
+  after it exited. A hook that waits, such as a heavy-gate acquire, could not be told from a dead
+  one: both were silent until they ended (AUTOMATION-668).
+- A failed `beforeRun` no longer prints the hook's output a second time after its "aborting the
+  run" line; that line now says the output is above.
+
 ### build: FsHotWatch runs on our own FSharp.Compiler.Service build
 
 - FCS is pinned at `[43.14.200-mg.2]`, our build of dotnet/fsharp main with open fixes merged on

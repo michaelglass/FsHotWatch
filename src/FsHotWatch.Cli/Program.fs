@@ -2795,6 +2795,11 @@ type internal RunHookRunner =
         AwaitIdle: TimeSpan -> bool
     }
 
+/// Where a run-level hook's output goes while the hook runs: the run's own stderr, read
+/// at each write, so a run whose console `AgentEnvelope.capture` redirected writes to
+/// its transcript. That writer is synchronized, and so is the default console's.
+let internal relayToConsole (chunk: string) : unit = Console.Error.Write chunk
+
 /// How long a signal's teardown waits for the hooks in flight to be recorded.
 let internal runHookSettleTimeout = TimeSpan.FromSeconds 5.0
 
@@ -2803,6 +2808,7 @@ let internal makeRunHookRunner
     (config: DaemonConfiguration)
     (invocation: Verdict.Invocation)
     (signal: RunSignal)
+    (relay: string -> unit)
     : RunHookRunner =
     let timeoutSec = Some(resolveRunHookTimeoutSec config)
     let hookEvidence = ResizeArray<Verdict.HookVerdict * Verdict.TimingSpan>()
@@ -2832,7 +2838,7 @@ let internal makeRunHookRunner
                 // the interruption killed after admitting it.
                 let success, output =
                     try
-                        makeShellHookWithResult label timeoutSec repoRoot stopped cmd ()
+                        makeShellHookWithResult label (Some relay) timeoutSec repoRoot stopped cmd ()
                     with :? OperationCanceledException as refused ->
                         FsHotWatch.Logging.error label $"%s{label} did not run: %s{refused.Message}"
                         false, refused.Message
@@ -2888,14 +2894,15 @@ let internal makeAfterRunHook (config: DaemonConfiguration) (runner: RunHookRunn
                     "afterRun hook exited non-zero (see the failure above) — the run's exit code is \
                      UNCHANGED; a run-level teardown failure never alters the verdict.")
 
-/// The `beforeRun` preflight both brackets run: timed, its output surfaced on failure
-/// like `tests.beforeRun` does, so a refused preflight shows WHY and not merely that it
-/// refused. `true` means "proceed".
+/// The `beforeRun` preflight both brackets run, timed. Its output reached the console
+/// as the hook wrote it (the runner's relay), so a refused preflight has already shown
+/// WHY above this line, and the failure report the hook runner logs repeats it.
+/// `true` means "proceed".
 let internal runBeforeRunHook (config: DaemonConfiguration) (runner: RunHookRunner) (signal: RunSignal) : bool =
     match config.BeforeRun with
     | None -> true
     | Some cmd ->
-        let (success, output) = runner.RunTimed "run.beforeRun" "beforeRun" cmd
+        let (success, _) = runner.RunTimed "run.beforeRun" "beforeRun" cmd
 
         match success, signal.Code with
         | true, _ -> ()
@@ -2903,9 +2910,7 @@ let internal runBeforeRunHook (config: DaemonConfiguration) (runner: RunHookRunn
             eprintfn "fshw: the run was signalled while beforeRun ran — the hook was stopped, not failed (exit %d)" code
         | false, None ->
             eprintfn
-                "fshw: beforeRun hook failed — aborting the run before any check ran (the daemon was not contacted):"
-
-            eprintfn "%s" output
+                "fshw: beforeRun hook failed — aborting the run before any check ran (the daemon was not contacted); its output is above"
 
         success
 
@@ -3023,7 +3028,7 @@ let internal withRunHooksCommandUsingSignals
     // would read as the answer.
     let signal = RunSignal()
 
-    let runner = makeRunHookRunner repoRoot config invocation signal
+    let runner = makeRunHookRunner repoRoot config invocation signal relayToConsole
     let evidence = runner.Collected
     let afterRun = makeAfterRunHook config runner
 
@@ -3255,7 +3260,7 @@ let internal withRunHooksUnclaimedUsingSignals
     let invocation = Verdict.Invocation.start ()
     use processes = new RunProcessScope()
     let signal = RunSignal()
-    let runner = makeRunHookRunner repoRoot config invocation signal
+    let runner = makeRunHookRunner repoRoot config invocation signal relayToConsole
     let afterRun = makeAfterRunHook config runner
     let beforeRunPassed = ref false
 
