@@ -7,6 +7,10 @@
 - feat: in agent mode, the command after a wedge self-stop carries the last-wedge breadcrumb in its envelope as
   `lastWedge`, whole, so a gate log names the plugin that wedged and what it waited on; it went only to stderr, which
   agent mode sends to the transcript. `fshw verdict` leaves the breadcrumb for the next verb that runs (FSHW-128).
+- fix: `fshw stop` no longer answers `No daemon running` from its records alone. With nothing registered it now probes
+  `.fshw/daemon.lock`: free, it says `No daemon is registered here` and names what it checked (exit 0); held by a
+  process, it warns that the lock holder was NOT stopped and names `lsof .fshw/daemon.lock` (exit 1), where it used to
+  report absence while an unregistered daemon held gigabytes (AUTOMATION-657).
 
 ## 0.14.0-alpha.171 - 2026-12-19
 

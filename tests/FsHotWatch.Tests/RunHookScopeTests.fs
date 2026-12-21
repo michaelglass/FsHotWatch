@@ -277,7 +277,12 @@ let ``a hook runner waits for its hook in flight, up to the timeout`` () =
             let hookPid = Path.Combine(root, "hook.pid")
 
             let runner =
-                makeRunHookRunner root (hooks None None) (FsHotWatch.Cli.Verdict.Invocation.start ()) (RunSignal())
+                makeRunHookRunner
+                    root
+                    (hooks None None)
+                    (FsHotWatch.Cli.Verdict.Invocation.start ())
+                    (RunSignal())
+                    ignore
 
             test <@ runner.AwaitIdle TimeSpan.Zero @>
 
@@ -289,6 +294,40 @@ let ``a hook runner waits for its hook in flight, up to the timeout`` () =
             test <@ runner.AwaitIdle(TimeSpan.FromSeconds 20.0) @>
             test <@ fst run.Result @>
             test <@ fst (runner.Collected()) |> List.map _.Outcome = [ "ok" ] @>)
+
+/// A run-level hook's output reaches the run's console while the hook still runs, not
+/// only once it exits (AUTOMATION-668): a beforeRun waiting for a heavy-gate slot prints
+/// its progress, and a waiter that says nothing until it ends cannot be told from a dead one.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a run-level hook's output is relayed while the hook still runs`` () =
+    if not (OperatingSystem.IsWindows()) then
+        withTempDir "run-hook-relay" (fun root ->
+            let go = Path.Combine(root, "go")
+            let relayed = ConcurrentQueue<string>()
+
+            let runner =
+                makeRunHookRunner
+                    root
+                    (hooks None None)
+                    (FsHotWatch.Cli.Verdict.Invocation.start ())
+                    (RunSignal())
+                    relayed.Enqueue
+
+            let hook =
+                $"echo 'waiting for a slot'; while [ ! -f '%s{go}' ]; do sleep 0.05; done"
+
+            let run = Task.Run(fun () -> runner.RunTimed "run.beforeRun" "beforeRun" hook)
+
+            try
+                test <@ waitUntilTrue (fun () -> String.Concat(relayed).Contains "waiting for a slot") 20000 @>
+                test <@ not run.IsCompleted @>
+            finally
+                File.WriteAllText(go, "")
+
+            let success, output = run.Result
+            test <@ success @>
+            // The capture is unchanged: a failure's report still carries what the hook said.
+            test <@ output.Contains "waiting for a slot" @>)
 
 [<Fact(Timeout = 60000)>]
 let ``a confirm fast path signalled mid-hook exits with the signal's code`` () =
