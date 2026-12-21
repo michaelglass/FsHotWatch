@@ -615,3 +615,77 @@ let ``a finished recorder ignores later spawns and samples`` () =
 let ``a tree none of whose members will report CPU has no CPU reading`` () =
     let readCpu = Profile.treeCpuWith 1 (fun () -> Error "no table") (fun _ -> None)
     test <@ readCpu 10 = None @>
+
+// --- progress (FSHW-130) ---
+
+let private started = DateTime(2026, 12, 21, 13, 0, 0, DateTimeKind.Utc)
+
+[<Fact>]
+let ``a host counts as working when its tree used a twentieth of a core over a minute`` () =
+    /// Did a window that used `cpuMs` over `seconds` count as work?
+    let worked (seconds: float) (cpuMs: float) =
+        let mark, first = Profile.observeCpu None started 500.0
+        test <@ not first @>
+
+        Profile.observeCpu (Some mark) (started.AddSeconds seconds) (500.0 + cpuMs)
+        |> snd
+
+    test <@ worked 60.0 3_000.0 @>
+    // An idle host's timers and collections.
+    test <@ not (worked 60.0 300.0) @>
+    // A burst inside the window is judged when the window ends.
+    test <@ not (worked 5.0 5_000.0) @>
+    // A relaunched host's CPU starts again from zero.
+    test <@ not (worked 60.0 -400.0) @>
+
+[<Fact>]
+let ``a window that ended starts the next one at its own reading`` () =
+    let next = started.AddMinutes 1.0
+    let mark, _ = Profile.observeCpu None started 0.0
+    let mark, _ = Profile.observeCpu (Some mark) next 6_000.0
+    test <@ mark = { MarkedAt = next; CpuMs = 6_000.0 } @>
+
+[<Fact>]
+let ``each test result a host prints is progress, and a test still running is not`` () =
+    let dir = tempRunDir ()
+    let mutable signs = 0
+
+    let recorder =
+        Profile.start dir "Live.Tests" None 1 (fun () -> None) (fun _ -> None) Threading.Timeout.InfiniteTimeSpan
+
+    Profile.trackProgress recorder (fun () -> signs <- signs + 1)
+    Profile.observe recorder "Discovering tests\n"
+    Profile.observe recorder "[Long Running Test] 'N.C.slow', Elapsed: 00:01:00\n"
+    let before = signs
+    Profile.observe recorder "passed N.C.one (12ms)\npassed N.C.two (3ms)\n"
+    Profile.finish recorder "passed" (Ok [])
+    let after = signs
+    test <@ (before, after) = (0, 2) @>
+
+[<Fact>]
+let ``a host that prints nothing is progressing while its tree uses CPU, and not once it stops`` () =
+    let dir = tempRunDir ()
+    let mutable cpu = 0.0
+    let mutable signs = 0
+
+    let recorder =
+        Profile.start dir "Quiet.Tests" None 1 (fun () -> None) (fun _ -> Some cpu) Threading.Timeout.InfiniteTimeSpan
+
+    Profile.trackProgress recorder (fun () -> signs <- signs + 1)
+    Profile.spawned recorder 7
+
+    /// The signs given by one sample at `minute`, the tree having used `used` ms since the last.
+    let signsAt (minute: float) (used: float) =
+        let before = signs
+        cpu <- cpu + used
+        Profile.sampleAt recorder (started.AddMinutes minute)
+        signs - before
+
+    let given =
+        [ signsAt 0.0 0.0
+          signsAt 1.0 80_000.0
+          signsAt 2.0 80_000.0
+          signsAt 3.0 50.0 ]
+
+    Profile.finish recorder "passed" (Ok [])
+    test <@ given = [ 0; 1; 1; 0 ] @>

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: a test project's run reports progress for each test result its host prints and for each minute in which the
+  host's process tree used at least 5% of a core, so the daemon does not stop itself during a long run that is still
+  working (FSHW-130).
+
 ## 0.13.0-alpha.132 - 2026-12-19
 
 - fix: `check` no longer hangs until its hour-long bound, every plugin terminal, after a restarted daemon finds that an

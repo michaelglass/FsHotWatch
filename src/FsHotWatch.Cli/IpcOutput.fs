@@ -2394,7 +2394,7 @@ let pollAndRenderForInvocation
                 (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed)
 
         UI.fail
-            $"Check aborted: %s{ex.Message}\nA plugin overran the verdict deadline and is likely wedged — inspect %s{DaemonConfig.DaemonLog.forRepo repoRoot}, then `fshw stop` to reclaim the daemon. If the suite legitimately needs longer, raise FSHW_VERDICT_DEADLINE_SEC."
+            $"Check aborted: %s{ex.Message}\nNo plugin made progress for the verdict deadline, so one is likely wedged — inspect %s{DaemonConfig.DaemonLog.forRepo repoRoot}, then `fshw stop` to reclaim the daemon. If a run is legitimately silent for longer, raise FSHW_VERDICT_DEADLINE_SEC."
 
         abortExitCode
     | ex when isDaemonShutdownDuringWait ex ->

@@ -482,17 +482,21 @@ let internal apphostMissingIn (repoRoot: string) (config: TestConfig) (outcome: 
 
 /// What one project's launch reads from its run (`launchProjectWith`).
 type internal ProjectLaunchEnv<'msg> =
-    { Ctx: PluginCtx<'msg> option
-      RepoRoot: string
-      RunDir: string
-      LaunchDeadline: TimeSpan
-      Traces: TraceRunHost option
-      Collected: RunCollector
-      LogToCtx: string -> unit
-      AffectedClassesByProject: Map<string, string list>
-      ExcludedClassesByProject: Map<string, string list>
-      RawFilter: string option
-      CoveragePathsByProject: Map<string, CoveragePaths> }
+    {
+        Ctx: PluginCtx<'msg> option
+        /// See `executeTests`.
+        ReportProgress: unit -> unit
+        RepoRoot: string
+        RunDir: string
+        LaunchDeadline: TimeSpan
+        Traces: TraceRunHost option
+        Collected: RunCollector
+        LogToCtx: string -> unit
+        AffectedClassesByProject: Map<string, string list>
+        ExcludedClassesByProject: Map<string, string list>
+        RawFilter: string option
+        CoveragePathsByProject: Map<string, CoveragePaths>
+    }
 
 /// Launch one project as configured and classify what it did: the per-project body
 /// of the run, shared by the first launch and a starvation re-run. Returns the
@@ -585,6 +589,7 @@ let internal launchProjectWith
 
         Profile.trackChildren profile processTree.Children
         Profile.trackRss profile processTree.Rss
+        Profile.trackProgress profile env.ReportProgress
 
         // Every path out of this launch closes the profile and stops its sampler:
         // the classified outcome below finishes it first (`finish` writes once), so
@@ -725,6 +730,8 @@ let internal launchProjectWith
                                     $"testing {config.Project}"
                                     runTestWithRetry
                             | None -> runTestWithRetry
+
+                        env.ReportProgress()
 
                         // A host torn down at its timeout wrote no report and its
                         // log ends wherever the kill caught it: say why, in the

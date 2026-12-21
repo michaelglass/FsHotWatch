@@ -131,7 +131,10 @@ let private gradeConfirm (daemon: GatedDaemon) (scratch: string) =
 /// The daemon's settle: resolves only once the host holds evidence for the current model.
 let private settles (daemon: GatedDaemon) (seconds: float) =
     try
-        FsHotWatch.Daemon.waitForVerdict daemon.Host (TimeSpan.FromSeconds seconds) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            daemon.Host
+            (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds seconds))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult()
 
         true

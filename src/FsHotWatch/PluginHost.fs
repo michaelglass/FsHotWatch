@@ -68,6 +68,18 @@ type Rerun =
         { Target: PluginFramework.RegisteredPlugin
           Refire: FileChangeKind }
 
+/// How long a Running plugin has run, and how long since it last made progress, in awake time.
+/// A run that has reported none has been quiet since it started, so the two are equal.
+type RunningClock =
+    { Age: System.TimeSpan
+      QuietFor: System.TimeSpan }
+
+/// A Running plugin, with when its run began and when it last made progress, on the awake clock.
+type RunningStamp =
+    { Plugin: string
+      StartedAt: System.DateTime
+      LastProgressAt: System.DateTime }
+
 /// Manages plugin lifecycle, event dispatch, command registration, and status tracking.
 type PluginHost
     (
@@ -278,13 +290,37 @@ type PluginHost
     // sees a `Running since` finds its stamp.
     let mutable runningAwake: Map<string, System.DateTime * System.DateTime> = Map.empty
 
+    // When each plugin last reported progress, on the awake clock (FSHW-130): a finished
+    // subtask, a test result, or `ReportProgress`. What the wedge bound is measured from.
+    let progressAt =
+        ConcurrentDictionary<string, System.DateTime>(System.StringComparer.Ordinal)
+
+    // The latest progress of any plugin, a run's start and end included, on the awake clock.
+    let mutable lastProgressTicks = awakeNow().Ticks
+
+    let touchProgress () =
+        System.Threading.Volatile.Write(&lastProgressTicks, awakeNow().Ticks)
+
+    let noteProgress (name: string) =
+        progressAt[name] <- awakeNow ()
+        touchProgress ()
+
+    /// A run's last progress: its start, until it reports some. A stamp an earlier run of the
+    /// plugin left is older than this run's start.
+    let lastProgressOf (name: string) (startedAt: System.DateTime) =
+        match progressAt.TryGetValue name with
+        | true, at -> max at startedAt
+        | false, _ -> startedAt
+
     // A `Running` with the `since` already stamped is the same interval reported again, and
     // keeps its stamp: restamping it would let a plugin that re-reports `Running` hide a
     // wedge. A new `since` is a new interval, which starts at zero.
     let stampRunning (name: string) (since: System.DateTime) =
         match Map.tryFind name runningAwake with
         | Some(stamped, _) when stamped = since -> ()
-        | _ -> System.Threading.Volatile.Write(&runningAwake, Map.add name (since, awakeNow ()) runningAwake)
+        | _ ->
+            System.Threading.Volatile.Write(&runningAwake, Map.add name (since, awakeNow ()) runningAwake)
+            touchProgress ()
 
     let applyStatus (name: string) (status: PluginStatus) =
         let prev = Map.tryFind name statuses
@@ -297,7 +333,10 @@ type PluginHost
         | Completed(at, verdict) ->
             let outcome = RunOutcome.ofCompletedVerdict verdict
             activity.RecordTerminal(name, outcome, at - verdict.Elapsed, at)
-        | Failed(err, at, verdict) -> activity.RecordTerminal(name, FailedRun err, at - verdict.Elapsed, at)
+            touchProgress ()
+        | Failed(err, at, verdict) ->
+            activity.RecordTerminal(name, FailedRun err, at - verdict.Elapsed, at)
+            touchProgress ()
         | Idle -> ()
         | Running since -> stampRunning name since
 
@@ -462,7 +501,10 @@ type PluginHost
               ClearPlugin = fun name -> ledger.ClearPlugin(PluginFramework.PluginName.value name)
               EmitBuildCompleted = fun result -> dispatchToAll (PluginFramework.DispatchBuildCompleted result)
               EmitTestRunStarted = fun started -> dispatchToAll (PluginFramework.DispatchTestRunStarted started)
-              EmitTestProgress = fun progress -> dispatchToAll (PluginFramework.DispatchTestProgress progress)
+              EmitTestProgress =
+                fun progress ->
+                    noteProgress (PluginFramework.PluginName.value handler.Name)
+                    dispatchToAll (PluginFramework.DispatchTestProgress progress)
               EmitTestRunCompleted = fun completed -> dispatchToAll (PluginFramework.DispatchTestRunCompleted completed)
               EmitCommandCompleted = fun result -> dispatchToAll (PluginFramework.DispatchCommandCompleted result)
               RegisterCommand = fun (name, schema, handler) -> commands[name] <- (schema, handler)
@@ -471,7 +513,8 @@ type PluginHost
                 fun name key label -> activity.StartSubtask(PluginFramework.PluginName.value name, key, label)
               UpdateSubtask =
                 fun name key label -> activity.UpdateSubtask(PluginFramework.PluginName.value name, key, label)
-              EndSubtask = fun name key -> activity.EndSubtask(PluginFramework.PluginName.value name, key)
+              EndSubtask = fun name key -> this.EndSubtask(PluginFramework.PluginName.value name, key)
+              ReportProgress = fun name -> noteProgress (PluginFramework.PluginName.value name)
               Log =
                 fun name msg ->
                     let nameStr = PluginFramework.PluginName.value name
@@ -894,26 +937,32 @@ type PluginHost
         |> Seq.map (fun p -> PluginFramework.PluginName.value p.Name, p.Subscriptions)
         |> Map.ofSeq
 
-    /// How long the `Running since` interval of `pluginName` has run in awake time: time
-    /// the box slept is not counted (AUTOMATION-1489). `None` when `since` is not the
-    /// plugin's current interval.
-    member _.AwakeAgeOf(pluginName: string, since: System.DateTime) : System.TimeSpan option =
+    /// How long the `Running since` interval of `pluginName` has run, and how long since it
+    /// last made progress, in awake time: time the box slept is not counted
+    /// (AUTOMATION-1489). `None` when `since` is not the plugin's current interval.
+    member _.RunningClockOf(pluginName: string, since: System.DateTime) : RunningClock option =
         match Map.tryFind pluginName (System.Threading.Volatile.Read(&runningAwake)) with
-        | Some(stamped, startedAt) when stamped = since -> Some(max System.TimeSpan.Zero (awakeNow () - startedAt))
+        | Some(stamped, startedAt) when stamped = since ->
+            let progressed = lastProgressOf pluginName startedAt
+            let now = awakeNow ()
+
+            Some
+                { Age = max System.TimeSpan.Zero (now - startedAt)
+                  QuietFor = max System.TimeSpan.Zero (now - progressed) }
         | _ -> None
 
-    /// `AwakeAgeOf` the plugin's current status: its age in awake time when it is Running.
+    /// The plugin's age in awake time (`RunningClockOf`) when it is Running.
     member this.RunningAwakeAge(pluginName: string) : System.TimeSpan option =
         match this.GetStatus pluginName with
-        | Some(Running since) -> this.AwakeAgeOf(pluginName, since)
+        | Some(Running since) -> this.RunningClockOf(pluginName, since) |> Option.map _.Age
         | _ -> None
 
-    /// Every Running plugin with the time its run began on the awake clock: the stamps the
-    /// status reply's ages are read from, so the wedge monitor that judges these and
+    /// Every Running plugin with when its run began and last made progress on the awake clock:
+    /// the stamps the status reply's ages are read from, so the wedge monitor that judges these and
     /// `fshw status` read one age. Statuses are read before stamps, and a stamp is written
     /// before its status is published, so a Running plugin always has one; at worst it is
     /// a newer run's, which is younger.
-    member _.RunningAwakeStarts() : (string * System.DateTime) list =
+    member _.RunningStamps() : RunningStamp list =
         let running = readStatuses ()
         let stamps = System.Threading.Volatile.Read(&runningAwake)
 
@@ -921,7 +970,11 @@ type PluginHost
         |> Map.toList
         |> List.choose (fun (name, status) ->
             match status, Map.tryFind name stamps with
-            | Running _, Some(_, startedAt) -> Some(name, startedAt)
+            | Running _, Some(_, startedAt) ->
+                Some
+                    { Plugin = name
+                      StartedAt = startedAt
+                      LastProgressAt = lastProgressOf name startedAt }
             | _ -> None)
 
     /// Test seam: hold the status write lock on another thread until `release` is set,
@@ -997,7 +1050,21 @@ type PluginHost
     member _.UpdateSubtask(pluginName: string, key: string, label: string) =
         activity.UpdateSubtask(pluginName, key, label)
 
-    member _.EndSubtask(pluginName: string, key: string) = activity.EndSubtask(pluginName, key)
+    member _.EndSubtask(pluginName: string, key: string) =
+        activity.EndSubtask(pluginName, key)
+        noteProgress pluginName
+
+    /// Note that `pluginName` just made progress: its run is not wedged as of now.
+    member _.NoteProgress(pluginName: string) = noteProgress pluginName
+
+    /// The awake clock this host's stamps are taken on.
+    member _.AwakeNow() : System.DateTime = awakeNow ()
+
+    /// When any plugin last made progress, on the awake clock: it started or ended a run,
+    /// finished a subtask, reported a test result, or said so (`NoteProgress`). What a check's
+    /// own wait is bounded from (`Ipc.WaitBound.WithoutProgress`).
+    member _.LastProgressAt() : System.DateTime =
+        System.DateTime(System.Threading.Volatile.Read(&lastProgressTicks), System.DateTimeKind.Utc)
 
     /// Append an activity log line and route to Logging.info.
     member _.LogActivity(pluginName: string, message: string) =

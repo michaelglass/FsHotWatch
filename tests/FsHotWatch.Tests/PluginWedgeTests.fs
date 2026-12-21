@@ -5,6 +5,7 @@ open System.IO
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.IdleExit
+open FsHotWatch.PluginHost
 open FsHotWatch.PluginWedge
 open FsHotWatch.Tests.TestHelpers
 
@@ -18,9 +19,15 @@ let private bound = TimeSpan.FromMinutes 60.0
 let private resultBound = TimeSpan.FromMinutes 5.0
 let private escalate = TimeSpan.FromMinutes 5.0
 
+/// A Running plugin that has reported no progress since it started.
+let private silent (plugin: string, since: DateTime) : RunningStamp =
+    { Plugin = plugin
+      StartedAt = since
+      LastProgressAt = since }
+
 let private inputs running busy lastActivity =
     { Now = now
-      RunningPlugins = running
+      RunningPlugins = running |> List.map silent
       QueuedResults = []
       AnyBusy = busy
       LastActivityAt = lastActivity }
@@ -28,7 +35,7 @@ let private inputs running busy lastActivity =
 /// A tick's inputs for one Running plugin whose result has been queued since `queuedAt`.
 let private queued plugin since queuedAt =
     { Now = now
-      RunningPlugins = [ plugin, since ]
+      RunningPlugins = [ silent (plugin, since) ]
       QueuedResults = [ plugin, queuedAt ]
       AnyBusy = true
       LastActivityAt = now }
@@ -56,22 +63,33 @@ let ``resolveBound derives from an overridden verdict deadline`` () =
     test <@ resolveBound None (Some "120") = TimeSpan.FromSeconds 120.0 + WedgeGrace @>
 
 // ---------------------------------------------------------------------------
-// classifyAge — never healthy-by-default.
+// classify — never healthy-by-default.
 // ---------------------------------------------------------------------------
 
+/// `age` and `quietFor` in minutes.
+let private clockOf (age: float) (quietFor: float) : RunningClock =
+    { Age = TimeSpan.FromMinutes age
+      QuietFor = TimeSpan.FromMinutes quietFor }
+
 [<Fact(Timeout = 15000)>]
-let ``classifyAge under the bound is StillRunning — cannot tell, says so`` () =
+let ``classify judges the time since the last progress, not the time since the start`` () =
+    let since = now - TimeSpan.FromMinutes 300.0
+
+    test <@ classify bound since (clockOf 300.0 1.0) = RunningHealth.StillRunning(TimeSpan.FromMinutes 300.0) @>
+
+    test <@ classify bound since (clockOf 300.0 60.0) = RunningHealth.Wedged(since, TimeSpan.FromMinutes 60.0) @>
+
+[<Fact(Timeout = 15000)>]
+let ``classify under the bound is StillRunning — cannot tell, says so`` () =
     let since = now - TimeSpan.FromMinutes 12.0
 
-    test
-        <@ classifyAge bound since (TimeSpan.FromMinutes 12.0) = RunningHealth.StillRunning(TimeSpan.FromMinutes 12.0) @>
+    test <@ classify bound since (clockOf 12.0 12.0) = RunningHealth.StillRunning(TimeSpan.FromMinutes 12.0) @>
 
 [<Fact(Timeout = 15000)>]
-let ``classifyAge past the bound is Wedged by definition`` () =
+let ``classify past the bound is Wedged by definition`` () =
     let since = now - TimeSpan.FromMinutes 65.0
 
-    test
-        <@ classifyAge bound since (TimeSpan.FromMinutes 65.0) = RunningHealth.Wedged(since, TimeSpan.FromMinutes 65.0) @>
+    test <@ classify bound since (clockOf 65.0 65.0) = RunningHealth.Wedged(since, TimeSpan.FromMinutes 65.0) @>
 
 [<Fact(Timeout = 15000)>]
 let ``the monitor ages a future since at zero, so it escalates nothing and declares no wedge`` () =
@@ -81,7 +99,7 @@ let ``the monitor ages a future since at zero, so it escalates nothing and decla
             bound
             (TimeSpan.FromMinutes 5.0)
             { Now = now
-              RunningPlugins = [ "p", now + TimeSpan.FromMinutes 3.0 ]
+              RunningPlugins = [ silent ("p", now + TimeSpan.FromMinutes 3.0) ]
               QueuedResults = []
               AnyBusy = true
               LastActivityAt = now }
@@ -98,14 +116,16 @@ let ``the monitor ages a future since at zero, so it escalates nothing and decla
 let ``wedgedText names the start time and the absent completion`` () =
     let since = DateTime(2026, 7, 14, 11, 38, 39, DateTimeKind.Utc)
     let text = wedgedText since (TimeSpan.FromMinutes 12.0)
-    test <@ text = "WEDGED: started 11:38:39, no completion in 12m 0s" @>
+    test <@ text = "WEDGED: started 11:38:39, no progress and no completion in 12m 0s" @>
 
 [<Fact(Timeout = 15000)>]
 let ``stillRunningText states the absence explicitly and names the bound`` () =
-    let text = stillRunningText "analyzers" (TimeSpan.FromMinutes 5.0) bound
+    let text =
+        stillRunningText "analyzers" (TimeSpan.FromMinutes 5.0) (TimeSpan.FromMinutes 2.0) bound
+
     test <@ text.Contains "analyzers still running after 5m 0s" @>
     test <@ text.Contains "no completion posted" @>
-    test <@ text.Contains "treated as wedged at 1h 0m" @>
+    test <@ text.Contains "last progress 2m 0s ago; treated as wedged after 1h 0m without progress" @>
 
 [<Fact(Timeout = 15000)>]
 let ``wedgeRecoveryMessage says what the daemon found AND what it did`` () =
@@ -141,7 +161,8 @@ let ``decideTick logs one escalation per interval crossed, not one per tick`` ()
     let actions1, buckets1 =
         decideTick bound resultBound escalate (inputs running false now) Map.empty
 
-    test <@ actions1 = [ TickAction.LogStillRunning("test-prune", TimeSpan.FromMinutes 6.0) ] @>
+    test
+        <@ actions1 = [ TickAction.LogStillRunning("test-prune", TimeSpan.FromMinutes 6.0, TimeSpan.FromMinutes 6.0) ] @>
 
     // Same interval on the next tick: silent, the bucket is already logged.
     let actions2, _ =
@@ -172,7 +193,7 @@ let ``decideTick resets escalations for a NEW run of the same plugin`` () =
     let actions, newBuckets =
         decideTick bound resultBound escalate (inputs [ "build", newSince ] false now) buckets
 
-    test <@ actions = [ TickAction.LogStillRunning("build", TimeSpan.FromMinutes 6.0) ] @>
+    test <@ actions = [ TickAction.LogStillRunning("build", TimeSpan.FromMinutes 6.0, TimeSpan.FromMinutes 6.0) ] @>
     // ...and the retired run's bucket is pruned, not accumulated.
     test <@ newBuckets.Count = 1 @>
 
@@ -184,6 +205,50 @@ let ``decideTick declares a wedge past the bound`` () =
         decideTick bound resultBound escalate (inputs [ "analyzers", since ] false now) Map.empty
 
     test <@ actions = [ TickAction.DeclareWedged("analyzers", since, TimeSpan.FromMinutes 65.0) ] @>
+
+[<Fact(Timeout = 15000)>]
+let ``decideTick spares a run past the bound that is still progressing, and says how long ago it progressed`` () =
+    let stamp =
+        { Plugin = "test-prune"
+          StartedAt = now - TimeSpan.FromMinutes 71.0
+          LastProgressAt = now - TimeSpan.FromSeconds 20.0 }
+
+    let actions, _ =
+        decideTick
+            bound
+            resultBound
+            escalate
+            { inputs [] true now with
+                RunningPlugins = [ stamp ] }
+            Map.empty
+
+    test
+        <@ actions = [ TickAction.LogStillRunning("test-prune", TimeSpan.FromMinutes 71.0, TimeSpan.FromSeconds 20.0) ] @>
+
+    let line =
+        stillRunningText "test-prune" (TimeSpan.FromMinutes 71.0) (TimeSpan.FromSeconds 20.0) bound
+
+    test <@ line.Contains "last progress 20s ago" @>
+
+[<Fact(Timeout = 15000)>]
+let ``decideTick declares a run wedged at the bound after its last progress`` () =
+    let started = now - TimeSpan.FromMinutes 200.0
+
+    let stamp =
+        { Plugin = "test-prune"
+          StartedAt = started
+          LastProgressAt = now - bound }
+
+    let actions, _ =
+        decideTick
+            bound
+            resultBound
+            escalate
+            { inputs [] true now with
+                RunningPlugins = [ stamp ] }
+            Map.empty
+
+    test <@ actions = [ TickAction.DeclareWedged("test-prune", started, bound) ] @>
 
 [<Fact(Timeout = 15000)>]
 let ``decideTick fails closed on busy-with-no-running-plugin past the bound`` () =
@@ -218,7 +283,7 @@ let private deps
       ResultQueuedBound = resultBound
       EscalateEvery = escalate
       Now = fun () -> DateTime.UtcNow
-      RunningPlugins = running
+      RunningPlugins = running >> List.map silent
       QueuedResults = fun () -> []
       Awaiting = fun _ -> ""
       AnyBusy = fun () -> false
@@ -332,7 +397,7 @@ let ``createMonitor fires the recovery on a wedged plugin and stops after dispos
           ResultQueuedBound = TimeSpan.FromMinutes 5.0
           EscalateEvery = TimeSpan.FromMinutes 5.0
           Now = fun () -> DateTime.UtcNow
-          RunningPlugins = fun () -> [ "analyzers", since ]
+          RunningPlugins = fun () -> [ silent ("analyzers", since) ]
           QueuedResults = fun () -> []
           Awaiting = fun _ -> ""
           AnyBusy = fun () -> false
@@ -483,7 +548,7 @@ let ``a queued result escalates on its own key, not the run's`` () =
         <@
             actions
             |> List.exists (function
-                | TickAction.LogStillRunning("test-prune", _) -> true
+                | TickAction.LogStillRunning("test-prune", _, _) -> true
                 | _ -> false)
         @>
 
@@ -502,7 +567,7 @@ let ``resultQueuedText names the mailbox, not the run, and keeps the recovery bo
     let text = resultQueuedText "test-prune" (TimeSpan.FromMinutes 17.0) bound
     test <@ text.StartsWith "test-prune finished its run 17m 0s ago" @>
     test <@ text.Contains "the plugin's mailbox, not its run" @>
-    test <@ text.Contains "treated as wedged at 1h 0m after the run started" @>
+    test <@ text.Contains "treated as wedged after 1h 0m without progress" @>
 
 [<Fact(Timeout = 15000)>]
 let ``runTick logs a queued result through the monitor's log sink`` () =
@@ -670,7 +735,7 @@ let ``a tick in flight when the monitor is disposed recovers before the daemon's
                   RunningPlugins =
                     fun () ->
                         hold ()
-                        [ "analyzers", since ]
+                        [ silent ("analyzers", since) ]
                   QueuedResults = fun () -> []
                   Awaiting = fun _ -> ""
                   AnyBusy = fun () -> false

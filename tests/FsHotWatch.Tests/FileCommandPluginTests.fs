@@ -1749,6 +1749,7 @@ let ``Update is a no-op for FileChanged when trigger has no FilePattern`` () =
           StartSubtask = fun _ _ -> ()
           UpdateSubtask = fun _ _ -> ()
           EndSubtask = fun _ -> ()
+          ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun _ -> ()
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed

@@ -331,7 +331,10 @@ let ``a reported terminal status cannot mint evidence after its event drains`` (
         Assert.Empty host.WorkSnapshot.AnalysisEvidence
 
         let waiting =
-            FsHotWatch.Daemon.waitForVerdict host (System.TimeSpan.FromSeconds 1.0) CancellationToken.None
+            FsHotWatch.Daemon.waitForVerdict
+                host
+                (FsHotWatch.Ipc.WaitBound.After(System.TimeSpan.FromSeconds 1.0))
+                CancellationToken.None
 
         Assert.Throws<System.TimeoutException>(fun () -> waiting.GetAwaiter().GetResult())
         |> ignore)
@@ -350,7 +353,10 @@ let ``a verdict wait ends on the analysis receipt its cohort seal earned`` () =
 
         // The control for the test above: with evidence for the current model, the same
         // wait resolves instead of timing out.
-        FsHotWatch.Daemon.waitForVerdict host (System.TimeSpan.FromSeconds 5.0) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(System.TimeSpan.FromSeconds 5.0))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult())
 
 // ---------------------------------------------------------------------------
@@ -411,7 +417,10 @@ let ``a verdict wait ends on a completed build failure, which mints no other rec
         Assert.Empty host.WorkSnapshot.AnalysisEvidence
         Assert.NotEmpty host.WorkSnapshot.CompletedFailures
 
-        FsHotWatch.Daemon.waitForVerdict host (System.TimeSpan.FromSeconds 5.0) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(System.TimeSpan.FromSeconds 5.0))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult())
 
 // ---------------------------------------------------------------------------
@@ -436,7 +445,10 @@ let ``a verdict wait over a host with no plugins registered resolves at once`` (
         test <@ not host.WorkSnapshot.IsBusy @>
         test <@ not host.WorkSnapshot.OffersEvidence @>
 
-        FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 5.0) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 5.0))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult())
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -449,7 +461,10 @@ let ``a host with no plugins still waits for the work it owns, and names it`` ()
 
         let failure =
             Assert.Throws<TimeoutException>(fun () ->
-                FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 1.0) CancellationToken.None
+                FsHotWatch.Daemon.waitForVerdict
+                    host
+                    (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 1.0))
+                    CancellationToken.None
                 |> fun waiting -> waiting.GetAwaiter().GetResult())
 
         test <@ failure.Message.Contains "no plugins are registered" @>
@@ -457,7 +472,10 @@ let ``a host with no plugins still waits for the work it owns, and names it`` ()
 
         host.WorkStore.EndOperation scan
 
-        FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 5.0) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 5.0))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult())
 
 // ---------------------------------------------------------------------------
@@ -489,7 +507,10 @@ let ``a verdict wait over a green build with no receipt-minting plugin resolves 
         test <@ not host.WorkSnapshot.IsBusy @>
         test <@ List.isEmpty host.WorkSnapshot.CompletedFailures @>
 
-        FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 5.0) CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 5.0))
+            CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult()
 
         // Owing nothing, it is asked for nothing — the same rule the CLI's receipt gate
@@ -626,7 +647,10 @@ let ``an in-flight verdict wait IS the client observation that inhibits idle exi
         Assert.Equal(0, host.WorkSnapshot.ObserverCount)
 
         let waiting =
-            FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 2.0) CancellationToken.None
+            FsHotWatch.Daemon.waitForVerdict
+                host
+                (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 2.0))
+                CancellationToken.None
 
         Assert.True(waitUntilTrue (fun () -> host.WorkSnapshot.ObserverCount = 1) 5000)
         // A watcher is not work: it inhibits the exit and leaves the host at rest.
@@ -742,7 +766,10 @@ let ``a verdict after a cancelled forced run refuses when nothing else vouches f
             Assert.Empty host.WorkSnapshot.Evidence
 
             let waiting =
-                FsHotWatch.Daemon.waitForVerdict host (TimeSpan.FromSeconds 1.0) CancellationToken.None
+                FsHotWatch.Daemon.waitForVerdict
+                    host
+                    (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds 1.0))
+                    CancellationToken.None
 
             Assert.Throws<TimeoutException>(fun () -> waiting.GetAwaiter().GetResult())
             |> ignore))
@@ -1014,8 +1041,10 @@ type private UnearnedEnd =
 
 /// A host whose one plugin offers analysis evidence and never earns any: the completion
 /// path that publishes nothing.
-let private unearnedHost (repoRoot: string) (ending: UnearnedEnd) =
-    let host = FsHotWatch.PluginHost.PluginHost.create sharedChecker.Value repoRoot
+let private unearnedHostOn (awakeNow: unit -> DateTime) (repoRoot: string) (ending: UnearnedEnd) =
+    let host =
+        FsHotWatch.PluginHost.PluginHost(sharedChecker.Value, repoRoot, awakeNow = awakeNow)
+
     host.WorkStore.PublishProjectModelWithFiles(fixtureModel, Set.empty)
 
     let report =
@@ -1051,17 +1080,22 @@ let private unearnedHost (repoRoot: string) (ending: UnearnedEnd) =
     test <@ not (FsHotWatch.Daemon.hasEvidenceForCurrentModel host.WorkSnapshot) @>
     host
 
+let private unearnedHost = unearnedHostOn FsHotWatch.HostClock.awakeUtc
+
 let private evidenceGrace = TimeSpan.FromSeconds 60.0
 
 /// The verdict wait on `clock`, with a timeout the test never advances to unless it says.
-let private verdictWaitOn (clock: ManualClock) host (timeout: TimeSpan) =
+let private verdictWaitWithin (bound: FsHotWatch.Ipc.WaitBound) (clock: ManualClock) host =
     FsHotWatch.Daemon.waitForEvidenceCore
         (FsHotWatch.HostClock.awakeUtcOn clock.Clock)
         host
-        timeout
+        bound
         FsHotWatch.Daemon.waitForAllTerminalBusyStallThreshold
         evidenceGrace
         CancellationToken.None
+
+let private verdictWaitOn clock host (timeout: TimeSpan) =
+    verdictWaitWithin (FsHotWatch.Ipc.WaitBound.After timeout) clock host
 
 /// The wait holds until the grace has passed on its clock, then returns, far inside its
 /// ten-minute bound. The answer refuses: the wait minted nothing, so the receipt gate still
@@ -1129,3 +1163,49 @@ let ``the grace does not answer for a plugin that is still Running`` () =
             Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult())
 
         test <@ failure.Message.Contains "timed out" @>)
+
+/// A verdict wait, bounded at ten minutes by `boundOf`, over a plugin that stays Running and
+/// reports progress every nine minutes: the wait, and the clock that drives it.
+let private overProgressingRun
+    (boundOf: TimeSpan -> FsHotWatch.Ipc.WaitBound)
+    (judge: ManualClock -> Threading.Tasks.Task<unit> -> unit)
+    =
+    withTempDir "verdict-wait-progress" (fun repoRoot ->
+        let clock = ManualClock()
+
+        let host =
+            unearnedHostOn
+                (FsHotWatch.HostClock.awakeUtcOn clock.Clock)
+                repoRoot
+                (ReportsOnChange(Running DateTime.UtcNow))
+
+        let wait = verdictWaitWithin (boundOf (TimeSpan.FromMinutes 10.0)) clock host
+        clock.AwaitSamples wait
+
+        clock.Advance(TimeSpan.FromMinutes 9.0)
+        host.NoteProgress "publishes-nothing"
+        clock.Advance(TimeSpan.FromMinutes 9.0)
+        judge clock wait)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a check's wait outlasts its bound while a plugin progresses, and gives up a bound after the last progress`` () =
+    overProgressingRun FsHotWatch.Ipc.WaitBound.WithoutProgress (fun clock wait ->
+        clock.AwaitSamples wait
+        clock.AwaitSamples wait
+        test <@ not wait.IsCompleted @>
+
+        clock.Advance(TimeSpan.FromMinutes 1.0)
+
+        let failure =
+            Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult())
+
+        test <@ failure.Message.Contains "WaitForComplete timed out after 00:10:00 without progress" @>
+        test <@ failure.Message.Contains "publishes-nothing" @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a client's own timeout is counted from the call, progress or not`` () =
+    overProgressingRun FsHotWatch.Ipc.WaitBound.After (fun _ wait ->
+        let failure =
+            Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult())
+
+        test <@ not (failure.Message.Contains "without progress") @>)

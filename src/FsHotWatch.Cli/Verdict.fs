@@ -118,7 +118,7 @@ type PluginOutcome =
     | Fail
     | TimedOut
     | Running
-    /// Running past the wedge bound with no completion posted — by definition wedged.
+    /// Running with no progress for the wedge bound — by definition wedged.
     /// Its OWN token, because a wedge read as mere "running" is how a long silence
     /// gets waited out.
     | Wedged
@@ -193,7 +193,7 @@ let pluginOutcomeOf (warningsAreFailures: bool) (now: DateTime) (parsed: ParsedP
     // Judged on the daemon's awake age, so a plugin still running after a sleep of the box
     // is not WEDGED (AUTOMATION-1489).
     | StatusView.Running(since, awake) ->
-        match PluginWedge.classifyAge (PluginWedge.ambientBound ()) since (StatusView.runningAge now since awake) with
+        match PluginWedge.classify (PluginWedge.ambientBound ()) since (StatusView.runningClock now since awake) with
         | PluginWedge.RunningHealth.Wedged _ -> Some PluginOutcome.Wedged
         | PluginWedge.RunningHealth.StillRunning _ -> Some PluginOutcome.Running
     // A status this build could not read is `Fail`, and `Some`: the plugin STAYS IN the

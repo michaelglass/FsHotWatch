@@ -1455,7 +1455,7 @@ let ``WaitForComplete times out while plugin owns unfinished work`` () =
 
     let config =
         { defaultRpcConfig host with
-            WaitForAllTerminal = fun timeout -> waitForAllTerminal host timeout System.Threading.CancellationToken.None }
+            WaitForAllTerminal = fun bound -> waitForVerdict host bound System.Threading.CancellationToken.None }
 
     let target = DaemonRpcTarget(config)
 
@@ -1525,8 +1525,8 @@ let ``WaitForComplete client observes failure when daemon is shut down mid-wait`
             RequestStop = fun _ -> cts.Cancel()
             LiveRunClaims = fun () -> []
             WaitForAllTerminal =
-                fun timeout ->
-                    let pending = waitForAllTerminal host timeout cts.Token
+                fun bound ->
+                    let pending = waitForVerdict host bound cts.Token
                     waitEntered.TrySetResult(()) |> ignore
                     pending }
 
@@ -1879,6 +1879,48 @@ let ``an RPC whose work never completes faults with TimeoutException at the seam
     test <@ inner.Message.Contains("WaitForScan") @>
     // The wedge report's inline recovery rides along, so the client knows what to do.
     test <@ inner.Message.Contains("fshw stop") @>
+
+/// `WaitForComplete timeoutMs` past a 100 ms seam deadline, on a hand-moved host clock that has
+/// or has not passed the deadline since the last progress.
+let private completeWaitPastTheSeam (quietFor: TimeSpan) (timeoutMs: int) =
+    let clock = FakeClock.ManualClock()
+
+    let host =
+        PluginHost(Unchecked.defaultof<_>, "/tmp", awakeNow = FsHotWatch.HostClock.awakeUtcOn clock.Clock)
+
+    clock.Advance quietFor
+    let settled = TaskCompletionSource<unit>()
+
+    let config =
+        { defaultRpcConfig host with
+            WaitForAllTerminal = fun _ -> settled.Task
+            WorkQuietFor = fun () -> FsHotWatch.OperationWatchdog.WaitStallBound }
+
+    let target = DaemonRpcTarget(config, deadline = TimeSpan.FromMilliseconds 100.0)
+
+    settled, target.WaitForComplete timeoutMs
+
+[<WallClock("negative window: asserts that something does NOT happen while it waits; load only delays events, so it can hide a defect on a slow box but cannot fail a correct one (docs/wall-clock-bounds.md rule 3)")>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the seam does not cut off a check's wait while a plugin has just made progress`` () =
+    let settled, wait = completeWaitPastTheSeam TimeSpan.Zero 0
+    Thread.Sleep 500
+    test <@ not wait.IsCompleted @>
+    settled.SetResult()
+    wait.GetAwaiter().GetResult() |> ignore
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData(1000, 0)>]
+[<InlineData(0, 60000)>]
+let ``the seam cuts off a check's wait on silence, and a client's own timeout whatever the progress``
+    (quietMs: int)
+    (timeoutMs: int)
+    =
+    let _, wait =
+        completeWaitPastTheSeam (TimeSpan.FromMilliseconds(float quietMs)) timeoutMs
+
+    Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult() |> ignore)
+    |> ignore
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``RPC deadline includes a synchronous callback before its task is returned`` () =

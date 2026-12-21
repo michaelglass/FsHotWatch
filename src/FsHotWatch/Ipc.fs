@@ -140,10 +140,29 @@ let commandOutputReply (name: string) (output: string) : string =
     declaredOutputReply name Plugin.ReplySchema.undeclared output
 
 /// Default hard bound on a `WaitForComplete` verdict wait when the client
-/// imposes no timeout of its own. Deliberately generous — a legitimate cold
-/// full-suite check (build + every test project) finishes well inside an hour,
-/// so this only ever trips on a genuinely-wedged plugin.
+/// imposes no timeout of its own, counted from the last progress any plugin made
+/// (`WaitBound.WithoutProgress`), so it only ever trips on a genuinely-wedged plugin.
 let DefaultVerdictDeadline = TimeSpan.FromMinutes 60.0
+
+/// Completes after `left`, and after whatever `extension` still grants each time it is reached.
+let rec private expireAfter (extension: unit -> TimeSpan) (ct: CancellationToken) (left: TimeSpan) : Task =
+    task {
+        do! Task.Delay(left, ct)
+        let more = extension ()
+
+        if more > TimeSpan.Zero then
+            do! expireAfter extension ct more
+    }
+
+/// What bounds a check's wait for its verdict.
+[<RequireQualifiedAccess>]
+type WaitBound =
+    /// The client's own limit, counted from the call, whatever the run is doing.
+    | After of TimeSpan
+    /// The daemon's limit when the client set none: this long with no plugin making progress
+    /// (`PluginHost.LastProgressAt`), so a slow run that is still working is waited out
+    /// (FSHW-130).
+    | WithoutProgress of TimeSpan
 
 /// Resolve the verdict-wait deadline from an optional override string (the
 /// `FSHW_VERDICT_DEADLINE_SEC` env value). A positive integer count of seconds
@@ -178,22 +197,27 @@ let internal RpcDeadlineGrace = TimeSpan.FromSeconds 30.0
 /// `lastRun`. One channel on the wire, so the status line and the run record cannot
 /// disagree.
 ///
-/// A `running` status also carries `awakeElapsedMs`: how long the run has gone on in the
-/// daemon's awake time (`PluginHost.AwakeAgeOf`), from which the CLI judges a wedge
-/// (AUTOMATION-1489). `since` is a wall-clock stamp, and a CLI that subtracts it from its
+/// A `running` status also carries, in the daemon's awake time (`PluginHost.RunningClockOf`),
+/// `awakeElapsedMs`, how long the run has gone on, and `quietElapsedMs`, how long since it last
+/// made progress, from which the CLI judges a wedge (AUTOMATION-1489, FSHW-130). `since` is a wall-clock stamp, and a CLI that subtracts it from its
 /// own wall clock counts a sleep of the box as running time.
-let private statusPayload (awakeAgeOf: DateTime -> TimeSpan option) (status: PluginStatus) : obj =
+let private statusPayload (clockOf: DateTime -> RunningClock option) (status: PluginStatus) : obj =
     match status with
     | Idle -> {| tag = "idle" |} :> obj
     | Running since ->
-        // `null` when the host holds no stamp for this `since`: the CLI then reads the reply
-        // as an older daemon's.
+        // Both `null` when the host holds no stamp for this `since`: the CLI then reads the
+        // reply as an older daemon's.
+        let clock = clockOf since
+
+        let ms (read: RunningClock -> TimeSpan) =
+            clock
+            |> Option.map (fun c -> int64 (read c).TotalMilliseconds)
+            |> Option.toNullable
+
         {| tag = "running"
            since = since.ToString("O")
-           awakeElapsedMs =
-            awakeAgeOf since
-            |> Option.map (fun age -> int64 age.TotalMilliseconds)
-            |> Option.toNullable |}
+           awakeElapsedMs = ms _.Age
+           quietElapsedMs = ms _.QuietFor |}
         :> obj
     | Completed(at, _) ->
         {| tag = "completed"
@@ -257,7 +281,7 @@ let private pluginStatusPayload
 
     let d = Map.tryFind name counts |> Option.defaultValue DiagnosticCounts.empty
 
-    {| status = statusPayload (fun since -> host.AwakeAgeOf(name, since)) status
+    {| status = statusPayload (fun since -> host.RunningClockOf(name, since)) status
        subtasks = subtasks
        activityTail = snap.ActivityTail
        lastRun = lastRun
@@ -326,7 +350,7 @@ type DaemonRpcConfig =
         /// What a format pass did, or why it formatted nothing it could answer for.
         FormatAll: unit -> Async<Result<string, string>>
         WaitForScanGeneration: int64 -> Task<unit>
-        WaitForAllTerminal: TimeSpan -> Task<unit>
+        WaitForAllTerminal: WaitBound -> Task<unit>
         /// Settle: return once the host owns no work, faulting with `TimeoutException`
         /// at the bound. Asks nothing about evidence and starts nothing — the wait a
         /// reader such as `fshw findings` needs, where `WaitForAllTerminal` is a check's.
@@ -425,6 +449,9 @@ type DaemonRpcTarget
     /// stay cheap and readable even while another op is wedged, and reading the wedge
     /// report is how a consumer learns about the wedge.
     ///
+    /// `extendedBy`, given the deadline, is asked when the deadline is reached: how much
+    /// longer to wait, zero for none.
+    ///
     /// The clock starts BEFORE the callback runs, and the callback runs on the pool:
     /// a callback can block before it ever returns its Task (a `task { }` body runs
     /// inline up to its first real await), and calling it inline would leave that
@@ -437,6 +464,7 @@ type DaemonRpcTarget
     /// the daemon-wide terminal wait) must be left running — see each method.
     let trackedWith
         (start: OperationWatchdog.Watchdog -> OperationWatchdog.OpToken)
+        (extendedBy: TimeSpan -> TimeSpan)
         (deadlineMessage: TimeSpan -> string)
         (name: string)
         (f: CancellationToken -> Task<'a>)
@@ -448,7 +476,7 @@ type DaemonRpcTarget
                 let d = seamDeadline ()
 
                 use timeoutCts = new CancellationTokenSource()
-                let expiry = Task.Delay(d, timeoutCts.Token)
+                let expiry = expireAfter (fun () -> extendedBy d) timeoutCts.Token d
                 let dropped = Task.Delay(Timeout.Infinite, disconnected)
                 let work = Task.Run<'a>(Func<Task<'a>>(fun () -> f disconnected))
                 let! winner = Task.WhenAny(work :> Task, expiry, dropped)
@@ -476,16 +504,23 @@ type DaemonRpcTarget
         $"%s{name} exceeded its %d{int d.TotalSeconds}s deadline — the daemon is wedged on this \
           operation. %s{OperationWatchdog.recoveryAction ()}"
 
+    let notExtended (_: TimeSpan) = TimeSpan.Zero
+
     /// `trackedWith` for an RPC that does its own work: stuck past the threshold is stuck.
     let trackedTask (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
-        trackedWith (fun w -> w.Begin name) (wedgedAtDeadline name) name f
+        trackedWith (fun w -> w.Begin name) notExtended (wedgedAtDeadline name) name f
 
     /// `trackedWith` for a client's wait on daemon work. It lasts as long as that work, so it
     /// is judged by whether the work is moving: a cold scan holds one for minutes, and
     /// telling that reader to `fshw stop` discards the scan (AUTOMATION-1520).
-    let trackedWait (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
+    let trackedWaitExtended
+        (extendedBy: TimeSpan -> TimeSpan)
+        (name: string)
+        (f: CancellationToken -> Task<'a>)
+        : Task<'a> =
         trackedWith
             (fun w -> w.BeginWait(name, config.WorkQuietFor))
+            extendedBy
             (fun d ->
                 if OperationWatchdog.isAdvancing (config.WorkQuietFor()) then
                     $"%s{name} gave up after %d{int d.TotalSeconds}s, but the work it waits on is still moving: \
@@ -494,6 +529,10 @@ type DaemonRpcTarget
                     wedgedAtDeadline name d)
             name
             f
+
+    /// `trackedWaitExtended` bounded from the call.
+    let trackedWait (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
+        trackedWaitExtended notExtended name f
 
     /// Run a registered command under `requester`, the token its requests hold their
     /// intents for, and reply with its result or the unknown-command sentinel.
@@ -828,12 +867,25 @@ type DaemonRpcTarget
 
     /// Wait for all plugins to reach a terminal state with 1s stability confirmation.
     /// timeoutMs <= 0 means no CLIENT-imposed timeout — the daemon then applies its own
-    /// hard bound (`resolveVerdictDeadline`), so the wait is never unbounded: a wedged
-    /// plugin surfaces as a TimeoutException naming the still-running plugin.
+    /// bound, `resolveVerdictDeadline` with no plugin making progress, so a wedged plugin
+    /// surfaces as a TimeoutException naming the still-running plugin, and a slow run that is
+    /// still progressing is waited out.
     member this.WaitForComplete(timeoutMs: int) : Task<string> =
         // Plugin runs are the daemon's, shared by every waiter and the watcher: a dropped
         // client only stops waiting on them.
-        trackedWait "WaitForComplete" (fun _ ->
+        let bound =
+            if timeoutMs <= 0 then
+                WaitBound.WithoutProgress(ambientRpcDeadline ())
+            else
+                WaitBound.After(TimeSpan.FromMilliseconds(float timeoutMs))
+
+        // The seam's backstop follows the same rule as the wait it backs.
+        let extendedBy (deadline: TimeSpan) =
+            match bound with
+            | WaitBound.After _ -> TimeSpan.Zero
+            | WaitBound.WithoutProgress _ -> config.Host.LastProgressAt() + deadline - config.Host.AwakeNow()
+
+        trackedWaitExtended extendedBy "WaitForComplete" (fun _ ->
             task {
                 let statuses = config.Host.GetAllStatuses()
 
@@ -842,23 +894,17 @@ type DaemonRpcTarget
                     |> Map.toList
                     |> List.choose (fun (name, s) -> if Events.PluginStatus.isTerminal s then None else Some name)
 
-                let timeout =
-                    if timeoutMs <= 0 then
-                        ambientRpcDeadline ()
-                    else
-                        TimeSpan.FromMilliseconds(float timeoutMs)
-
                 // Logged as the bound actually applied: a client that imposes none still
                 // waits under the daemon's deadline, never without one.
                 match running with
                 | [] when statuses.IsEmpty ->
-                    Logging.info "rpc" $"WaitForComplete(bound %O{timeout}) called — no plugins registered"
-                | [] -> Logging.info "rpc" $"WaitForComplete(bound %O{timeout}) called — all plugins already terminal"
+                    Logging.info "rpc" $"WaitForComplete(bound %A{bound}) called — no plugins registered"
+                | [] -> Logging.info "rpc" $"WaitForComplete(bound %A{bound}) called — all plugins already terminal"
                 | plugins ->
                     let joined = plugins |> String.concat ", "
-                    Logging.info "rpc" $"WaitForComplete(bound %O{timeout}) called — waiting for: %s{joined}"
+                    Logging.info "rpc" $"WaitForComplete(bound %A{bound}) called — waiting for: %s{joined}"
 
-                do! config.WaitForAllTerminal(timeout)
+                do! config.WaitForAllTerminal bound
                 config.Host.PruneVanishedErrors(System.IO.File.Exists) |> ignore
                 Logging.info "rpc" "WaitForComplete() resolved"
                 return this.GetStatus()

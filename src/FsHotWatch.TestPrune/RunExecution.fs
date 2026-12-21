@@ -447,6 +447,10 @@ let internal executeTests
     // Where each step `beforeRun` runs is held while it runs: the plugin's subtasks, on
     // every path, so a wait or wedge inside the setup names the step it is on.
     (trackHookStep: HookStep.Tracker)
+    // Told each time a test host shows it is working or a project finishes, on every path
+    // (`PluginCtx.ReportProgress`): a force run's `ctx = None` would lose it, and the daemon
+    // would stop itself during a long one (FSHW-130).
+    (reportProgress: unit -> unit)
     (coveragePaths: (string -> CoveragePaths option) option)
     (coverageIngestFailed: CoverageIngestFailure -> unit)
     (afterRun: (TestResults -> unit) option)
@@ -655,6 +659,7 @@ let internal executeTests
 
         let projectLaunchEnv: ProjectLaunchEnv<'msg> =
             { Ctx = ctx
+              ReportProgress = reportProgress
               RepoRoot = repoRoot
               RunDir = runDir
               LaunchDeadline = launchDeadline

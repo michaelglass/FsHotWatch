@@ -211,7 +211,12 @@ let ``a plugin that ran through a sleep is not declared wedged`` () =
             bound
             (TimeSpan.FromMinutes 5.0)
             { Now = now ()
-              RunningPlugins = anchors.Read()
+              RunningPlugins =
+                anchors.Read()
+                |> List.map (fun (plugin, started) ->
+                    { Plugin = plugin
+                      StartedAt = started
+                      LastProgressAt = started })
               QueuedResults = []
               AnyBusy = true
               LastActivityAt = now () }
@@ -361,7 +366,7 @@ let ``no CLI surface ages a Running plugin on its own wall clock`` () =
     if counts <> allowed then
         Assert.Fail(
             $"Wall-clock ages of a Running plugin in the CLI changed. Found %A{counts}, allowed %A{allowed}. \
-              The CLI judges a Running plugin on the awake age the daemon sends (StatusView.runningAge), \
+              The CLI judges a Running plugin on the awake age the daemon sends (StatusView.runningClock), \
               never on its own wall clock against the daemon's start stamp."
         )
 

@@ -817,6 +817,27 @@ let processTree () : ProcessTree =
 /// `processTree`'s CPU reading alone.
 let treeCpu () : int -> float option = (processTree ()).Cpu
 
+/// The share of one core a host's tree must use over `CpuWindow` to count as working. An idle
+/// .NET host still wakes its timers and collects garbage, well under this.
+[<Literal>]
+let WorkingCoreShare = 0.05
+
+/// How long a stretch `WorkingCoreShare` is judged over, so one burst is not work.
+let CpuWindow = TimeSpan.FromMinutes 1.0
+
+/// Where the current `CpuWindow` began.
+type CpuMark = { MarkedAt: DateTime; CpuMs: float }
+
+/// Fold one CPU reading into the window that began at `mark`: the mark to carry on, and
+/// whether a window just ended in which the tree worked.
+let internal observeCpu (mark: CpuMark option) (at: DateTime) (cpuMs: float) : CpuMark * bool =
+    match mark with
+    | None -> { MarkedAt = at; CpuMs = cpuMs }, false
+    | Some mark when at - mark.MarkedAt < CpuWindow -> mark, false
+    | Some mark ->
+        { MarkedAt = at; CpuMs = cpuMs },
+        cpuMs - mark.CpuMs >= WorkingCoreShare * (at - mark.MarkedAt).TotalMilliseconds
+
 /// A profile being written. Opaque: `start` opens it, `finish` closes it.
 [<NoComparison; NoEquality>]
 type Recorder =
@@ -849,6 +870,9 @@ type Recorder =
             /// The host tree's resident size, read at each sample once the host spawned (`trackRss`).
             mutable ReadRss: (unit -> int64 option) option
             mutable ConsoleClosed: bool
+            /// Told of each sign that the host is working (`trackProgress`).
+            mutable OnProgress: unit -> unit
+            mutable CpuMark: CpuMark option
         }
 
 let private emit (r: Recorder) (line: Line) =
@@ -874,12 +898,12 @@ let private processesOf (r: Recorder) : int option =
             None
     | None -> None
 
-/// Take one sample now. A no-op after `finish`.
-let sampleNow (r: Recorder) : unit =
+/// Take one sample, stamped `at`. A no-op after `finish`.
+let internal sampleAt (r: Recorder) (at: DateTime) : unit =
     lock r.Gate (fun () ->
         if not r.Finished then
             let sample =
-                { At = DateTime.UtcNow
+                { At = at
                   Load1 = r.ReadLoad()
                   CpuMs = r.Pid |> Option.bind r.ReadCpu
                   // After `ReadCpu`, which takes the table reading this counts.
@@ -891,7 +915,19 @@ let sampleNow (r: Recorder) : unit =
                     | _ -> None }
 
             r.Samples <- sample :: r.Samples
-            emit r (Sampled sample))
+            emit r (Sampled sample)
+
+            match sample.CpuMs with
+            | Some cpu ->
+                let mark, worked = observeCpu r.CpuMark sample.At cpu
+                r.CpuMark <- Some mark
+
+                if worked then
+                    r.OnProgress()
+            | None -> ())
+
+/// `sampleAt` now.
+let sampleNow (r: Recorder) : unit = sampleAt r DateTime.UtcNow
 
 /// Open `<project>.profile.jsonl` in `runDir`, write its `start` line, and sample every
 /// `interval` (`Timeout.InfiniteTimeSpan`: only when `sampleNow` is called).
@@ -946,7 +982,9 @@ let start
           LongRunning = Map.empty
           ReadChildren = None
           ReadRss = None
-          ConsoleClosed = false }
+          ConsoleClosed = false
+          OnProgress = ignore
+          CpuMark = None }
 
     emit recorder (Start(project, DateTime.UtcNow, cores, timeoutSec, readLoad ()))
 
@@ -964,7 +1002,9 @@ let spawned (r: Recorder) (pid: int) : unit =
 
 let private takeLine (r: Recorder) (at: DateTime) (line: string) =
     match parseCompletion line with
-    | Some(_, name, ms) -> r.Completions <- (at, name, ms) :: r.Completions
+    | Some(_, name, ms) ->
+        r.Completions <- (at, name, ms) :: r.Completions
+        r.OnProgress()
     | None ->
         match parseLongRunning line with
         | Some(name, elapsed) -> r.LongRunning <- Map.add name (at.AddMilliseconds(float -elapsed)) r.LongRunning
@@ -1031,6 +1071,12 @@ let private consoleState (r: Recorder) : ClassTiming list * (string * DateTime) 
 /// (`ProcessTree.Children`).
 let trackChildren (r: Recorder) (read: unit -> ChildCommand list) : unit =
     lock r.Gate (fun () -> r.ReadChildren <- Some read)
+
+/// Call `notify` at each sign that the host is working (FSHW-130): a test result it printed, or
+/// a `CpuWindow` in which its process tree used `WorkingCoreShare` of a core. A host still
+/// reporting a test as long-running shows neither. `notify` must not block or throw.
+let trackProgress (r: Recorder) (notify: unit -> unit) : unit =
+    lock r.Gate (fun () -> r.OnProgress <- notify)
 
 /// At each sample after the spawn, also read the host tree's resident size (`ProcessTree.Rss`).
 let trackRss (r: Recorder) (read: unit -> int64 option) : unit =

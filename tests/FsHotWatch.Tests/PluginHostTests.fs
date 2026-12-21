@@ -953,7 +953,10 @@ let ``a verdict wait resolves on a host with no model, which cannot earn evidenc
     test <@ not host.WorkSnapshot.OffersEvidence @>
 
     let waitTask =
-        waitForVerdict host (TimeSpan.FromSeconds(1.0)) System.Threading.CancellationToken.None
+        waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(TimeSpan.FromSeconds(1.0)))
+            System.Threading.CancellationToken.None
 
     let resolvedCleanly =
         try

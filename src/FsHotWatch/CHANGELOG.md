@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- fix: the daemon no longer stops itself over a slow run that is still working. The wedge bound
+  (`FSHW_PLUGIN_WEDGE_SEC`, else 65 minutes) counts from a Running plugin's last progress (a finished subtask, a test
+  result, or its test host using CPU), not from its start. A plugin silent for the bound is still stopped and named,
+  now as `WEDGED: started …, no progress and no completion in …` (FSHW-130).
+- fix: a check's wait with no client timeout (`FSHW_VERDICT_DEADLINE_SEC`, else 60 minutes) counts from the last
+  progress any plugin made, and says `without progress` when it gives up. A client's own timeout still counts from the
+  call (FSHW-130).
+- feat: `PluginCtx.ReportProgress` says that a plugin's run made progress; `EndSubtask` and `EmitTestProgress` say it
+  themselves. The status reply carries `quietElapsedMs` beside `awakeElapsedMs` (FSHW-130).
+- feat!: `PluginHost.AwakeAgeOf` is replaced by `RunningClockOf`, and `RunningAwakeStarts` by `RunningStamps`;
+  `DaemonRpcConfig.WaitForAllTerminal` takes a `WaitBound`; `PluginWedge.classifyAge` is replaced by `classify`
+  (FSHW-130).
+
 ## 0.10.0-alpha.134 - 2026-12-19
 
 - fix: `check` no longer blocks until its hour-long bound when no plugin is `Running`, no work is owned and nothing has

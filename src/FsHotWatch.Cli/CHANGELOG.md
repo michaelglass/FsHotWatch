@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: `fshw status` and the verdict call a Running plugin wedged when it has made no progress for the wedge bound, not
+  when its run is older than the bound (FSHW-130).
+- feat!: `StatusView.Running` carries a `RunningClock` (age, and time since the last progress) instead of an age alone
+  (FSHW-130).
 - fix: `fshw stop` no longer answers `No daemon running` from its records alone. With nothing registered it now probes
   `.fshw/daemon.lock`: free, it says `No daemon is registered here` and names what it checked (exit 0); held by a
   process, it warns that the lock holder was NOT stopped and names `lsof .fshw/daemon.lock` (exit 1), where it used to

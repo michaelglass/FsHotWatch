@@ -304,8 +304,13 @@ type PluginCtx<'Msg> =
         StartSubtask: string -> string -> unit
         /// Update an existing subtask's label in-place. No-op if not started.
         UpdateSubtask: string -> string -> unit
-        /// End a named subtask. No-op if not started.
+        /// End a named subtask. No-op if not started. Counts as progress (`ReportProgress`).
         EndSubtask: string -> unit
+        /// Say that this plugin's run just made progress. The daemon stops itself over a
+        /// Running plugin that shows none for the wedge bound (`PluginWedge`). `EndSubtask` and
+        /// `EmitTestProgress` say it themselves; call it for work that neither shows, such as
+        /// a child process using CPU. Never call it on a timer alone: that hides a wedge.
+        ReportProgress: unit -> unit
         /// Append an activity log line. Also routes to Logging.info.
         Log: string -> unit
         /// Mark the next terminal transition as TimedOut with `reason`. The
@@ -886,6 +891,8 @@ type PluginHostServices =
         StartSubtask: PluginName -> string -> string -> unit
         UpdateSubtask: PluginName -> string -> string -> unit
         EndSubtask: PluginName -> string -> unit
+        /// See `PluginCtx.ReportProgress`.
+        ReportProgress: PluginName -> unit
         Log: PluginName -> string -> unit
         /// Set the outcome recorded on the next terminal transition. Lets a plugin
         /// flip the run's stored outcome (e.g. to TimedOut) without introducing a
@@ -1561,6 +1568,7 @@ let internal registerHandlerForOwner
           StartSubtask = fun key label -> services.StartSubtask handler.Name key label
           UpdateSubtask = fun key label -> services.UpdateSubtask handler.Name key label
           EndSubtask = fun key -> services.EndSubtask handler.Name key
+          ReportProgress = fun () -> services.ReportProgress handler.Name
           Log = fun msg -> services.Log handler.Name msg
           CompleteWithTimeout = fun reason -> services.SetNextTerminalOutcome handler.Name (TimedOut reason)
           RunExclusive = runExclusive event

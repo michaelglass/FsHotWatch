@@ -98,17 +98,17 @@ let private isTimedOut (parsed: ParsedPluginStatus) : bool =
 /// Wedge classification for a Running plugin — the SAME ambient bound and the SAME
 /// words as the daemon-side monitor, so `fshw status` and the daemon log can never
 /// disagree about a wedge. Past the bound a plugin is never rendered as merely
-/// "running". Judged on the daemon's awake age (`StatusView.runningAge`), so a plugin still
+/// "running". Judged on the daemon's awake age (`StatusView.runningClock`), so a plugin still
 /// running after a sleep of the box is not WEDGED (AUTOMATION-1489).
 let private runningWedge
     (now: DateTime)
     (since: DateTime)
-    (awake: TimeSpan option)
+    (awake: FsHotWatch.PluginHost.RunningClock option)
     : FsHotWatch.PluginWedge.RunningHealth =
-    FsHotWatch.PluginWedge.classifyAge
+    FsHotWatch.PluginWedge.classify
         (FsHotWatch.PluginWedge.ambientBound ())
         since
-        (StatusView.runningAge now since awake)
+        (StatusView.runningClock now since awake)
 
 /// The one wedged status line body (name-independent part), local-time clock
 /// to match the renderer's other timestamps.
@@ -500,7 +500,8 @@ module private Agent =
             // and the daemon log — no inference from a missing field.
             let body =
                 match parsed.Status with
-                | StatusView.Running(since, awake) -> wedgedBody since (StatusView.runningAge now since awake)
+                | StatusView.Running(since, awake) ->
+                    wedgedBody since (StatusView.runningClock now since awake).QuietFor
                 | _ -> "WEDGED"
 
             $"%s{name}: %s{tokenOf state} summary=\"%s{escapeSummary body}\""

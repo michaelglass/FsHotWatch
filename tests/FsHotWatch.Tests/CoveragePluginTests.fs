@@ -1016,6 +1016,7 @@ let private stubCoverageCtx
       StartSubtask = fun _ _ -> ()
       UpdateSubtask = fun _ _ -> ()
       EndSubtask = ignore
+      ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
       RunExclusive = claim

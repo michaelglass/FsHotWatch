@@ -181,6 +181,7 @@ let internal commandForceRunWith
                         (compileInputsOf ctx)
                         beforeRun
                         (HookStep.asSubtasks ctx.StartSubtask ctx.EndSubtask)
+                        ctx.ReportProgress
                         coveragePaths
                         (coverageIngestFailed ctx)
                         afterRun

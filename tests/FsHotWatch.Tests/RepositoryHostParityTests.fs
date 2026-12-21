@@ -256,7 +256,7 @@ let private drive
     =
     let settle () =
         HangEvidence.onExpiry evidenceHome "settle" (fun () -> [ root ]) (fun () ->
-            (config.WaitForAllTerminal(TimeSpan.FromMinutes 3.0)).Wait())
+            (config.WaitForAllTerminal(Ipc.WaitBound.After(TimeSpan.FromMinutes 3.0))).Wait())
 
     let mutable seen = 0
 
@@ -671,7 +671,7 @@ let private runHostedBesideASibling (root: string) =
     test <@ waitUntilTrue (fun () -> siblingSession.Daemon.GetScanGeneration() > 0L) 300000 @>
 
     HangEvidence.onExpiry evidenceHome "sibling-settle" (fun () -> [ sibling; root ]) (fun () ->
-        (siblingConfig.WaitForAllTerminal(TimeSpan.FromMinutes 3.0)).Wait())
+        (siblingConfig.WaitForAllTerminal(Ipc.WaitBound.After(TimeSpan.FromMinutes 3.0))).Wait())
 
     // Sharing is exercised, not merely configured: before the observed session starts,
     // the store it will read already holds the sibling's lint results. The parity

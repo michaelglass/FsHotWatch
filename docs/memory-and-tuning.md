@@ -323,6 +323,18 @@ default when it starts. A process embedding fshw that has SIGINT ignored gets no
 side log at all, and the overrun report says why, instead of waiting out a grace
 no build can answer.
 
+## When the daemon stops itself
+
+A daemon stops itself, and names the plugin, when a Running plugin has made no progress for the
+wedge bound: `FSHW_PLUGIN_WEDGE_SEC`, else `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) plus five
+minutes. Progress is a finished subtask, a test result, or a minute in which a test host's
+process tree used at least 5% of a core. A run that keeps progressing is never stopped for its
+age. A `check` waits under the same rule: it gives up once no plugin has made progress for
+`FSHW_VERDICT_DEADLINE_SEC`.
+
+Neither is a cap on a progressing run. A test host that spins forever uses CPU, so what ends it
+is its project's `timeoutSec` (above).
+
 ## Wedge diagnostics
 
 If an op does overrun, the daemon is **diagnosable** instead of a black box:

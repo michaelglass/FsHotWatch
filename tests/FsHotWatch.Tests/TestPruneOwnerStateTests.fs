@@ -49,6 +49,7 @@ let private recordingCtx () : PluginCtx<TestPruneMsg> =
       StartSubtask = fun _ _ -> ()
       UpdateSubtask = fun _ _ -> ()
       EndSubtask = ignore
+      ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
       RunExclusive = fun _ _ -> Claimed

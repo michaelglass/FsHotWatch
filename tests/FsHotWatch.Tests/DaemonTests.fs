@@ -4993,7 +4993,7 @@ let ``verdict admission waits while the real loader seam is between clear and co
                     (fun _ ->
                         ordinaryWaitCalled <- true
                         System.Threading.Tasks.Task.FromResult(()))
-                    (TimeSpan.FromHours(1.0))
+                    (Ipc.WaitBound.After(TimeSpan.FromHours 1.0))
 
             verdictWait <- Some runningVerdictWait
             test <@ not runningVerdictWait.IsCompleted @>
@@ -5143,7 +5143,7 @@ let ``verdict admission restarts when discovery begins after the host wait start
                 (fun _ ->
                     hostWaitEntered.Set()
                     hostWaitCompletion.Task)
-                (TimeSpan.FromHours(1.0))
+                (Ipc.WaitBound.After(TimeSpan.FromHours 1.0))
 
         let mutable rediscovery: System.Threading.Tasks.Task option = None
 
@@ -5227,7 +5227,7 @@ let ``verdict wait fails immediately when total discovery failed`` () =
             (fun _ ->
                 ordinaryWaitCalled <- true
                 System.Threading.Tasks.Task.FromResult(()))
-            (TimeSpan.FromHours(1.0))
+            (Ipc.WaitBound.After(TimeSpan.FromHours 1.0))
 
     let ex =
         Assert.Throws<System.InvalidOperationException>(fun () -> task.GetAwaiter().GetResult())
@@ -5237,20 +5237,20 @@ let ``verdict wait fails immediately when total discovery failed`` () =
 
 [<Fact(Timeout = 15000)>]
 let ``verdict wait uses the ordinary host wait when discovery loaded projects`` () =
-    let mutable observedTimeout = TimeSpan.Zero
-    let expected = TimeSpan.FromSeconds(37.0)
+    let mutable observed = None
+    let expected = Ipc.WaitBound.WithoutProgress(TimeSpan.FromSeconds 37.0)
 
     let task =
         waitForVerdictUnlessDiscoveryFailed
             (fun () -> System.Threading.Tasks.Task.FromResult({ Generation = 1L; Failure = None }))
-            (fun timeout ->
-                observedTimeout <- timeout
+            (fun bound ->
+                observed <- Some bound
                 System.Threading.Tasks.Task.FromResult(()))
             expected
 
     task.GetAwaiter().GetResult()
 
-    test <@ observedTimeout = expected @>
+    test <@ observed = Some expected @>
 
 // ============================================================================
 // isTruthyEnv tests
@@ -8005,7 +8005,7 @@ let private suspectEntry: ErrorLedger.ErrorEntry =
 
 /// The settle a `check` grades after, with a bound fit for a test.
 let private settleForVerdict (daemon: Daemon) =
-    daemon.SettleForVerdict(TimeSpan.FromSeconds 30.0, CancellationToken.None).Wait()
+    daemon.SettleForVerdict(Ipc.WaitBound.After(TimeSpan.FromSeconds 30.0), CancellationToken.None).Wait()
 
 let private suspectEntries (daemon: Daemon) =
     daemon.Host.GetErrorsByPlugin(PluginActivity.FcsInternalPluginName)

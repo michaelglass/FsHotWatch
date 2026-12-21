@@ -638,8 +638,8 @@ type internal DiscoveryAdmission =
 
 let internal waitForVerdictUnlessDiscoveryFailed
     (discoveryAdmission: unit -> Task<DiscoveryAdmission>)
-    (waitForVerdict: TimeSpan -> Task<unit>)
-    (timeout: TimeSpan)
+    (waitForVerdict: Ipc.WaitBound -> Task<unit>)
+    (bound: Ipc.WaitBound)
     : Task<unit> =
     task {
         let failIfNeeded admission =
@@ -653,7 +653,7 @@ let internal waitForVerdictUnlessDiscoveryFailed
         let mutable settled = false
 
         while not settled do
-            do! waitForVerdict timeout
+            do! waitForVerdict bound
             let! afterWait = discoveryAdmission ()
             failIfNeeded afterWait
 
@@ -3367,7 +3367,7 @@ let private waitCoreWith
     // (AUTOMATION-1488).
     (stallClock: unit -> System.DateTime)
     (host: PluginHost)
-    (timeout: System.TimeSpan)
+    (bound: Ipc.WaitBound)
     (stallThreshold: System.TimeSpan)
     (ct: CancellationToken)
     : Task<unit> =
@@ -3377,13 +3377,15 @@ let private waitCoreWith
     // be "seen" by the deadline and log reads alone (AUTOMATION-1646).
     let started = stallClock ()
 
-    // TimeSpan.MaxValue signals "no timeout"; adding it to a time overflows, so skip
-    // deadline computation entirely in that case and rely on the MaxValue guard in loop.
-    let deadline =
-        if timeout = System.TimeSpan.MaxValue then
-            System.DateTime.MaxValue
-        else
-            started + timeout
+    // Why the wait gives up at `now`, or `None` to keep waiting. Compared as a duration:
+    // `TimeSpan.MaxValue` signals "no timeout", and adding it to a time overflows.
+    let expired (now: System.DateTime) : string option =
+        match bound with
+        | Ipc.WaitBound.After timeout when now - started >= timeout -> Some $"timed out after %O{timeout}"
+        | Ipc.WaitBound.WithoutProgress timeout when now - max started (host.LastProgressAt()) >= timeout ->
+            Some $"timed out after %O{timeout} without progress"
+        | Ipc.WaitBound.After _
+        | Ipc.WaitBound.WithoutProgress _ -> None
 
     let mutable lastLogTime = started
 
@@ -3652,10 +3654,9 @@ let private waitCoreWith
             let now = stallClock ()
             checkForWedgedPlugin now
 
-            if timeout <> System.TimeSpan.MaxValue && now >= deadline then
-                let detail = formatTimeoutDetail ()
-
-                raise (System.TimeoutException($"WaitForComplete timed out after %O{timeout} — %s{detail}"))
+            match expired now with
+            | Some why -> raise (System.TimeoutException($"WaitForComplete %s{why} — %s{formatTimeoutDetail ()}"))
+            | None -> ()
 
             if allPluginsAtRest () then
                 return ()
@@ -3687,7 +3688,7 @@ let internal waitForAllTerminalCoreOn
     (stallThreshold: System.TimeSpan)
     (ct: CancellationToken)
     : Task<unit> =
-    waitCoreWith Settled stallClock host timeout stallThreshold ct
+    waitCoreWith Settled stallClock host (Ipc.WaitBound.After timeout) stallThreshold ct
 
 /// `waitForAllTerminalCoreOn` with the wedge detector on real time.
 let internal waitForAllTerminalCore
@@ -3715,7 +3716,7 @@ let internal waitForAllTerminal (host: PluginHost) (timeout: System.TimeSpan) (c
 let internal waitForEvidenceCore
     (clock: unit -> System.DateTime)
     (host: PluginHost)
-    (timeout: System.TimeSpan)
+    (bound: Ipc.WaitBound)
     (stallThreshold: System.TimeSpan)
     (evidenceGrace: System.TimeSpan)
     (ct: CancellationToken)
@@ -3731,11 +3732,11 @@ let internal waitForEvidenceCore
     task {
         use _observation = host.WorkStore.Observe()
 
-        return! waitCoreWith (EvidenceWithin evidenceGrace) clock host timeout stallThreshold ct
+        return! waitCoreWith (EvidenceWithin evidenceGrace) clock host bound stallThreshold ct
     }
 
-let internal waitForVerdict (host: PluginHost) (timeout: System.TimeSpan) (ct: CancellationToken) : Task<unit> =
-    waitForEvidenceCore HostClock.awakeUtc host timeout waitForAllTerminalBusyStallThreshold verdictEvidenceGrace ct
+let internal waitForVerdict (host: PluginHost) (bound: Ipc.WaitBound) (ct: CancellationToken) : Task<unit> =
+    waitForEvidenceCore HostClock.awakeUtc host bound waitForAllTerminalBusyStallThreshold verdictEvidenceGrace ct
 
 /// Wait for a single named plugin to leave Running. Returns immediately if the
 /// plugin is not registered or is already terminal. Polling-based; bounded by
@@ -4226,13 +4227,13 @@ type Daemon
 
     /// The wait a `check` grades after: settle, re-check suspect answers once for this
     /// tree, and settle again when it did.
-    member internal this.SettleForVerdict(timeout: TimeSpan, ct: CancellationToken) : Task<unit> =
+    member internal this.SettleForVerdict(bound: Ipc.WaitBound, ct: CancellationToken) : Task<unit> =
         task {
             let settleNow () =
                 waitForVerdictUnlessDiscoveryFailed
                     this.WaitForDiscoveryAdmission
-                    (fun timeout -> waitForVerdict host timeout ct)
-                    timeout
+                    (fun bound -> waitForVerdict host bound ct)
+                    bound
 
             do! settleNow ()
 
@@ -4482,7 +4483,7 @@ type Daemon
                       //
                       // A check that settles holding suspect answers re-checks them once
                       // for this tree before it is graded (`SettleForVerdict`).
-                      WaitForAllTerminal = fun timeout -> this.SettleForVerdict(timeout, cts.Token)
+                      WaitForAllTerminal = fun bound -> this.SettleForVerdict(bound, cts.Token)
                       // A reader's wait (`fshw findings`): settle, nothing else.
                       WaitForRest = fun timeout -> waitForAllTerminal host timeout cts.Token
                       WorkQuietFor =
@@ -4640,8 +4641,8 @@ type Daemon
                           Log = Logging.warn "heartbeat"
                           Cadence = Heartbeat.DefaultCadence }
 
-                // Plugin-wedge monitor. A plugin that reported Running and posts no
-                // completion past the bound is wedged. The monitor logs escalating
+                // Plugin-wedge monitor. A plugin that reported Running and neither completes
+                // nor makes progress for the bound is wedged (FSHW-130). The monitor logs escalating
                 // "still running … (no completion posted)" lines every 5 min so a
                 // silent log is not mistaken for a healthy idle daemon; past the
                 // bound it names the wedge, writes the last-wedge breadcrumb (the
@@ -4650,7 +4651,7 @@ type Daemon
                 // children are reaped and SQLite is never killed mid-write. The
                 // bound sits above the verdict deadline plus grace, so a client
                 // blocked on WaitForComplete gets its own more specific
-                // TimeoutException first and a healthy long run is never restarted.
+                // TimeoutException first. A long run that still progresses is never restarted.
                 // Every age the monitor judges is awake time (AUTOMATION-1488): its clock is
                 // `HostClock.awakeUtc`, the clock `LastActivityAt` and the host's Running stamps
                 // are taken on, so a box that slept through a run is not restarted as wedged

@@ -6,6 +6,7 @@ open System.Text.Json
 open FsHotWatch
 open FsHotWatch.Events
 open FsHotWatch.ErrorLedger
+open FsHotWatch.PluginHost
 open FsHotWatch.Cli.RunOnceOutput
 open FsHotWatch.TestPrune
 
@@ -669,16 +670,16 @@ let private tryParseUtcOr (fallback: DateTime) (s: string) : DateTime =
     | Some dt -> dt
     | None -> fallback
 
-/// The `awakeElapsedMs` of a `running` status: how long the run has gone on in the
-/// daemon's awake time (AUTOMATION-1489). `Ok None` when it is absent or `null` (an older
+/// One millisecond count of a `running` status, `awakeElapsedMs` or `quietElapsedMs`, taken in
+/// the daemon's awake time (AUTOMATION-1489). `Ok None` when it is absent or `null` (an older
 /// daemon, or one holding no stamp for this run), and the CLI then judges the wedge on the
-/// wall age (`StatusView.runningAge`). `Error` when it is there and is not a whole,
+/// wall age (`StatusView.runningClock`). `Error` when it is there and is not a whole,
 /// non-negative count of milliseconds: a value this build cannot read is not a young run.
-let private readAwakeAge (el: JsonElement) : Result<TimeSpan option, string> =
+let private readAwakeMs (field: string) (el: JsonElement) : Result<TimeSpan option, string> =
     let unreadable =
-        Result.Error "a `running` status whose `awakeElapsedMs` is not a whole, non-negative count of milliseconds"
+        Result.Error $"a `running` status whose `%s{field}` is not a whole, non-negative count of milliseconds"
 
-    match el.TryGetProperty "awakeElapsedMs" with
+    match el.TryGetProperty field with
     | false, _ -> Ok None
     | true, v when v.ValueKind = JsonValueKind.Null -> Ok None
     | true, v when v.ValueKind = JsonValueKind.Number ->
@@ -687,13 +688,27 @@ let private readAwakeAge (el: JsonElement) : Result<TimeSpan option, string> =
         | _ -> unreadable
     | true, _ -> unreadable
 
+/// The clock of a `running` status. A daemon that sent an age and no quiet time reported no
+/// progress, so the whole age is its silence.
+let private readRunningClock (el: JsonElement) : Result<RunningClock option, string> =
+    match readAwakeMs "awakeElapsedMs" el, readAwakeMs "quietElapsedMs" el with
+    | Result.Error why, _
+    | _, Result.Error why -> Result.Error why
+    | Ok None, Ok _ -> Ok None
+    | Ok(Some age), Ok quiet ->
+        Ok(
+            Some
+                { Age = age
+                  QuietFor = Option.defaultValue age quiet }
+        )
+
 /// Parse a tagged status object, e.g. {"tag":"running","since":"..."}, into the CLI-side
 /// `StatusView`. TOTAL — every way of not understanding the element is a
 /// `StatusView.Unreadable` carrying WHY, never a silent `Idle` and never a drop from the
 /// map (which would hide that plugin from every reader of the map).
 /// The verdict travels in `lastRun`, not here.
 ///
-/// The `running` arm bites hardest: `since` and `awakeElapsedMs` are the ONLY inputs to
+/// The `running` arm bites hardest: `since` and the clock are the ONLY inputs to
 /// the wedge classifier (`pluginOutcomeOf` fires it on `StatusView.Running` and nowhere
 /// else), so an unparseable `since` or awake age must read as unreadable rather than idle
 /// or young — otherwise a WEDGED plugin becomes an idle one and wedge detection is
@@ -710,8 +725,8 @@ let parseTaggedStatus (el: JsonElement) : StatusView =
         | Some "running" ->
             match Json.tryString el "since" |> Option.bind tryParseUtcOpt with
             | Some since ->
-                match readAwakeAge el with
-                | Ok awake -> StatusView.Running(since, awake)
+                match readRunningClock el with
+                | Ok clock -> StatusView.Running(since, clock)
                 | Result.Error why -> unreadable why
             | None -> unreadable "a `running` status with no readable `since` — the wedge bound cannot be applied to it"
         | Some "completed" ->

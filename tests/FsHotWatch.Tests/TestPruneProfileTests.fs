@@ -8,6 +8,7 @@ open System.Text.Json
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.PluginHost
+open FsHotWatch.PluginActivity
 open FsHotWatch.TestPrune
 open FsHotWatch.TestPrune.PluginRuns
 open FsHotWatch.TestPrune.PluginFold
@@ -106,6 +107,53 @@ let ``a passing project's profile ends passed`` () =
                 | Profile.End(_, _, _, _, "passed") -> true
                 | _ -> false)
         @>
+
+// A forced run (`run-tests`, what `confirm` escalates to) launches with no plugin context, and
+// must still say it is progressing, or the daemon stops itself during a long one (FSHW-130).
+[<Fact(Timeout = 120_000)>]
+let ``a forced run reports progress for a test result while its host is still running`` () =
+    let root = isolatedRoot ()
+    let release = Path.Combine(root, "release")
+    let clock = FakeClock.ManualClock()
+
+    let host =
+        PluginHost(Unchecked.defaultof<_>, root, awakeNow = FsHotWatch.HostClock.awakeUtcOn clock.Clock)
+
+    let config =
+        project
+            $"-c \"until [ -e '%s{release}.1' ]; do sleep 0.05; done; echo 'passed A.B.one (4ms)'; until [ -e '%s{release}.2' ]; do sleep 0.05; done\""
+            None
+
+    host.RegisterHandler(create ":memory:" root (Some [ config ]) None None None None [])
+    let run = host.RunCommand("run-tests", [| "{}" |]) |> Async.StartAsTask
+
+    let quiet () =
+        match host.GetStatus TestPrunePluginName with
+        | Some(FsHotWatch.Events.Running since) ->
+            host.RunningClockOf(TestPrunePluginName, since) |> Option.map _.QuietFor
+        | _ -> None
+
+    let hour = System.TimeSpan.FromHours 1.0
+
+    let hostSpawned () =
+        Directory.Exists(FsHotWatch.Ctrf.reportsDir root)
+        && Directory.GetDirectories(FsHotWatch.Ctrf.reportsDir root)
+           |> Array.exists (fun dir ->
+               Profile.read (Profile.pathIn dir config.Project)
+               |> List.exists (function
+                   | Profile.Spawn _ -> true
+                   | _ -> false))
+
+    try
+        waitUntilOr "the forced run's host to start" hostSpawned HangWaitMs
+        clock.Advance hour
+        test <@ quiet () = Some hour @>
+        File.WriteAllText(release + ".1", "")
+        waitUntilOr "the test result to count as progress" (fun () -> quiet () = Some System.TimeSpan.Zero) HangWaitMs
+    finally
+        File.WriteAllText(release + ".1", "")
+        File.WriteAllText(release + ".2", "")
+        run.Wait HangWaitMs |> ignore
 
 let private classLines (lines: Profile.Line list) =
     lines

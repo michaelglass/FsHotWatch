@@ -22,7 +22,7 @@ let private parsedFor (host: PluginHost) (name: string) : ParsedPluginStatus =
     let status =
         host.GetStatus(name)
         |> Option.defaultValue Idle
-        |> StatusView.ofPluginStatus (fun since -> host.AwakeAgeOf(name, since))
+        |> StatusView.ofPluginStatus (fun since -> host.RunningClockOf(name, since))
 
     let lastRun = host.GetHistory(name) |> List.tryHead
 

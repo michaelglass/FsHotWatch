@@ -232,6 +232,7 @@ let private fixture (checkSkip: CheckSkip option) =
           StartSubtask = fun _ _ -> ()
           UpdateSubtask = fun _ _ -> ()
           EndSubtask = ignore
+          ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
           RunExclusive = fun _ _ -> Claimed

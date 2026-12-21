@@ -26,6 +26,9 @@ open FsHotWatch.Tests.FakeClock
 
 let private bound = PluginWedge.ambientBound ()
 
+/// A run that has reported no progress since it started, `age` ago.
+let private silentFor (age: TimeSpan) : PluginHost.RunningClock = { Age = age; QuietFor = age }
+
 let private stripAnsi (s: string) =
     Regex.Replace(s, "\x1b\\[[0-9;]*[A-Za-z]", "")
 
@@ -155,7 +158,7 @@ let ``the status reply carries a Running plugin's awake age, so a sleep does not
     clock.AdvanceSeconds 90.0
 
     let reply, parsed = replyOf host
-    test <@ parsed.Status = StatusView.Running(Origin, Some(TimeSpan.FromSeconds 90.0)) @>
+    test <@ parsed.Status = StatusView.Running(Origin, Some(silentFor (TimeSpan.FromSeconds 90.0))) @>
     test <@ outcomeAt (clock.WallNow()) reply = Some Verdict.PluginOutcome.Running @>
     test <@ lineAt Agent (clock.WallNow()) reply = "build: running" @>
 
@@ -184,7 +187,7 @@ let ``the run-once path carries the host's awake age too`` () =
     clock.AdvanceSeconds 90.0
 
     let parsed = (snapshotHost host (host.GetAllStatuses())).["build"]
-    test <@ parsed.Status = StatusView.Running(Origin, Some(TimeSpan.FromSeconds 90.0)) @>
+    test <@ parsed.Status = StatusView.Running(Origin, Some(silentFor (TimeSpan.FromSeconds 90.0))) @>
     test <@ Verdict.pluginOutcomeOf true (clock.WallNow()) parsed = Some Verdict.PluginOutcome.Running @>
 
 // --- a reply that cannot be read ---
@@ -259,7 +262,7 @@ let ``a Running reported again with the same since keeps its age, so re-reportin
     reportAndAwait ()
     test <@ host.RunningAwakeAge "build" = Some(TimeSpan.FromHours 1.0) @>
     // A `since` that is not the plugin's current interval has no age.
-    test <@ host.AwakeAgeOf("build", Origin + TimeSpan.FromDays 1.0) = None @>
+    test <@ host.RunningClockOf("build", Origin + TimeSpan.FromDays 1.0) = None @>
 
 // --- the daemon's own wedge monitor reads the same age ---
 
@@ -282,12 +285,13 @@ let ``the wedge monitor and fshw status judge one awake age, with no lag between
     let judge () =
         let monitorAge =
             match running () with
-            | [ "build", started ] -> now () - started
+            | [ { Plugin = "build"
+                  LastProgressAt = at } ] -> now () - at
             | other -> failwith $"%A{other}"
 
         let statusAge =
             match (snd (replyOf host)).Status with
-            | StatusView.Running(_, Some age) -> age
+            | StatusView.Running(_, Some clock) -> clock.QuietFor
             | other -> failwith $"%A{other}"
 
         let monitorDeclares =
@@ -307,7 +311,7 @@ let ``the wedge monitor and fshw status judge one awake age, with no lag between
                 | _ -> false)
 
         let statusSays =
-            match PluginWedge.classifyAge wedgeBound Origin statusAge with
+            match PluginWedge.classify wedgeBound Origin (silentFor statusAge) with
             | PluginWedge.RunningHealth.Wedged _ -> true
             | PluginWedge.RunningHealth.StillRunning _ -> false
 
@@ -328,3 +332,134 @@ let ``the wedge monitor and fshw status judge one awake age, with no lag between
 
     clock.Advance(TimeSpan.FromMilliseconds 1.0)
     test <@ judge () = (wedgeBound, wedgeBound, true, true) @>
+
+// --- progress (FSHW-130) ---
+
+/// The monitor's reading and the status reply's, for `build` on `clock`.
+let private wedgedBy (host: PluginHost.PluginHost) (now: unit -> DateTime) (clock: ManualClock) (wedgeBound: TimeSpan) =
+    let monitor =
+        PluginWedge.decideTick
+            wedgeBound
+            wedgeBound
+            (TimeSpan.FromMinutes 5.0)
+            { Now = now ()
+              RunningPlugins = PluginWedge.monitoredRunning host ()
+              QueuedResults = []
+              AnyBusy = true
+              LastActivityAt = now () }
+            Map.empty
+        |> fst
+        |> List.exists (function
+            | PluginWedge.TickAction.DeclareWedged("build", _, _) -> true
+            | _ -> false)
+
+    let reply, _ = replyOf host
+    monitor, outcomeAt (clock.WallNow()) reply = Some Verdict.PluginOutcome.Wedged
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a plugin that keeps reporting progress past the bound is not wedged, and one that goes silent is at the bound``
+    ()
+    =
+    let clock = ManualClock()
+    let now = HostClock.awakeUtcOn clock.Clock
+    let host = hostOnWith now clock
+    startRun host clock
+
+    // Three bounds' worth of running, never silent for a whole one.
+    for _ in 1..4 do
+        clock.Advance(bound * 0.75)
+        test <@ wedgedBy host now clock bound = (false, false) @>
+        host.NoteProgress "build"
+
+    test <@ host.RunningAwakeAge "build" = Some(bound * 3.0) @>
+
+    // Silent from here: spared to the last millisecond, then named by both readers.
+    clock.Advance(bound - TimeSpan.FromMilliseconds 1.0)
+    test <@ wedgedBy host now clock bound = (false, false) @>
+    clock.Advance(TimeSpan.FromMilliseconds 1.0)
+    test <@ wedgedBy host now clock bound = (true, true) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``another plugin's progress does not spare a silent one`` () =
+    let clock = ManualClock()
+    let now = HostClock.awakeUtcOn clock.Clock
+    let host = hostOnWith now clock
+    startRun host clock
+    clock.Advance bound
+    host.NoteProgress "lint"
+    test <@ wedgedBy host now clock bound = (true, true) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a finished subtask, a test result and a reported progress each count as a plugin's progress`` () =
+    let signals: (string * (PluginCtx<unit> -> unit)) list =
+        [ "finished subtask",
+          fun ctx ->
+              ctx.StartSubtask "Unit.Tests" "testing Unit.Tests"
+              ctx.EndSubtask "Unit.Tests"
+          "test result",
+          fun ctx ->
+              ctx.EmitTestProgress
+                  { RunId = Guid.NewGuid()
+                    NewResults = Map.empty }
+          "reported progress", (fun ctx -> ctx.ReportProgress()) ]
+
+    for name, signal in signals do
+        let clock = ManualClock()
+
+        let host =
+            PluginHost.PluginHost(Unchecked.defaultof<_>, "/tmp", awakeNow = HostClock.awakeUtcOn clock.Clock)
+
+        host.RegisterHandler(
+            { Name = PluginName.create "build"
+              Init = ()
+              Update =
+                fun ctx state event ->
+                    async {
+                        match event with
+                        | FileChanged _ -> ctx.ReportStatus(Running(since = Origin))
+                        | BuildCompleted _ -> signal ctx
+                        | _ -> ()
+
+                        return state
+                    }
+              Commands = []
+              Subscriptions = Set.ofList [ SubscribeFileChanged; SubscribeBuildCompleted ]
+              PrepareCommit = None
+              CacheKey = None
+              Teardown = None }
+        )
+
+        startRun host clock
+        clock.Advance(TimeSpan.FromHours 1.0)
+
+        let quiet () =
+            host.RunningClockOf("build", Origin) |> Option.map _.QuietFor
+
+        test <@ (name, quiet ()) = (name, Some(TimeSpan.FromHours 1.0)) @>
+        host.EmitBuildCompleted BuildSucceeded
+        waitUntilOr $"%s{name} to reset the quiet time" (fun () -> quiet () = Some TimeSpan.Zero) HangWaitMs
+        test <@ host.RunningAwakeAge "build" = Some(TimeSpan.FromHours 1.0) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a quiet time that cannot be read makes the status unreadable, and a missing one is the run's whole age`` () =
+    let reply (quiet: string) =
+        $"""{{"build":{{"status":{{"tag":"running","since":"%s{Origin.ToString "O"}","awakeElapsedMs":90000%s{quiet}}},"subtasks":[],"activityTail":[],"lastRun":null,"diagnostics":{{"errors":0,"warnings":0}}}}}}"""
+
+    let statusOf quiet =
+        (parseStatuses (reply quiet)).["build"].Status
+
+    match statusOf ""","quietElapsedMs":-1""" with
+    | StatusView.Unreadable reason -> test <@ reason.Contains "quietElapsedMs" @>
+    | other -> failwith $"expected Unreadable, got %A{other}"
+
+    test <@ statusOf "" = StatusView.Running(Origin, Some(silentFor (TimeSpan.FromSeconds 90.0))) @>
+
+    test
+        <@
+            statusOf ""","quietElapsedMs":2000""" = StatusView.Running(
+                Origin,
+                Some
+                    { Age = TimeSpan.FromSeconds 90.0
+                      QuietFor = TimeSpan.FromSeconds 2.0 }
+            )
+        @>

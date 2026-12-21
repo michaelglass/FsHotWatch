@@ -34,6 +34,7 @@ let private makeRecordingCtx () =
           StartSubtask = fun k l -> calls.Add(sprintf "Start %s:%s" k l)
           UpdateSubtask = fun k l -> calls.Add(sprintf "Update %s:%s" k l)
           EndSubtask = fun k -> calls.Add(sprintf "End %s" k)
+          ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun r -> calls.Add(sprintf "Timeout %s" r)
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed

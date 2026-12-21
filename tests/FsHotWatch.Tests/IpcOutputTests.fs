@@ -3227,7 +3227,10 @@ let ``a verdict wait that RESOLVES on a no-model host still exits 2 with a named
         // Half one: no model was ever observed, and the wait resolves rather than blocking.
         test <@ host.WorkSnapshot.ProjectModel = FsHotWatch.ProjectModel.Observation.Unobserved @>
 
-        FsHotWatch.Daemon.waitForVerdict host (System.TimeSpan.FromSeconds 5.0) System.Threading.CancellationToken.None
+        FsHotWatch.Daemon.waitForVerdict
+            host
+            (FsHotWatch.Ipc.WaitBound.After(System.TimeSpan.FromSeconds 5.0))
+            System.Threading.CancellationToken.None
         |> fun waiting -> waiting.GetAwaiter().GetResult()
 
         // Half two: grading that same reading is exit 2 with the cause in words, not a

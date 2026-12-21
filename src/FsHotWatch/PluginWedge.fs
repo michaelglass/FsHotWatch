@@ -4,8 +4,11 @@ open System
 open System.IO
 open FsHotWatch.Logging
 
-/// Plugin wedge detection: a plugin that reported `Running` and posts no completion
-/// past a bound is by definition wedged.
+/// Plugin wedge detection: a plugin that reported `Running` and has neither completed nor
+/// made progress for a bound is by definition wedged. Progress is a finished subtask, a test
+/// result, or a test host using CPU (`PluginHost.NoteProgress`), so a slow run that is still
+/// working is never stopped for its age (FSHW-130). There is no cap on a progressing run
+/// here: each test host has its own timeout.
 ///   1. Report — `fshw status` and the daemon log both use `wedgedText`. Under the
 ///      bound the verdict is "still running … (no completion posted)": the detector
 ///      cannot yet tell, and never claims healthy by default.
@@ -14,8 +17,7 @@ open FsHotWatch.Logging
 ///      so tracked child processes are reaped and SQLite is never killed mid-write).
 ///      The next fshw command starts a fresh daemon and prints the breadcrumb.
 ///   3. Don't over-correct — the bound sits above the verdict deadline (the longest
-///      legitimately-bounded wait in the system) plus grace, so a healthy daemon's
-///      warm FCS cache is not discarded for a long-but-live run, and a client blocked
+///      a client waits without seeing progress) plus grace, so a client blocked
 ///      on `WaitForComplete` gets its own more specific TimeoutException first.
 ///
 /// Format elapsed as "5m 3s" / "45s" / "1h 12m". Daemon.formatElapsed delegates here
@@ -77,29 +79,30 @@ let ambientBound () : TimeSpan =
 type RunningHealth =
     /// Under the bound: running, no completion posted — cannot tell yet.
     | StillRunning of elapsed: TimeSpan
-    /// Past the bound: by definition wedged.
-    | Wedged of since: DateTime * elapsed: TimeSpan
+    /// No progress for the bound: by definition wedged.
+    | Wedged of since: DateTime * quietFor: TimeSpan
 
-/// Classify one Running plugin that started at `since` and has run for `elapsed`.
+/// Classify one Running plugin that started at `since`, on how long it has been silent. Its
+/// age decides nothing: a run past the bound that is still progressing is running.
 ///
-/// The age is the caller's to measure, on a clock that does not count a sleep of the box:
+/// The clock is the caller's to measure, on a clock that does not count a sleep of the box:
 /// the daemon's monitor on `HostClock.awakeUtc`, the CLI from the awake age the status
 /// reply carries (AUTOMATION-1489). A wall-clock age read as running time is how a plugin
 /// still running after a laptop sleep was called WEDGED.
-let classifyAge (bound: TimeSpan) (since: DateTime) (elapsed: TimeSpan) : RunningHealth =
-    if elapsed >= bound then
-        RunningHealth.Wedged(since, elapsed)
+let classify (bound: TimeSpan) (since: DateTime) (clock: PluginHost.RunningClock) : RunningHealth =
+    if clock.QuietFor >= bound then
+        RunningHealth.Wedged(since, clock.QuietFor)
     else
-        RunningHealth.StillRunning elapsed
+        RunningHealth.StillRunning clock.Age
 
 /// The one wedge sentence, used verbatim by `fshw status` and the daemon log.
-let wedgedText (since: DateTime) (elapsed: TimeSpan) : string =
-    $"""WEDGED: started %s{since.ToString "HH:mm:ss"}, no completion in %s{formatElapsed elapsed}"""
+let wedgedText (since: DateTime) (quietFor: TimeSpan) : string =
+    $"""WEDGED: started %s{since.ToString "HH:mm:ss"}, no progress and no completion in %s{formatElapsed quietFor}"""
 
 /// The full recovery message: logged by the daemon as it restarts itself, and written
 /// to the last-wedge breadcrumb the next CLI command prints.
-let wedgeRecoveryMessage (plugin: string) (since: DateTime) (elapsed: TimeSpan) : string =
-    $"daemon was wedged on '%s{plugin}' (%s{wedgedText since elapsed}) — restarted it; the next fshw command starts a fresh daemon"
+let wedgeRecoveryMessage (plugin: string) (since: DateTime) (quietFor: TimeSpan) : string =
+    $"daemon was wedged on '%s{plugin}' (%s{wedgedText since quietFor}) — restarted it; the next fshw command starts a fresh daemon"
 
 /// The can't-tell recovery message: work was in flight but no plugin reported Running
 /// for the whole bound, so the detector cannot name the plugin. Fails closed.
@@ -108,16 +111,16 @@ let unobservableWedgeMessage (quietFor: TimeSpan) : string =
 
 /// Periodic escalation line for a Running plugin under the bound. States the absence
 /// explicitly, and names when the daemon will treat the run as wedged.
-let stillRunningText (plugin: string) (elapsed: TimeSpan) (bound: TimeSpan) : string =
-    $"%s{plugin} still running after %s{formatElapsed elapsed} (no completion posted; treated as wedged at %s{formatElapsed bound})"
+let stillRunningText (plugin: string) (elapsed: TimeSpan) (quietFor: TimeSpan) (bound: TimeSpan) : string =
+    $"%s{plugin} still running after %s{formatElapsed elapsed} (no completion posted; last progress %s{formatElapsed quietFor} ago; treated as wedged after %s{formatElapsed bound} without progress)"
 
 /// Periodic escalation line for a plugin whose exclusive run has finished and whose
 /// result has been queued in its mailbox past `DefaultResultQueuedBound`. Names what is
 /// actually not progressing — the plugin's own event folds ahead of the result — so a
-/// reader does not go looking for a hung test host, and says that the recovery bound
-/// still counts from the run's start.
+/// reader does not go looking for a hung test host, and says what the recovery bound
+/// counts from.
 let resultQueuedText (plugin: string) (queuedFor: TimeSpan) (bound: TimeSpan) : string =
-    $"%s{plugin} finished its run %s{formatElapsed queuedFor} ago and the result is still queued behind the plugin's own events — the plugin's mailbox, not its run, is what is not progressing (treated as wedged at %s{formatElapsed bound} after the run started)"
+    $"%s{plugin} finished its run %s{formatElapsed queuedFor} ago and the result is still queued behind the plugin's own events — the plugin's mailbox, not its run, is what is not progressing (treated as wedged after %s{formatElapsed bound} without progress)"
 
 /// What a Running plugin is on right now, in one clause list, from the three things the
 /// host can see about it: its live subtasks (a test host by project, a hook step, a
@@ -172,12 +175,12 @@ let awaitingSuffix (awaiting: string) : string =
 [<RequireQualifiedAccess; NoComparison>]
 type TickAction =
     /// Periodic escalation log for a Running plugin under the bound.
-    | LogStillRunning of plugin: string * elapsed: TimeSpan
+    | LogStillRunning of plugin: string * elapsed: TimeSpan * quietFor: TimeSpan
     /// Periodic escalation log for a finished run whose result has been queued in its
     /// plugin's mailbox past the result bound.
     | LogResultQueued of plugin: string * queuedFor: TimeSpan
-    /// A Running plugin crossed the bound — recover.
-    | DeclareWedged of plugin: string * since: DateTime * elapsed: TimeSpan
+    /// A Running plugin showed no progress for the bound — recover.
+    | DeclareWedged of plugin: string * since: DateTime * quietFor: TimeSpan
     /// Busy with no Running plugin and no host activity for the whole bound:
     /// the detector cannot name the plugin — fail closed and recover.
     | DeclareUnobservableWedge of quietFor: TimeSpan
@@ -187,8 +190,8 @@ type TickAction =
 type TickInputs =
     {
         Now: DateTime
-        /// Every plugin currently reporting `Running`, with its start time.
-        RunningPlugins: (string * DateTime) list
+        /// Every plugin currently reporting `Running`.
+        RunningPlugins: PluginHost.RunningStamp list
         /// Every Running plugin whose exclusive run has finished and whose result is
         /// waiting in its mailbox, with when the result was handed to the mailbox.
         QueuedResults: (string * DateTime) list
@@ -256,16 +259,16 @@ type internal AwakeAnchors(clock: HostClock.Clock, awakeNow: unit -> DateTime, s
     /// The awake clock these stamps are read against.
     member _.Now() : DateTime = awakeNow ()
 
-/// The Running plugins the wedge monitor judges, each with the time its run began on the
-/// host's awake clock, which the monitor's `Now` must read too (`HostClock.awakeUtc` in
+/// The Running plugins the wedge monitor judges, each with when its run began and last made
+/// progress on the host's awake clock, which the monitor's `Now` must read too (`HostClock.awakeUtc` in
 /// production).
 ///
-/// They are the host's own stamps (`PluginHost.RunningAwakeStarts`), the ones the status
-/// reply's `awakeElapsedMs` is read from, so the daemon restarts itself over a wedge at the
-/// same awake age at which `fshw status` and the verdict call it WEDGED (AUTOMATION-1489).
+/// They are the host's own stamps (`PluginHost.RunningStamps`), the ones the status
+/// reply's `quietElapsedMs` is read from, so the daemon restarts itself over a wedge at the
+/// same silence at which `fshw status` and the verdict call it WEDGED (AUTOMATION-1489).
 /// `AwakeAnchors` re-read wall-clock stamps a tick later, and could not see when a run
 /// began inside an interval that held a sleep: a run 20 s old after a sleep read as 40 s.
-let internal monitoredRunning (host: PluginHost.PluginHost) : unit -> (string * DateTime) list = host.RunningAwakeStarts
+let internal monitoredRunning (host: PluginHost.PluginHost) : unit -> PluginHost.RunningStamp list = host.RunningStamps
 
 /// Escalation bucket: how many whole `escalateEvery` intervals have elapsed.
 /// A plugin logs one escalation line per bucket, not one per tick.
@@ -305,16 +308,17 @@ let decideTick
     let mutable actions = []
     let mutable newBuckets = Map.empty
 
-    for (plugin, since) in inputs.RunningPlugins do
-        // `Now` and the start stamps are both on the awake clock. A `since` in the future
-        // clamps the age to zero rather than going negative.
-        let age =
-            if inputs.Now > since then
-                inputs.Now - since
-            else
-                TimeSpan.Zero
+    for running in inputs.RunningPlugins do
+        let plugin = running.Plugin
+        let since = running.StartedAt
 
-        match classifyAge bound since age with
+        // `Now` and the stamps are all on the awake clock. A stamp in the future clamps its
+        // age to zero rather than going negative.
+        let clock: PluginHost.RunningClock =
+            { Age = max TimeSpan.Zero (inputs.Now - since)
+              QuietFor = max TimeSpan.Zero (inputs.Now - running.LastProgressAt) }
+
+        match classify bound since clock with
         | RunningHealth.Wedged(s, e) -> actions <- TickAction.DeclareWedged(plugin, s, e) :: actions
         | RunningHealth.StillRunning elapsed ->
             let key = runKey plugin since
@@ -322,12 +326,12 @@ let decideTick
             let alreadyLogged = Map.tryFind key loggedBuckets |> Option.defaultValue 0
 
             if bucket > alreadyLogged then
-                actions <- TickAction.LogStillRunning(plugin, elapsed) :: actions
+                actions <- TickAction.LogStillRunning(plugin, elapsed, clock.QuietFor) :: actions
 
             newBuckets <- Map.add key (max bucket alreadyLogged) newBuckets
 
     // A queued result is named, never recovered from here: the run that produced it
-    // is still counted from its start by the loop above, and a restart at this bound
+    // is still judged by the loop above, and a restart at this bound
     // would throw the result away.
     for (plugin, queuedAt) in inputs.QueuedResults do
         let queuedFor =
@@ -406,7 +410,7 @@ type MonitorDeps =
         ResultQueuedBound: TimeSpan
         EscalateEvery: TimeSpan
         Now: unit -> DateTime
-        RunningPlugins: unit -> (string * DateTime) list
+        RunningPlugins: unit -> PluginHost.RunningStamp list
         /// See `TickInputs.QueuedResults`.
         QueuedResults: unit -> (string * DateTime) list
         /// What a plugin is on right now (`describeAwaiting`), or "" when nothing is
@@ -443,9 +447,9 @@ let runTick (deps: MonitorDeps) (latch: IdleExit.FireLatch) (buckets: Map<string
 
         for action in actions do
             match action with
-            | TickAction.LogStillRunning(plugin, elapsed) ->
+            | TickAction.LogStillRunning(plugin, elapsed, quietFor) ->
                 deps.Log(
-                    stillRunningText plugin elapsed deps.Bound
+                    stillRunningText plugin elapsed quietFor deps.Bound
                     + awaitingSuffix (deps.Awaiting plugin)
                 )
             | TickAction.LogResultQueued(plugin, queuedFor) ->
@@ -453,10 +457,10 @@ let runTick (deps: MonitorDeps) (latch: IdleExit.FireLatch) (buckets: Map<string
                     resultQueuedText plugin queuedFor deps.Bound
                     + awaitingSuffix (deps.Awaiting plugin)
                 )
-            | TickAction.DeclareWedged(plugin, since, elapsed) ->
+            | TickAction.DeclareWedged(plugin, since, quietFor) ->
                 if IdleExit.FireLatch.tryFire latch then
                     deps.OnWedged(
-                        wedgeRecoveryMessage plugin since elapsed
+                        wedgeRecoveryMessage plugin since quietFor
                         + awaitingSuffix (deps.Awaiting plugin)
                     )
 

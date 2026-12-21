@@ -23,6 +23,7 @@ let defaultServices: PluginHostServices =
       StartSubtask = fun _ _ _ -> ()
       UpdateSubtask = fun _ _ _ -> ()
       EndSubtask = fun _ _ -> ()
+      ReportProgress = ignore
       Log = fun _ _ -> ()
       SetNextTerminalOutcome = fun _ _ -> ()
       FcsSuppressedCodes = Set.empty

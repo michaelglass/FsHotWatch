@@ -395,6 +395,7 @@ let makeTestPruneRecordingCtx () =
           StartSubtask = fun _ _ -> ()
           UpdateSubtask = fun _ _ -> ()
           EndSubtask = fun _ -> ()
+          ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun _ -> ()
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed
