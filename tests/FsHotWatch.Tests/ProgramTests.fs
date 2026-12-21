@@ -866,8 +866,8 @@ let ``executeCommand Stop reports when no daemon is running`` () =
 
         test <@ result = 0 @>
         test <@ shutdownCalls = 0 @>
-        // Quiet: it says nothing ran, and warns about nothing.
-        test <@ out.Contains "No daemon running" @>
+        // Quiet: it says nothing is registered, and warns about nothing.
+        test <@ out.Contains "No daemon is registered here" @>
         test <@ not (out.Contains "⚠") @>)
 
 [<Fact(Timeout = 15000)>]
@@ -1425,6 +1425,7 @@ let private fakeStopOps (alive: int -> bool) : StopOps * (unit -> TimeSpan) =
 
     let ops =
         { IsProcessAlive = alive
+          IsDaemonLockHeld = fun _ -> false
           Now = fun () -> now.Value
           SleepMs = fun ms -> now.Value <- now.Value.AddMilliseconds(float ms) }
 
@@ -1578,8 +1579,63 @@ let ``stop with no daemon running is a quiet no-op`` () =
         let ops, elapsed = fakeStopOps (fun _ -> failwith "no pid to probe")
         let outcome = stopDaemonWith ipc defaultFileOps ops root "pipe"
 
-        test <@ outcome = StopOutcome.NothingRunning @>
+        test <@ outcome = StopOutcome.NoneRegistered @>
         test <@ elapsed () < TimeSpan.FromSeconds 1.0 @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon the registry never learned of is found by the lock it holds`` () =
+    // AUTOMATION-657's third face: a daemon started in the foreground never wrote a
+    // pidfile and answered no pipe, yet held 4.6 GB. Its singleton lock is held for
+    // its whole lifetime, and the OS releases it only when the process goes. The real
+    // probe, against a lock this test holds the way a daemon does.
+    withTempDir "stop-unregistered-holder" (fun root ->
+        use _daemonsLock =
+            match FsHotWatch.RepositoryHost.tryLockWorktree root with
+            | Some lock -> lock
+            | None -> failwith "a fresh directory's daemon lock is free"
+
+        let ipc =
+            { fakeIpc () with
+                IsRunning = fun _ -> false }
+
+        let fake, _ = fakeStopOps (fun _ -> failwith "no pid to probe")
+
+        let ops =
+            { fake with
+                IsDaemonLockHeld = defaultStopOps.IsDaemonLockHeld }
+
+        test <@ stopDaemonWith ipc defaultFileOps ops root "pipe" = StopOutcome.UnregisteredLockHolder @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a free daemon lock is probed without being kept`` () =
+    // The probe takes the lock to learn it is free; a daemon starting next must find
+    // it free too.
+    withTempDir "stop-lock-free" (fun root ->
+        test <@ not (defaultStopOps.IsDaemonLockHeld root) @>
+
+        match FsHotWatch.RepositoryHost.tryLockWorktree root with
+        | Some lock -> lock.Dispose()
+        | None -> failwith "the probe kept the daemon lock it only meant to test")
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a stale pidfile beside a held lock reports the holder, not absence`` () =
+    // The pidfile names a dead pid (the residue of an earlier daemon) while another
+    // process holds the lock: the record and the process table disagree, so the stop
+    // says what it found rather than that nothing is there.
+    withTempDir "stop-stale-pid-held-lock" (fun root ->
+        writePid root 4242
+
+        let ipc =
+            { fakeIpc () with
+                IsRunning = fun _ -> false }
+
+        let fake, _ = fakeStopOps (fun _ -> false)
+
+        let ops =
+            { fake with
+                IsDaemonLockHeld = fun _ -> true }
+
+        test <@ stopDaemonWith ipc defaultFileOps ops root "pipe" = StopOutcome.UnregisteredLockHolder @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a stale pidfile with no daemon running is cleaned up, still quietly`` () =
@@ -1593,7 +1649,7 @@ let ``a stale pidfile with no daemon running is cleaned up, still quietly`` () =
         let ops, _ = fakeStopOps (fun _ -> false)
         let outcome = stopDaemonWith ipc defaultFileOps ops root "pipe"
 
-        test <@ outcome = StopOutcome.NothingRunning @>
+        test <@ outcome = StopOutcome.NoneRegistered @>
         test <@ not (File.Exists(pidPathOf root)) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -1655,14 +1711,31 @@ let ``a daemon proven gone gets the success line and exit 0`` () =
     test <@ out.Contains "Daemon stopped" @>
 
 [<Fact(Timeout = 15000)>]
-let ``no daemon running says so without warning about anything`` () =
+let ``a stop that finds nothing registered says what it checked, not that nothing runs`` () =
+    // AUTOMATION-657: "No daemon running" was a claim about the world made from a
+    // record. The line names the three things it checked instead.
     let out, code =
-        captureBothStreams (fun () -> reportStopOutcome StopOutcome.NothingRunning)
+        captureBothStreams (fun () -> reportStopOutcome StopOutcome.NoneRegistered)
 
     test <@ code = 0 @>
-    test <@ out.Contains "No daemon running" @>
+    test <@ not (out.Contains "No daemon running") @>
+    test <@ out.Contains "No daemon is registered here" @>
+    test <@ out.Contains "daemon.pid" @>
+    test <@ out.Contains "daemon.lock" @>
     test <@ not (out.Contains "⚠") @>
     test <@ not (out.Contains "✓") @>
+
+[<Fact(Timeout = 15000)>]
+let ``an unregistered process holding the daemon lock is reported, never absence`` () =
+    let out, code =
+        captureBothStreams (fun () -> reportStopOutcome StopOutcome.UnregisteredLockHolder)
+
+    test <@ code = 1 @>
+    test <@ not (out.Contains "✓") @>
+    test <@ out.Contains "daemon.lock" @>
+    test <@ out.Contains "NOT stopped" @>
+    // The way to find the holder is named, not left to be guessed.
+    test <@ out.Contains "lsof" @>
 
 [<Fact(Timeout = 15000)>]
 let ``an unverified stop claims neither outcome, in the message AND in the exit code`` () =
@@ -1683,7 +1756,8 @@ let ``the three stop exit codes are distinct claims`` () =
     let code outcome =
         snd (captureBothStreams (fun () -> reportStopOutcome outcome))
 
-    test <@ code StopOutcome.NothingRunning = 0 @>
+    test <@ code StopOutcome.NoneRegistered = 0 @>
+    test <@ code StopOutcome.UnregisteredLockHolder = 1 @>
     test <@ code (StopOutcome.Stopped 1) = 0 @>
     test <@ code (StopOutcome.StillAlive(4242, 1)) = 1 @>
     test <@ code (StopOutcome.Unverified 1) = 2 @>

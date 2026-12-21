@@ -2112,15 +2112,31 @@ let internal readDaemonPidWith (fileOps: FileOps) (repoRoot: string) : int optio
         with _ ->
             None
 
-/// The process-liveness, clock and sleep boundaries `stop` needs, injected so its
-/// outcome can be decided in a test with no daemon to kill and no real waiting.
+/// Whether some process holds the worktree's daemon lock (`.fshw/daemon.lock`). A
+/// daemon holds it for its whole lifetime and the OS releases it when the process
+/// goes, so unlike the pidfile and the pipe it cannot outlive or miss its daemon. The
+/// probe takes the lock and lets go of it at once when it is free.
+let internal daemonLockHeld (repoRoot: string) : bool =
+    match FsHotWatch.RepositoryHost.tryLockWorktree repoRoot with
+    | Some lock ->
+        lock.Dispose()
+        false
+    | None -> true
+
+/// The process-liveness, lock, clock and sleep boundaries `stop` needs, injected so
+/// its outcome can be decided in a test with no daemon to kill and no real waiting.
 type StopOps =
-    { IsProcessAlive: int -> bool
-      Now: unit -> DateTime
-      SleepMs: int -> unit }
+    {
+        IsProcessAlive: int -> bool
+        /// Whether a process holds the daemon lock of the worktree at this root.
+        IsDaemonLockHeld: string -> bool
+        Now: unit -> DateTime
+        SleepMs: int -> unit
+    }
 
 let defaultStopOps: StopOps =
     { IsProcessAlive = daemonPidAlive
+      IsDaemonLockHeld = daemonLockHeld
       Now = FsHotWatch.HostClock.awakeUtc
       SleepMs = fun (ms: int) -> Thread.Sleep ms }
 
@@ -2136,8 +2152,15 @@ let internal StopProcessExitSeconds = 10.0
 /// What a `stop` established about the daemon PROCESS — never about the pipe alone.
 [<RequireQualifiedAccess>]
 type StopOutcome =
-    /// Nothing answered the pipe and no recorded process is alive. A no-op.
-    | NothingRunning
+    /// Nothing answered the pipe, no recorded process is alive, and the daemon lock is
+    /// free. A no-op. What it establishes is that no daemon is REGISTERED (its pipe and
+    /// pidfile are empty) and that no process holds the lock a daemon keeps for life.
+    | NoneRegistered
+    /// Nothing answered the pipe and no recorded process is alive, yet a process holds
+    /// the daemon lock: a daemon the registry never learned of (one started in the
+    /// foreground, AUTOMATION-657), or a `start` or `invalidate` holding it right now.
+    /// The records and the process table disagree, and this stop stopped nothing.
+    | UnregisteredLockHolder
     /// Shutdown was delivered and the recorded process is gone. The only success.
     | Stopped of daemons: int
     /// The recorded process was still alive at the deadline — whether or not the
@@ -2171,6 +2194,15 @@ let internal stopDaemonWith
     // cleanly deletes its own pidfile on the way out, so afterwards there is
     // nothing left to watch and every stop would read as unverifiable.
     let recordedPid = readDaemonPidWith fileOps repoRoot
+
+    // What a stop that found nothing registered reports: the pipe and the pidfile are
+    // records, and either can miss a live daemon, so the OS-held lock decides.
+    let unregisteredOutcome () =
+        if stopOps.IsDaemonLockHeld repoRoot then
+            StopOutcome.UnregisteredLockHolder
+        else
+            StopOutcome.NoneRegistered
+
     let pipeDeadline = stopOps.Now().AddSeconds StopPipeQuietSeconds
     let mutable delivered = 0
     let mutable consecutiveQuiet = 0
@@ -2193,10 +2225,11 @@ let internal stopDaemonWith
 
     match recordedPid with
     | None ->
-        // No pid to watch. If nothing answered the pipe either, nothing was
-        // running; if something did, the exit is simply unproven — say so.
+        // No pid to watch. If nothing answered the pipe either, nothing is
+        // registered, and the lock says whether something runs unregistered; if
+        // something did answer, the exit is simply unproven — say so.
         if delivered = 0 then
-            StopOutcome.NothingRunning
+            unregisteredOutcome ()
         else
             StopOutcome.Unverified delivered
     | Some pid ->
@@ -2236,7 +2269,7 @@ let internal stopDaemonWith
                         $"could not delete daemon.pid: %s{ex.GetType().Name}: %s{ex.Message}"
 
             if delivered = 0 then
-                StopOutcome.NothingRunning
+                unregisteredOutcome ()
             else
                 StopOutcome.Stopped delivered
 
@@ -2265,16 +2298,31 @@ let internal endedWithoutVerdictReason (since: DateTime) (repoRoot: string) : st
 /// lie in a quieter voice. Three codes, and they are the ones this CLI already uses
 /// everywhere else (see `withCheckIpc`):
 ///
-///   0 — established: the daemon is gone, or there was never one to stop.
-///   1 — established the opposite: it is still running. `stop` did not stop it.
+///   0 — established: the daemon is gone, or none is registered and its lock is free.
+///   1 — established the opposite: it is still running, or an unregistered process
+///       holds its lock. `stop` did not stop it.
 ///   2 — NOT established either way. The same "completeness unachievable" this tool
 ///       gives a check that could not reach a verdict, for the same reason: the run
 ///       did not produce the evidence its success would be made of.
 let internal reportStopOutcome (outcome: StopOutcome) : int =
     match outcome with
-    | StopOutcome.NothingRunning ->
-        UI.info "No daemon running"
+    | StopOutcome.NoneRegistered ->
+        // Worded as what was checked, never as "no daemon running": that is a claim
+        // about the process table, made from records (AUTOMATION-657).
+        UI.info
+            "No daemon is registered here: nothing answered its pipe, .fshw/daemon.pid names no live \
+             process, and .fshw/daemon.lock is free."
+
         0
+    | StopOutcome.UnregisteredLockHolder ->
+        UI.warn
+            "No daemon is registered here (nothing answered its pipe, .fshw/daemon.pid names no live \
+             process), but a process HOLDS .fshw/daemon.lock: a daemon running unregistered, or a \
+             start or invalidate in progress. It was NOT stopped."
+
+        UI.dimInfo "Find it:  lsof .fshw/daemon.lock    (names the holding pid)"
+        UI.dimInfo "End it:   kill <pid>                (plain SIGTERM)"
+        1
     | StopOutcome.Stopped 1 ->
         UI.success "Daemon stopped"
         0

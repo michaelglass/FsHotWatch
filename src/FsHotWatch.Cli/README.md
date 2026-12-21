@@ -288,7 +288,13 @@ waits (bounded) for the process `.fshw/daemon.pid` names to leave the process ta
   to check it yourself and `kill <pid>` to finish it. The pidfile is left in place: it
   names a live process, and deleting it would strand that daemon beyond the reach of the
   next `stop`;
-* nothing running → `ℹ No daemon running`, exit 0, quietly;
+* nothing registered (no pipe answers, `.fshw/daemon.pid` names no live process, and
+  `.fshw/daemon.lock` is free) → `ℹ No daemon is registered here: …`, exit 0, quietly. The
+  line names what it checked rather than claiming that nothing runs;
+* nothing registered, but a process **holds `.fshw/daemon.lock`** → exit 1 and a warning: a
+  daemon running unregistered (one started in the foreground never writes its pidfile), or a
+  `start` or `invalidate` holding the lock right now. The message names `lsof
+  .fshw/daemon.lock` to find the holder;
 * no usable `.fshw/daemon.pid` to watch → **exit 2**, claiming neither outcome. That is
   the same "completeness unachievable" a `check` reports when it reaches no verdict, and
   it is here for the same reason: the exit code is half of what a success claim is made

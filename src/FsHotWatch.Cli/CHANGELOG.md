@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: `fshw stop` no longer answers `No daemon running` from its records alone. With nothing registered it now probes
+  `.fshw/daemon.lock`: free, it says `No daemon is registered here` and names what it checked (exit 0); held by a
+  process, it warns that the lock holder was NOT stopped and names `lsof .fshw/daemon.lock` (exit 1), where it used to
+  report absence while an unregistered daemon held gigabytes (AUTOMATION-657).
+
 ## 0.14.0-alpha.171 - 2026-12-19
 
 - fix: `fshw format` exits 1, saying why, when no file was offered to the formatter because project discovery failed or
