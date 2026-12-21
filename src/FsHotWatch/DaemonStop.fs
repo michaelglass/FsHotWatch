@@ -107,8 +107,10 @@ type StopCause =
     | IdleExit of IdleExitWindow
     /// The repository root this daemon serves was deleted.
     | RootVanished
-    /// A plugin stopped making progress past its bound.
-    | Wedged
+    /// A plugin stopped making progress past its bound. Carries the wedge monitor's
+    /// recovery message: the plugin, the wedge sentence and what it waited on
+    /// (`PluginWedge.wedgeRecoveryMessage`), so the stop's record can name the wedge.
+    | Wedged of recovery: string
     /// A caller in this process stopped the daemon through `DaemonRpcConfig.RequestShutdown`,
     /// which names no client.
     | InProcessCaller
@@ -121,25 +123,26 @@ let private rpcName (rpc: StopRpc) : string =
     | Shutdown -> "Shutdown"
     | ReleaseIfSole -> "ReleaseIfSole"
 
-/// The line a stopping daemon logs, naming the cause.
-let line (cause: StopCause) : string =
-    let what =
-        match cause with
-        | RpcStop { Rpc = rpc; Caller = Described client } ->
-            $"%s{rpcName rpc} RPC from pid=%d{client.Pid} cwd=%s{client.Cwd} command=%s{client.Command}"
-        | RpcStop { Rpc = rpc; Caller = UnknownClient } ->
-            $"%s{rpcName rpc} RPC from a client that did not describe itself (an fshw CLI older than this daemon, or IpcClient.shutdown / releaseIfSole)"
-        | Signal signal -> $"signal %s{DaemonSignal.name signal}"
-        | ConfigChanged -> ".fshw.json changed"
-        | IdleExit IdleExitWindow.Full -> "idle exit"
-        | IdleExit(IdleExitWindow.PressureShortened shortening) ->
-            $"idle exit, memory pressure shortened the %d{PressureShortening.fullMin shortening}min window to %d{PressureShortening.windowMin shortening}min"
-        | RootVanished -> "the repository root vanished"
-        | Wedged -> "a plugin wedged"
-        | InProcessCaller -> "an in-process caller (DaemonRpcConfig.RequestShutdown)"
-        | Cancelled -> "run cancelled without a recorded cause"
+/// What stopped the daemon, as a clause: the cause alone, for a sentence that names it
+/// (`Interruption.describe`).
+let describe (cause: StopCause) : string =
+    match cause with
+    | RpcStop { Rpc = rpc; Caller = Described client } ->
+        $"%s{rpcName rpc} RPC from pid=%d{client.Pid} cwd=%s{client.Cwd} command=%s{client.Command}"
+    | RpcStop { Rpc = rpc; Caller = UnknownClient } ->
+        $"%s{rpcName rpc} RPC from a client that did not describe itself (an fshw CLI older than this daemon, or IpcClient.shutdown / releaseIfSole)"
+    | Signal signal -> $"signal %s{DaemonSignal.name signal}"
+    | ConfigChanged -> ".fshw.json changed"
+    | IdleExit IdleExitWindow.Full -> "idle exit"
+    | IdleExit(IdleExitWindow.PressureShortened shortening) ->
+        $"idle exit, memory pressure shortened the %d{PressureShortening.fullMin shortening}min window to %d{PressureShortening.windowMin shortening}min"
+    | RootVanished -> "the repository root vanished"
+    | Wedged recovery -> $"a plugin wedged: %s{recovery}"
+    | InProcessCaller -> "an in-process caller (DaemonRpcConfig.RequestShutdown)"
+    | Cancelled -> "run cancelled without a recorded cause"
 
-    $"stop cause: %s{what}"
+/// The line a stopping daemon logs, naming the cause.
+let line (cause: StopCause) : string = $"stop cause: %s{describe cause}"
 
 /// The first cause a daemon was asked to stop for. Later requests repeat the cancel,
 /// which is idempotent, and leave the cause alone: the daemon is already going.

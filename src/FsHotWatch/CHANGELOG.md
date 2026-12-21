@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- fix: a daemon that stops itself over a wedged plugin no longer leaves an interruption record calling it "a requested
+  stop". `.fshw/interrupted.json` now names the daemon's stop cause, and `Interruption.describe` says it: a wedge gives
+  the plugin, the wedge sentence and what it waited on, a signal its name, an RPC stop its caller. A record an older
+  daemon wrote without a cause still reads (FSHW-128).
+- feat!: `Interruption.Record` carries `Cause: Interruption.RecordedCause` (`Stopped of DaemonStop.StopCause`, or
+  `Unrecorded`), `DaemonStop.StopCause.Wedged` carries the wedge monitor's recovery message, `DaemonOptions` gains
+  `WedgeMonitor: PluginWedge.MonitorTiming` (default `PluginWedge.ambientTiming ()`, so `FSHW_PLUGIN_WEDGE_SEC` still
+  sets the bound), `DaemonStop.describe` gives a cause without `line`'s prefix, and `PluginWedge.createMonitor` is gone: `createMonitorWith` takes the period (FSHW-128).
+
 ## 0.10.0-alpha.134 - 2026-12-19
 
 - fix: `check` no longer blocks until its hour-long bound when no plugin is `Running`, no work is owned and nothing has

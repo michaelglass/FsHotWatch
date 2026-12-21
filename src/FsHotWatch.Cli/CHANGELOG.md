@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a `check` whose daemon wedged and stopped itself under it gives that wedge as its reason, naming the plugin, in
+  place of "a requested stop" (FSHW-128).
+- feat: in agent mode, the command after a wedge self-stop carries the last-wedge breadcrumb in its envelope as
+  `lastWedge`, whole, so a gate log names the plugin that wedged and what it waited on; it went only to stderr, which
+  agent mode sends to the transcript. `fshw verdict` leaves the breadcrumb for the next verb that runs (FSHW-128).
+
 ## 0.14.0-alpha.171 - 2026-12-19
 
 - fix: `fshw format` exits 1, saying why, when no file was offered to the formatter because project discovery failed or

@@ -31,6 +31,9 @@
 ///                   unchanged tree, AUTOMATION-1355): `{runId, producedAt}` of the run
 ///                   that earned it. `runId` is null when that verdict names no run.
 ///                   `confirm --fresh` never reuses.
+///   lastWedge       present when the daemon before this command stopped itself over a
+///                   wedged plugin: its recovery message (`.fshw/last-wedge`), naming the
+///                   plugin, the wedge and what it waited on, in full (FSHW-128)
 ///   output          the transcript, `.fshw/agent-output.log`
 ///
 /// A bump of `Contract` is required for any change that removes a field or changes a
@@ -244,8 +247,15 @@ let private stringArray (items: string list) : JsonNode =
 
 /// The envelope for `command`, which exited `exitCode`. `transcript` holds the cleaned
 /// lines the command printed; `None` when it printed nothing to a transcript (the
-/// envelope then names no output file).
-let render (command: string) (exitCode: int) (shape: Shape) (transcript: string list option) : string =
+/// envelope then names no output file). `lastWedge` is the breadcrumb this command
+/// consumed, when the daemon before it stopped itself over a wedge.
+let render
+    (command: string)
+    (exitCode: int)
+    (shape: Shape)
+    (transcript: string list option)
+    (lastWedge: string option)
+    : string =
     let node = JsonObject()
     node["fshw"] <- JsonValue.Create Contract
     node["command"] <- JsonValue.Create command
@@ -314,6 +324,12 @@ let render (command: string) (exitCode: int) (shape: Shape) (transcript: string 
 
         if List.length lines > MaxLines then
             node["linesOmitted"] <- JsonValue.Create(List.length lines - MaxLines)
+
+    // Whole, not cut to `MaxReasonChars`: its last clauses name what the plugin waited on,
+    // the part a reader tracing the hang needs most.
+    match lastWedge with
+    | Some message -> node["lastWedge"] <- JsonValue.Create message
+    | None -> ()
 
     if transcript.IsSome then
         node["output"] <- JsonValue.Create TranscriptRelativePath

@@ -12,6 +12,8 @@ open Swensen.Unquote
 open FsHotWatch
 open FsHotWatch.Cli.Program
 open FsHotWatch.Daemon
+open FsHotWatch.Events
+open FsHotWatch.PluginFramework
 open FsHotWatch.Tests.TestHelpers
 
 /// A null checker is fine: these daemons never compile anything.
@@ -149,7 +151,7 @@ let ``every stop cause has its own line`` () =
               DaemonStop.IdleExitWindow.PressureShortened (DaemonStop.PressureShortening.tryCreate 30 2).Value
           )
           DaemonStop.RootVanished
-          DaemonStop.Wedged
+          DaemonStop.Wedged "daemon was wedged on 'build'"
           DaemonStop.InProcessCaller
           DaemonStop.Cancelled ]
         |> List.map DaemonStop.line
@@ -224,3 +226,82 @@ let ``a described stop falls back to the bare call when the daemon lacks the ove
     test <@ List.ofSeq accepted = [ "Shutdown" ] @>
     // The cwd is not compared: these tests run beside ones that move the process.
     test <@ client.Pid = Environment.ProcessId @>
+
+/// FSHW-128: a daemon that stopped itself over a wedged plugin left an interruption record
+/// that called it "a requested stop", so the gate log of the check it killed named no
+/// wedge, and the hang behind it could not be traced. Its record, the check's reason and
+/// the next daemon's start cause now all say it wedged, and on which plugin.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon whose plugin never completes stops itself, and every record of the stop names the wedge`` () =
+    withTempDir "stop-wedged" (fun tmpDir ->
+        Directory.CreateDirectory(Path.Combine(tmpDir, "src")) |> ignore
+        use release = new ManualResetEventSlim(false)
+
+        let options =
+            { oneShotDaemonOptions with
+                WedgeMonitor =
+                    { Bound = TimeSpan.FromSeconds 1.0
+                      Every = TimeSpan.FromMilliseconds 100.0 } }
+
+        let daemon = Daemon.createWith nullChecker tmpDir options
+
+        daemon.RegisterHandler
+            { Name = PluginName.create "wedger"
+              Init = ()
+              Update =
+                fun ctx state event ->
+                    async {
+                        match event with
+                        | BuildCompleted _ ->
+                            ctx.ReportStatus(Running(since = DateTime.UtcNow))
+                            // Never completes until the test lets it go.
+                            do! Async.AwaitWaitHandle release.WaitHandle |> Async.Ignore
+                        | _ -> ()
+
+                        return state
+                    }
+              Commands = []
+              Subscriptions = Set.ofList [ SubscribeBuildCompleted ]
+              CacheKey = None
+              PrepareCommit = None
+              Teardown = None }
+
+        use cts = new CancellationTokenSource()
+        let pipeName = $"fshw-{Guid.NewGuid():N}"
+        let checkBegan = DateTime.UtcNow.AddSeconds -1.0
+        let run = Async.StartAsTask(daemon.RunWithIpc(pipeName, cts))
+
+        try
+            test <@ daemon.Ready.Wait(HangWait) @>
+            daemon.Host.EmitBuildCompleted(BuildSucceeded)
+
+            let ended =
+                try
+                    run.Wait(HangWait)
+                with :? AggregateException ->
+                    run.IsCompleted
+
+            test <@ ended @>
+        finally
+            release.Set()
+
+        match FsHotWatch.Interruption.tryRead tmpDir with
+        | Some record ->
+            test <@ record.InFlight |> List.contains "wedger" @>
+
+            match record.Cause with
+            | FsHotWatch.Interruption.Stopped(DaemonStop.Wedged recovery) ->
+                test <@ recovery.Contains "wedged on 'wedger'" @>
+            | other -> failwith $"the record must name the wedge, not %A{other}"
+        | None -> failwith "a wedge self-stop that killed work must leave a record"
+
+        let reason = endedWithoutVerdictReason checkBegan tmpDir
+        test <@ reason.Contains "wedged on 'wedger'" @>
+        test <@ reason.Contains "WEDGED: started" @>
+        test <@ not (reason.Contains "requested stop") @>
+
+        test
+            <@
+                fst (DaemonLifecycle.start tmpDir 9 true) = DaemonLifecycle.StartCause.After
+                    DaemonLifecycle.ExitReason.Wedged
+            @>)

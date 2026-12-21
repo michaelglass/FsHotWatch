@@ -81,6 +81,7 @@ let ``an envelope is ONE line of JSON naming its contract, command and exit code
             0
             (AgentEnvelope.Shape.VerdictBacked(Some(facts "green" (Some(FullSuite(3, None))) [])))
             (Some [])
+            None
 
     test <@ not (line.Contains "\n") @>
     let e = parse line
@@ -102,6 +103,7 @@ let ``a red envelope carries its reasons and NOT the human block`` () =
             1
             (AgentEnvelope.Shape.VerdictBacked(Some(facts "red" (Some(FullSuite(1, None))) [ "lint src/A.fs: boom" ])))
             (Some humanBlock)
+            None
 
     let e = parse line
     test <@ str e "outcome" = "red" @>
@@ -123,6 +125,7 @@ let ``a filtered green says how little it covered`` () =
                 0
                 (AgentEnvelope.Shape.VerdictBacked(Some(facts "green" (Some(ImpactFiltered(1, 6))) [])))
                 (Some [])
+                None
         )
 
     test <@ str (prop e "scope") "kind" = "filtered" @>
@@ -139,6 +142,7 @@ let ``a full-suite green carries no caveat`` () =
                 0
                 (AgentEnvelope.Shape.VerdictBacked(Some(facts "green" (Some(FullSuite(6, None))) [])))
                 (Some [])
+                None
         )
 
     test <@ not (has e "caveat") @>
@@ -148,7 +152,7 @@ let ``a failure with no verdict to explain it takes its reasons from the output 
     let transcript = [ for i in 1..15 -> $"line %d{i}" ]
 
     let e =
-        parse (AgentEnvelope.render "check" 2 (AgentEnvelope.Shape.VerdictBacked None) (Some transcript))
+        parse (AgentEnvelope.render "check" 2 (AgentEnvelope.Shape.VerdictBacked None) (Some transcript) None)
 
     test <@ str e "outcome" = "incomplete" @>
     test <@ strings e "reasons" = [ for i in 6..15 -> $"line %d{i}" ] @>
@@ -158,7 +162,7 @@ let ``a failure with no verdict to explain it takes its reasons from the output 
 [<Fact(Timeout = 15000)>]
 let ``a success with no verdict carries no output tail`` () =
     let e =
-        parse (AgentEnvelope.render "check" 0 (AgentEnvelope.Shape.VerdictBacked None) (Some [ "chatter" ]))
+        parse (AgentEnvelope.render "check" 0 (AgentEnvelope.Shape.VerdictBacked None) (Some [ "chatter" ]) None)
 
     test <@ str e "outcome" = "ok" @>
     test <@ List.isEmpty (strings e "reasons") @>
@@ -167,7 +171,7 @@ let ``a success with no verdict carries no output tail`` () =
 [<Fact(Timeout = 15000)>]
 let ``exit codes without a verdict map to outcomes`` () =
     let outcomeOf code =
-        str (parse (AgentEnvelope.render "check" code (AgentEnvelope.Shape.VerdictBacked None) None)) "outcome"
+        str (parse (AgentEnvelope.render "check" code (AgentEnvelope.Shape.VerdictBacked None) None None)) "outcome"
 
     test <@ outcomeOf 1 = "red" @>
     test <@ outcomeOf 2 = "incomplete" @>
@@ -189,6 +193,7 @@ let ``a long or multi-line reason is collapsed to one bounded line`` () =
                 1
                 (AgentEnvelope.Shape.VerdictBacked(Some(facts "red" None [ "first\nsecond"; long ])))
                 None
+                None
         )
 
     let reasons = strings e "reasons"
@@ -208,6 +213,7 @@ let ``omitted reasons are counted`` () =
                             ReasonsOmitted = 4 }
                 ))
                 None
+                None
         )
 
     test <@ num e "reasonsOmitted" = 4 @>
@@ -217,7 +223,7 @@ let ``an output-backed verb carries its own lines, bounded, and no reasons`` () 
     let transcript = [ for i in 1 .. AgentEnvelope.MaxLines + 5 -> $"build: ok %d{i}" ]
 
     let e =
-        parse (AgentEnvelope.render "status" 0 AgentEnvelope.Shape.OutputBacked (Some transcript))
+        parse (AgentEnvelope.render "status" 0 AgentEnvelope.Shape.OutputBacked (Some transcript) None)
 
     test <@ str e "outcome" = "ok" @>
     test <@ strings e "lines" = List.truncate AgentEnvelope.MaxLines transcript @>
@@ -228,7 +234,7 @@ let ``an output-backed verb carries its own lines, bounded, and no reasons`` () 
 [<Fact(Timeout = 15000)>]
 let ``an output-backed failure is fail`` () =
     let e =
-        parse (AgentEnvelope.render "scan" 1 AgentEnvelope.Shape.OutputBacked (Some [ "oops" ]))
+        parse (AgentEnvelope.render "scan" 1 AgentEnvelope.Shape.OutputBacked (Some [ "oops" ]) None)
 
     test <@ str e "outcome" = "fail" @>
     test <@ strings e "lines" = [ "oops" ] @>
@@ -236,7 +242,7 @@ let ``an output-backed failure is fail`` () =
 [<Fact(Timeout = 15000)>]
 let ``an envelope with no transcript names no output file`` () =
     let e =
-        parse (AgentEnvelope.render "verdict" 5 (AgentEnvelope.Shape.VerdictBacked None) None)
+        parse (AgentEnvelope.render "verdict" 5 (AgentEnvelope.Shape.VerdictBacked None) None None)
 
     test <@ not (has e "output") @>
 
@@ -407,6 +413,7 @@ let ``a scope with no counts reports only its kind`` () =
                     "check"
                     3
                     (AgentEnvelope.Shape.VerdictBacked(Some(facts "no-verdict" (Some scope) [ "why" ])))
+                    None
                     None
             )
 
@@ -669,6 +676,53 @@ let ``an agent-mode confirm that reuses a stored verdict says so and names the r
         test <@ str reused "runId" = seededRunId.ToString("N") @>
         test <@ (prop reused "producedAt").GetDateTime().ToUniversalTime() = stored.ProducedAt.ToUniversalTime() @>)
 
+// --- the daemon before this command wedged (FSHW-128) ---
+
+/// The recovery message a wedge self-stop leaves in `.fshw/last-wedge`, with the clause
+/// `describeAwaiting` adds: longer than a reason may be, so a cut would lose that clause.
+let private wedgeBreadcrumb =
+    PluginWedge.wedgeRecoveryMessage "test-prune" (DateTime(2026, 12, 21, 13, 36, 37)) (TimeSpan.FromMinutes 65.0)
+    + " — awaiting "
+    + String('x', AgentEnvelope.MaxReasonChars)
+    + " test host Lib.Tests"
+
+/// FSHW-128: the breadcrumb went only to stderr, which agent mode sends to the transcript,
+/// so no gate log an agent reads named what wedged.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an agent-mode check after a wedge self-stop carries the whole breadcrumb in its envelope, once`` () =
+    withTempDir "agent-last-wedge" (fun root ->
+        seedReusableGreen root |> ignore
+        PluginWedge.writeBreadcrumb root wedgeBreadcrumb
+
+        let stdout, stderr, exitCode = runConfirm root true
+        test <@ exitCode = 0 @>
+        test <@ stderr = "" @>
+        let e = parse (stdout.Trim())
+        test <@ str e "lastWedge" = wedgeBreadcrumb @>
+        test <@ (str e "lastWedge").EndsWith "test host Lib.Tests" @>
+        test <@ PluginWedge.consumeBreadcrumb root = None @>
+
+        let again, _, _ = runConfirm root true
+        test <@ not (has (parse (again.Trim())) "lastWedge") @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``verdict reads a stored answer and leaves the breadcrumb for the next verb that runs`` () =
+    withTempDir "agent-verdict-last-wedge" (fun root ->
+        PluginWedge.writeBreadcrumb root wedgeBreadcrumb
+
+        let stdout, _, _ = runVerdict root true
+        test <@ not (has (parse (stdout.Trim())) "lastWedge") @>
+        test <@ PluginWedge.consumeBreadcrumb root = Some wedgeBreadcrumb @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a human-mode check after a wedge self-stop still prints the breadcrumb`` () =
+    withTempDir "human-last-wedge" (fun root ->
+        seedReusableGreen root |> ignore
+        PluginWedge.writeBreadcrumb root wedgeBreadcrumb
+
+        let _, stderr, _ = runConfirm root false
+        test <@ stderr.Contains("⚠ " + wedgeBreadcrumb) @>)
+
 /// The human line says the same thing in words: nothing ran, and how to make it run.
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a human-mode confirm that reuses a stored verdict says it ran nothing and names --fresh`` () =
@@ -706,6 +760,7 @@ let ``an envelope without reuse has no reused field`` () =
                 0
                 (AgentEnvelope.Shape.VerdictBacked(Some(facts "green" (Some(FullSuite(1, None))) [])))
                 None
+                None
         )
 
     test <@ not (has e "reused") @>
@@ -723,7 +778,7 @@ let ``a reused verdict that names no run reports a null runId`` () =
                       ProducedAt = producedAt } }
 
     let e =
-        parse (AgentEnvelope.render "confirm" 0 (AgentEnvelope.Shape.VerdictBacked(Some reused)) None)
+        parse (AgentEnvelope.render "confirm" 0 (AgentEnvelope.Shape.VerdictBacked(Some reused)) None None)
 
     let r = prop e "reused"
     let kind = (prop r "runId").ValueKind

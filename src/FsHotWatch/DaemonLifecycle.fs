@@ -56,7 +56,7 @@ module ExitReason =
         | DaemonStop.ConfigChanged -> ExitReason.ConfigChanged
         | DaemonStop.IdleExit window -> ExitReason.IdleExit window
         | DaemonStop.RootVanished -> ExitReason.RootVanished
-        | DaemonStop.Wedged -> ExitReason.Wedged
+        | DaemonStop.Wedged _ -> ExitReason.Wedged
         | DaemonStop.Cancelled -> ExitReason.Cancelled
 
     /// The reason's token on the wire.
