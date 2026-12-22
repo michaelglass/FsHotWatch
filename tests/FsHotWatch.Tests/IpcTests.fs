@@ -2322,13 +2322,13 @@ let ``a client is served when every acceptor's connection closed before the loop
     let suffix = Guid.NewGuid().ToString("N").Substring(0, 8)
     let pipeName = $"fshw-gap-%s{suffix}"
     let resume = TaskCompletionSource()
-    let paused = ref 0
+    let atReplacement = TaskCompletionSource()
 
     // The loop is held at its first replacement, as a starved thread pool would hold it.
     let beforeReplacing () =
         async {
-            if Interlocked.Increment &paused.contents = 1 then
-                do! resume.Task |> Async.AwaitTask
+            atReplacement.TrySetResult() |> ignore
+            do! resume.Task |> Async.AwaitTask
         }
 
     let opener: IpcServer.ConnectionOpener =
@@ -2364,8 +2364,9 @@ let ``a client is served when every acceptor's connection closed before the loop
             client.Connect 5000
             test <@ answered client && closed client @>
 
-        let loopHeld = Volatile.Read &paused.contents >= 1
-        test <@ loopHeld @>
+        // A client sees its connection close before the thread pool need have run the loop,
+        // so wait for the loop to get there (AUTOMATION-1579).
+        test <@ atReplacement.Task.Wait(HangWaitMs) @>
 
         use later = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut)
 
