@@ -19,6 +19,7 @@
          referenced by the host itself. -->
     <PackageReference Include="G-Research.FSharp.Analyzers" Version="[$(GResearchVersion)]" ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="FSharpLintAnalyzerShim" Version="[$(ShimVersion)]" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="MichaelGlass.FSharp.Analyzers" Version="[$(MichaelGlassVersion)]" ExcludeAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
   <!-- The package paths exist only after restore's generated props, hence a target. -->
   <Target Name="NameAnalyzerFolders" BeforeTargets="GetAssemblyAttributes;CoreGenerateAssemblyInfo">
@@ -30,6 +31,10 @@
       <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
         <_Parameter1>FSharpLintAnalyzerShim</_Parameter1>
         <_Parameter2>$(PkgFSharpLintAnalyzerShim)/lib/net10.0</_Parameter2>
+      </AssemblyAttribute>
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>MichaelGlass.FSharp.Analyzers</_Parameter1>
+        <_Parameter2>$(PkgMichaelGlass_FSharp_Analyzers)/analyzers/dotnet/fs</_Parameter2>
       </AssemblyAttribute>
     </ItemGroup>
   </Target>

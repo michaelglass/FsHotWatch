@@ -1,0 +1,56 @@
+diff --git i/src/MichaelGlass.FSharp.Analyzers/MichaelGlass.FSharp.Analyzers.fsproj w/src/MichaelGlass.FSharp.Analyzers/MichaelGlass.FSharp.Analyzers.fsproj
+index 3b98a7f..02c4eaa 100644
+--- i/src/MichaelGlass.FSharp.Analyzers/MichaelGlass.FSharp.Analyzers.fsproj
++++ w/src/MichaelGlass.FSharp.Analyzers/MichaelGlass.FSharp.Analyzers.fsproj
+@@ -91,8 +91,8 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Update="FSharp.Core" Version="11.0.101" />
+-    <PackageReference Include="FSharp.Analyzers.SDK" Version="0.42.0-fcs4313.4" />
++    <PackageReference Update="FSharp.Core" Version="$(FSharpCoreVersion)" />
++    <PackageReference Include="FSharp.Analyzers.SDK" Version="[$(AnalyzersSdkVersion)]" />
+     <PackageReference Include="editorconfig" Version="0.18.0" />
+     <PackageReference Include="Microsoft.SourceLink.GitHub" Version="10.0.401" PrivateAssets="All" />
+   </ItemGroup>
+diff --git i/tests/MichaelGlass.FSharp.Analyzers.Tests/MichaelGlass.FSharp.Analyzers.Tests.fsproj w/tests/MichaelGlass.FSharp.Analyzers.Tests/MichaelGlass.FSharp.Analyzers.Tests.fsproj
+index 6d138e2..2d060fa 100644
+--- i/tests/MichaelGlass.FSharp.Analyzers.Tests/MichaelGlass.FSharp.Analyzers.Tests.fsproj
++++ w/tests/MichaelGlass.FSharp.Analyzers.Tests/MichaelGlass.FSharp.Analyzers.Tests.fsproj
+@@ -30,12 +30,12 @@
+   </ItemGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Update="FSharp.Core" Version="11.0.101" />
++    <PackageReference Update="FSharp.Core" Version="$(FSharpCoreVersion)" />
+     <PackageReference Include="xunit.v3" Version="4.0.1" />
+     <PackageReference Include="xunit.v3.mtp-v2" Version="4.0.1" />
+     <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.11.2" />
+     <PackageReference Include="Unquote" Version="7.0.1" />
+-    <PackageReference Include="FSharp.Analyzers.SDK.Testing" Version="0.42.0-fcs4313.4" />
++    <PackageReference Include="FSharp.Analyzers.SDK.Testing" Version="[$(AnalyzersSdkVersion)]" />
+   </ItemGroup>
+ 
+   <ItemGroup>
+diff --git i/tests/MichaelGlass.FSharp.Analyzers.Tests/PackagingTests.fs w/tests/MichaelGlass.FSharp.Analyzers.Tests/PackagingTests.fs
+index ae3fc76..1dc0d6f 100644
+--- i/tests/MichaelGlass.FSharp.Analyzers.Tests/PackagingTests.fs
++++ w/tests/MichaelGlass.FSharp.Analyzers.Tests/PackagingTests.fs
+@@ -124,14 +124,14 @@ let private extractAnalyzerPath () =
+     dir
+ 
+ [<Fact>]
+-let ``the packed analyzers load and run under an SDK 0.42 host`` () =
++let ``the packed analyzers load and run under an SDK 0.43 host`` () =
+     // The SDK's loader skips, without an error, every analyzer built against a different
+-    // SDK major.minor than the host's. So a host on 0.42 loading ZERO of these would look
++    // SDK major.minor than the host's. So a host on 0.43 loading ZERO of these would look
+     // exactly like a clean file. Load the PACKAGE's folder the way a host does and prove
+     // the set is found, runs, and reports.
+     let hostSdk = typeof<FSharp.Analyzers.SDK.CliContext>.Assembly.GetName().Version
+ 
+-    test <@ (hostSdk.Major, hostSdk.Minor) = (0, 42) @>
++    test <@ (hostSdk.Major, hostSdk.Minor) = (0, 43) @>
+ 
+     let dir = extractAnalyzerPath ()
+ 

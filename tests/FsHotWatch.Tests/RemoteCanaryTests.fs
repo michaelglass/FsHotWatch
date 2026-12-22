@@ -501,13 +501,20 @@ let ``server half: the watchdog's cat does not outlive the script while the rele
     // The watchdog was killed before its `cat`, which was then no child of it for `pkill -P`
     // to find: the `cat` held the releaser's connection open after the script exited.
     withTempDir "remote-canary-server-cat" (fun home ->
-        let runDir, _ = serverMachine home "touch gate-ran" ""
         let pidFile = Path.Combine(home, "watchdog-cat.pid")
+        // The gate ends only once the watchdog's `cat` is running: a gate that ended first had
+        // the watchdog stopped before there was a `cat` to outlive anything (FSHW-135). It gives
+        // up after 30 s, so a watchdog that never starts one fails the gate, not the clock.
+        let gate =
+            $"for _ in $(seq 300); do [ -s '{pidFile}' ] && exec touch gate-ran; sleep 0.1; done; exit 1"
+
+        let runDir, _ = serverMachine home gate ""
         // Only the watchdog runs `cat` with no arguments: that one writes its pid, then becomes
         // the real `cat` (same pid). Not `exec -a`: a coreutils multicall `cat` reads argv[0].
+        // The `sleep` is a loaded box's slow start, made certain.
         executable
             (Path.Combine(home, "bin", "cat"))
-            $"#!/usr/bin/env bash\nreal=$(PATH=${{PATH#*:}} command -v cat)\n[ $# -eq 0 ] && echo $$ >'{pidFile}'\nexec \"$real\" \"$@\"\n"
+            $"#!/usr/bin/env bash\nreal=$(PATH=${{PATH#*:}} command -v cat)\n[ $# -eq 0 ] && sleep 1 && echo $$ >'{pidFile}'\nexec \"$real\" \"$@\"\n"
 
         let alive () =
             let start = ProcessStartInfo("kill")

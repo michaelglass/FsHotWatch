@@ -4,14 +4,14 @@ FsHotWatch needs compiler fixes that no FSharp.Compiler.Service on nuget.org car
 build FCS ourselves from a pinned dotnet/fsharp main commit with our open upstream pull requests
 merged on top, and publish it to a public NuGet feed of our own (FSHW-59). An analyzer runs only on
 the FCS it was compiled against, so every build also rebuilds the analyzer packages the daemon
-hosts and publishes them with it (FSHW-60). This repository restores from that feed
+hosts and publishes them with it (FSHW-60, FSHW-135). This repository restores from that feed
 ([How this repository uses it](#how-this-repository-uses-it)).
 
 | | |
 |---|---|
 | Feed | `https://michaelglass.github.io/nuget-feed/index.json` (no token needed) |
 | FCS package | `FSharp.Compiler.Service` `43.14.200-mg.2` |
-| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.2`<br>`FSharpLintAnalyzerShim` `0.6.0-alpha.1.fcs.43.14.200.mg.2` |
+| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.2`<br>`FSharpLintAnalyzerShim` `0.6.0-alpha.1.fcs.43.14.200.mg.2`<br>`MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2.fcs.43.14.200.mg.2` |
 | FSharp.Core | nuget.org's `11.0.102`, served unchanged on the feed too |
 | Pin | [`upstream-fcs/pin.json`](../upstream-fcs/pin.json) |
 | Scripts | [`scripts/upstream-fcs.sh`](../scripts/upstream-fcs.sh), then [`scripts/upstream-analyzers.sh`](../scripts/upstream-analyzers.sh) |
@@ -22,7 +22,8 @@ The `-mg.N` suffix makes it a prerelease of 43.14.200, so a real NuGet 43.14.200
 ## How this repository uses it
 
 The checked-in [`nuget.config`](../nuget.config) names nuget.org and the feed, clears every source
-the machine adds, and maps the feed to the four packages we publish and nothing else. So a fresh
+the machine adds, and maps the feed to the four of its packages this repository uses and nothing else
+(`MichaelGlass.FSharp.Analyzers` is there for consumers). So a fresh
 clone needs the .NET SDK `global.json` names and one command, from the repository's root:
 
 ```bash
@@ -63,6 +64,7 @@ upstream's own, then the FCS build it was compiled against.
 | `G-Research.FSharp.Analyzers` `0.28.0` | [G-Research/fsharp-analyzers `1e4ce3d27e93`](https://github.com/G-Research/fsharp-analyzers/commit/1e4ce3d27e932e9b6d046c9875982dedf7034563) (two commits after v0.28.0) | none |
 | `FSharpLintAnalyzerShim` `0.6.0-alpha.1` | [michaelglass/FsharpLintAnalyzerShim `41de4ec1e4e2`](https://github.com/michaelglass/FsharpLintAnalyzerShim/commit/41de4ec1e4e27e0b695ee67dca5f1bf1a142f175) (main after v0.6.0-alpha.1) | [`FSharpLintAnalyzerShim.patch`](../upstream-fcs/FSharpLintAnalyzerShim.patch): dependency versions and the FCS line it accepts |
 | `FSharpLint.Core`, bundled in the shim | [michaelglass/FSharpLint `50e34b163d16`](https://github.com/michaelglass/FSharpLint/commit/50e34b163d16dbe928d469936f81d8ca4c38e1dc) (branch `fcs-43.13`) | [`FSharpLint.patch`](../upstream-fcs/FSharpLint.patch): FCS 43.14 syntax |
+| `MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2` | [michaelglass/fsharp-analyzers `f2397931ccb7`](https://github.com/michaelglass/fsharp-analyzers/commit/f2397931ccb72a7f23834fb4c869c3703554b8b5) (branch `fcs-43.13`, after v0.2.0-alpha.2) | [`MichaelGlass.FSharp.Analyzers.patch`](../upstream-fcs/MichaelGlass.FSharp.Analyzers.patch): dependency versions, and the SDK version its packaging test expects |
 
 ## How it is built
 
@@ -80,7 +82,10 @@ serves Microsoft's FSharp.Core 11.0.102 package unchanged beside it, so the feed
 FCS's dependencies.
 
 `scripts/upstream-analyzers.sh <work dir> <out dir>` takes that `<out dir>`, clones each analyzer
-source afresh and builds it against the FCS package found there. Before it adds the packages to
+source afresh and builds it against the FCS package found there. It also runs the test suite of
+`MichaelGlass.FSharp.Analyzers` on that FCS, for which it packs `FSharp.Analyzers.SDK.Testing`
+([patched](../upstream-fcs/FSharp.Analyzers.SDK.Testing.patch) for 43.14's snapshot types)
+without shipping it. Before it adds the packages to
 `<out dir>`, [`scripts/upstream-analyzers-check.sh`](../scripts/upstream-analyzers-check.sh) loads
 them in a host on that FCS and runs them over a sample file. The check fails when an analyzer was
 compiled against another FCS, throws, or does not report the finding the sample holds for it.
@@ -98,7 +103,7 @@ own ticket and happens only on purpose: when one of our PRs changes or merges, o
 upstream fix. Main is not tracked automatically.
 
 `build` covers every package, so any change to an analyzer's commit or patch bumps it too: the feed
-never replaces a version it already holds. When FCS moves to a new minor version, expect the
+never replaces a version it already holds. Adding a package the feed does not hold yet needs no bump. When FCS moves to a new minor version, expect the
 patches to need work, and change the FCS line in `FSharpLintAnalyzerShim.patch`; the analyzer
 check fails until it matches.
 
@@ -128,6 +133,34 @@ FSharpLint.Core.dll was compiled against FCS 43.14.200.0
 loaded 1 analyzer(s) from …/fsharplintanalyzershim/0.6.0-alpha.1.fcs.43.14.200.mg.2/lib/net10.0
 findings: ["FL0039"]
 ```
+
+`MichaelGlass.FSharp.Analyzers` joined the same feed build on 2026-12-22.
+[Run 51076261100](https://github.com/michaelglass/FsHotWatch/actions/runs/51076261100) passed its
+suite on our FCS (87 passed, 0 failed), published it, and ran it from the feed beside the other two:
+
+```text
+MichaelGlass.FSharp.Analyzers.dll was compiled against FCS 43.14.200.0
+loaded 5 analyzer(s) from …/michaelglass.fsharp.analyzers/0.2.0-alpha.2.fcs.43.14.200.mg.2/analyzers/dotnet/fs
+findings: ["MGA-WILDCARD-001"]
+```
+
+### In a released fshw
+
+The same day `fshotwatch.cli` `0.14.0-alpha.172` from nuget.org checked a one-file project (macOS,
+arm64) whose `analyzers.paths` name the three packages restored from the feed. It refused no set,
+no analyzer crashed, and each package reported the finding the file holds for it:
+
+```text
+[analyzers] Loaded 19 analyzers from 3 paths
+findings: 3 failing (1 files, 19 analyzers) — 3 finding(s)
+src/Sample/Sample.fs(3,15): error FL0039: …
+src/Sample/Sample.fs(8,30): error GRA-STRING-002: …
+src/Sample/Sample.fs(17,6): error MGA-WILDCARD-001: …
+```
+
+A consumer's `packageSourceMapping` must map `FSharp.Compiler.Service` and `FSharp.Analyzers.SDK`
+to the feed as well as the analyzer packages: `G-Research.FSharp.Analyzers` depends on our builds
+of both, and without the mapping the restore fails with NU1102.
 
 ## The lint suites on this FCS
 

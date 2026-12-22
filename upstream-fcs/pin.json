@@ -52,6 +52,12 @@
         "commit": "50e34b163d16dbe928d469936f81d8ca4c38e1dc",
         "note": "branch fcs-43.13: the fork commit the shim's paket.lock names (08f601af) plus the port to the FCS 43.13 syntax tree; the package bundles the FSharpLint.Core built from it"
       }
+    },
+    "MichaelGlass.FSharp.Analyzers": {
+      "repository": "https://github.com/michaelglass/fsharp-analyzers.git",
+      "commit": "f2397931ccb72a7f23834fb4c869c3703554b8b5",
+      "version": "0.2.0-alpha.2",
+      "note": "branch fcs-43.13: main after v0.2.0-alpha.2 plus the port to the FCS 43.13 syntax tree; built with upstream-fcs/MichaelGlass.FSharp.Analyzers.patch"
     }
   }
 }

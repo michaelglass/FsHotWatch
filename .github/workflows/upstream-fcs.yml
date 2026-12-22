@@ -117,11 +117,13 @@ jobs:
           sdk="$(shipped FSharp.Analyzers.SDK)"
           gresearch="$(shipped G-Research.FSharp.Analyzers)"
           shim="$(shipped FSharpLintAnalyzerShim)"
+          michaelglass="$(shipped MichaelGlass.FSharp.Analyzers)"
           {
             echo "FCS_VERSION=$fcs"
             echo "SDK_VERSION=$sdk"
             echo "GRESEARCH_VERSION=$gresearch"
             echo "SHIM_VERSION=$shim"
+            echo "MICHAELGLASS_VERSION=$michaelglass"
           } >>"$GITHUB_ENV"
           served() { # <lowercase package id> <version>
             local url="${FEED_URL%index.json}flatcontainer/$1/index.json"
@@ -136,6 +138,7 @@ jobs:
           served fsharp.analyzers.sdk "$sdk"
           served g-research.fsharp.analyzers "$gresearch"
           served fsharplintanalyzershim "$shim"
+          served michaelglass.fsharp.analyzers "$michaelglass"
       - name: Clean restore from the feed alone
         run: |
           docker run --rm -e FCS_VERSION -e FEED_URL mcr.microsoft.com/dotnet/sdk:10.0 bash -euo pipefail -c '
@@ -167,4 +170,4 @@ jobs:
       - name: Run the analyzers from the feed
         run: >-
           scripts/upstream-analyzers-check.sh "$FEED_URL" "$RUNNER_TEMP/analyzer-check"
-          "$FCS_VERSION" "$SDK_VERSION" "$GRESEARCH_VERSION" "$SHIM_VERSION"
+          "$FCS_VERSION" "$SDK_VERSION" "$GRESEARCH_VERSION" "$SHIM_VERSION" "$MICHAELGLASS_VERSION"
