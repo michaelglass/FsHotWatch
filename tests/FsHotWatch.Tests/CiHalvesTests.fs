@@ -315,16 +315,19 @@ let ``a red confirm stays red when a SIGHUP then ends the integration half`` () 
         test <@ code = 1 @>
         test <@ summaryOf "confirm" output = [ "ci: confirm      ran 10 tests in run deadbeef — FAILED (exit 1)" ] @>)
 
+/// The script passes a SIGHUP on to the half (FSHW-144), so a half that completes is one that
+/// ignores it.
+let private hangUpAndSurvive = "trap '' HUP; kill -HUP $PPID; "
+
 [<Fact>]
 let ``an integration half that completes through a SIGHUP keeps its own result`` () =
     withTempDir "ci-halves-survives-hangup" (fun dir ->
         earlierVerdict dir (verdictJson "6bf6c9ad" "2026-11-14T05:47:00.0000000Z" [ suite "FsHotWatch.Tests" 1 ])
 
-        let green, _ =
-            runHalves dir "true" ("kill -HUP $PPID; " + integrationThatRuns 151 0)
+        let green, _ = runHalves dir "true" (hangUpAndSurvive + integrationThatRuns 151 0)
 
         let red, output =
-            runHalves dir "true" ("kill -HUP $PPID; " + integrationThatRuns 151 3)
+            runHalves dir "true" (hangUpAndSurvive + integrationThatRuns 151 3)
 
         test <@ green = 0 @>
         test <@ red = 2 @>
@@ -490,3 +493,90 @@ let ``a SIGHUP sent to mise alone is named as relayed, not blamed on mise`` () =
             test <@ line.StartsWith($"ci: SIGHUP       relayed by pid %s{misePid}: ", StringComparison.Ordinal) @>
             test <@ line.EndsWith("signalled alone, by a process the gate cannot see", StringComparison.Ordinal) @>
         | lines -> failwithf "expected one SIGHUP line, got %A in:\n%s" lines output)
+
+/// FSHW-144: the gate's own tests hung it up, through the kernel. When the last member of a
+/// process group with a parent in another group of the same session goes, or that parent does, and
+/// a member of the group is stopped, the kernel sends the whole group SIGHUP. `Process.Kill` with
+/// `entireProcessTree` stops each process it kills, and macOS miscounts the members left when
+/// launchd adopts orphans of its own session, where a factory gate runs. That miscount needs
+/// launchd's session; the parent going away applies the same rule in any session. So the half
+/// stops a child of its own, then ends the stand-in for mise, the parent the gate's group has.
+[<Fact>]
+let ``a half with a stopped process does not get the gate hung up by the kernel`` () =
+    withTempDir "ci-halves-kernel-hangup" (fun dir ->
+        let integration =
+            "sleep 60 & stopped=$!; kill -STOP $stopped; "
+            + "until ps -o stat= -p $stopped | grep -q T; do sleep 0.05; done; "
+            + "until [ -s mise.pid ]; do sleep 0.05; done; "
+            + "kill -KILL $(cat mise.pid); "
+            // The hang-up, when there is one, comes as the parent exits.
+            + "while kill -0 $(cat mise.pid) 2>/dev/null; do sleep 0.05; done; sleep 0.2; "
+            + "kill -KILL $stopped; "
+            + integrationThatRuns 151 0
+
+        // The gate outlives its parent here, so its output goes to a file, read once it has ended.
+        let start =
+            bashThatCanHangUp [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise > gate.out 2>&1 & wait $!" ]
+
+        start.WorkingDirectory <- dir
+        start.Environment["FAKE_MISE"] <- fakeMise
+        start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+        start.Environment["CONFIRM"] <- "true"
+        start.Environment["INTEGRATION"] <- integration
+        use shell = Process.Start start
+        shell.WaitForExit()
+
+        let output () =
+            File.ReadAllText(Path.Combine(dir, "gate.out"))
+
+        waitUntil (fun () -> not (List.isEmpty (summaryOf "integration" (output ())))) 30000
+
+        test <@ summaryOf "integration" (output ()) = [ "ci: integration  ran 151 tests, 0 failed" ] @>
+        test <@ List.isEmpty (summaryOf "SIGHUP" (output ())) @>)
+
+/// FSHW-144: a half is no longer in the gate's process group, so a TERM that stops the gate reaches
+/// it only through the script, which must not leave it running.
+[<Fact>]
+let ``a TERM that stops the gate stops the half too`` () =
+    withTempDir "ci-halves-term" (fun dir ->
+        let code, _ =
+            runHalves dir "true" "echo $$ > half.pid; kill -TERM $PPID; exec sleep 60"
+
+        let half = int (File.ReadAllText(Path.Combine(dir, "half.pid")))
+
+        // 128 + SIGTERM(15)
+        test <@ code = 143 @>
+        test <@ FsHotWatch.ProcessHelper.isProcessAlive half = FsHotWatch.ProcessHelper.Liveness.Gone @>)
+
+/// FSHW-144: the kernel's own hang-up arrives, on macOS, with the pid of a process that was only
+/// exiting, and the gate's line called that process the sender. The recorder runs in a group that
+/// has a stopped process and one parent outside it, and that parent is killed.
+[<Fact>]
+let ``a SIGHUP from the kernel is not blamed on the process that was exiting`` () =
+    withTempDir "ci-halves-kernel-sender" (fun dir ->
+        let group =
+            "trap '' HUP; perl \"$RECORDER\" $$ sender > ready & "
+            + "until [ -s ready ]; do sleep 0.05; done; "
+            + "sleep 60 & stopped=$!; kill -STOP $stopped; "
+            + "until ps -o stat= -p $stopped | grep -q T; do sleep 0.05; done; "
+            + "kill -KILL $PPID; "
+            + "for _ in $(seq 200); do [ -s sender ] && break; sleep 0.05; done; "
+            + "kill -KILL $stopped; touch finished"
+
+        let start =
+            bashThatCanHangUp
+                [ "-c"
+                  "set -m; bash -c 'set -m; bash -c \"$GROUP\" & wait' > /dev/null 2>&1 & wait $!" ]
+
+        start.WorkingDirectory <- dir
+        start.Environment["GROUP"] <- group
+        start.Environment["RECORDER"] <- Path.Combine(repoRoot (), "scripts", "record-sighup.pl")
+        use shell = Process.Start start
+        shell.WaitForExit()
+        waitUntil (fun () -> File.Exists(Path.Combine(dir, "finished"))) 30000
+
+        match File.ReadAllLines(Path.Combine(dir, "sender")) with
+        | [| pid; sender |] ->
+            test <@ pid = "0" @>
+            test <@ sender.StartsWith("the kernel", StringComparison.Ordinal) @>
+        | lines -> failwithf "expected a pid and a sender, got %A" lines)
