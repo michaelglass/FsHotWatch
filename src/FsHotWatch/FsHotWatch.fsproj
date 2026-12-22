@@ -74,7 +74,6 @@
     <Compile Include="VcsPosition.fs" />
     <Compile Include="VcsQuiet.fs" />
     <Compile Include="FileStamp.fs" />
-    <Compile Include="Interruption.fs" />
     <Compile Include="PathToken.fs" />
     <Compile Include="AttachHandshake.fs" />
     <Compile Include="WatchRouter.fs" />
@@ -103,6 +102,7 @@
     <Compile Include="AppendLine.fs" />
     <Compile Include="BuildTimings.fs" />
     <Compile Include="DaemonStop.fs" />
+    <Compile Include="Interruption.fs" />
     <Compile Include="DaemonLifecycle.fs" />
     <Compile Include="RunRecords.fs" />
     <Compile Include="SupervisedWork.fs" />

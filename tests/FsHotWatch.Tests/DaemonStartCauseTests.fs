@@ -244,7 +244,7 @@ let ``every stop cause leaves its own reason`` () =
           DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full, ExitReason.IdleExit DaemonStop.IdleExitWindow.Full
           DaemonStop.IdleExit pressureShortened, ExitReason.IdleExit pressureShortened
           DaemonStop.RootVanished, ExitReason.RootVanished
-          DaemonStop.Wedged, ExitReason.Wedged
+          DaemonStop.Wedged "daemon was wedged on 'build'", ExitReason.Wedged
           DaemonStop.Cancelled, ExitReason.Cancelled ]
 
     for cause, reason in pairs do

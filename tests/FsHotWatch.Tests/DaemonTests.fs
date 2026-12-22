@@ -1578,7 +1578,8 @@ let ``the scan after an interrupted shutdown re-stamps its sources and clears th
             tmpDir
             { At = DateTime.UtcNow.AddMinutes -1.0
               Pid = 1
-              InFlight = [ "build" ] }
+              InFlight = [ "build" ]
+              Cause = FsHotWatch.Interruption.Stopped FsHotWatch.DaemonStop.Cancelled }
 
         let loader =
             CountingWorkspaceLoader(

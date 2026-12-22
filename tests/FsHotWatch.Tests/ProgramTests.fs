@@ -1465,7 +1465,8 @@ let private recordInterruption (root: string) =
         root
         { At = interruptedAt
           Pid = 4242
-          InFlight = [ "build" ] }
+          InFlight = [ "build" ]
+          Cause = FsHotWatch.Interruption.Stopped(FsHotWatch.DaemonStop.Signal FsHotWatch.DaemonStop.SigTerm) }
 
 [<Fact>]
 let ``a stop that interrupted work says what it interrupted`` () =
@@ -1495,6 +1496,31 @@ let ``a check whose daemon was shut down under it names the shutdown as its reas
         test <@ reason.Contains "shut down" @>
         test <@ reason.Contains "build" @>
         test <@ reason.Contains "not a crash" @>)
+
+[<Fact>]
+let ``a check whose daemon stopped itself over a wedge names the wedge, not a requested stop`` () =
+    // FSHW-128: every interruption read as "a requested stop", a wedge self-stop included.
+    withTempDir "check-wedged" (fun root ->
+        FsHotWatch.Interruption.record
+            root
+            { At = interruptedAt
+              Pid = 4242
+              InFlight = [ "test-prune" ]
+              Cause =
+                FsHotWatch.Interruption.Stopped(
+                    FsHotWatch.DaemonStop.Wedged(
+                        FsHotWatch.PluginWedge.wedgeRecoveryMessage
+                            "test-prune"
+                            interruptedAt
+                            (TimeSpan.FromMinutes 65.0)
+                    )
+                ) }
+
+        let reason = endedWithoutVerdictReason (interruptedAt.AddSeconds -5.0) root
+
+        test <@ reason.Contains "wedged on 'test-prune'" @>
+        test <@ reason.Contains "no completion in 1h 5m" @>
+        test <@ not (reason.Contains "requested stop") @>)
 
 [<Fact>]
 let ``a check that ended without a verdict and without a shutdown keeps the plain reason`` () =

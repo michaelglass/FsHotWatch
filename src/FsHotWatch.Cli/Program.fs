@@ -4016,6 +4016,7 @@ let private executeCommandRendered
     (opts: GlobalOptions)
     (config: DaemonConfiguration)
     (startupTimeoutSeconds: float)
+    (lastWedge: string option)
     : int =
     let mode = renderModeFor opts config.AgentMode
     let noWarnFail = opts.NoWarnFail
@@ -4025,14 +4026,15 @@ let private executeCommandRendered
     //      leftover of a crash or a kill, cleaned on the next command instead
     //      of accumulating for an external reaper.
     //   2. If the daemon restarted ITSELF over a wedge, say what it did — the
-    //      last-wedge breadcrumb is the recovery notice the daemon could not
-    //      print to a terminal it never had. Printed once, then consumed.
+    //      last-wedge breadcrumb (`lastWedge`, consumed by the caller so agent mode's
+    //      envelope carries it too) is the recovery notice the daemon could not
+    //      print to a terminal it never had.
     // Not for `headroom`, which reports stale pidfiles and must not remove them first.
     match command with
     | Headroom -> ()
     | _ -> cleanStalePidfile repoRoot
 
-    match PluginWedge.consumeBreadcrumb repoRoot with
+    match lastWedge with
     | Some message -> eprintfn "⚠ %s" message
     | None -> ()
 
@@ -5026,7 +5028,9 @@ let internal executeCommandWatchingConfig
     (config: DaemonConfiguration)
     (startupTimeoutSeconds: float)
     : int =
-    let rendered () =
+    // The last-wedge breadcrumb, read and removed once, by a verb that runs: `verdict`
+    // reads a stored answer and leaves it for the next one.
+    let rendered (lastWedge: string option) =
         executeCommandRendered
             watchConfig
             link
@@ -5039,13 +5043,14 @@ let internal executeCommandWatchingConfig
             opts
             config
             startupTimeoutSeconds
+            lastWedge
 
     let token = commandToken command
 
     // `verdict` keeps no transcript, so it does not write these: it reads a stored answer.
-    let renderedWithHeldLog () =
+    let renderedWithHeldLog (lastWedge: string option) () =
         opts.HeldConfigLog |> List.iter (eprintfn "%s")
-        rendered ()
+        rendered lastWedge
 
     match renderModeFor opts config.AgentMode, agentGateFor command with
     | ProgressRenderer.Agent, AgentGate.VerdictRead ->
@@ -5055,13 +5060,16 @@ let internal executeCommandWatchingConfig
         let facts =
             AgentEnvelope.factsOf (AgentEnvelope.Evidence.ByVerdictVerb report) exitCode
 
-        printfn "%s" (AgentEnvelope.render token exitCode (AgentEnvelope.Shape.VerdictBacked facts) None)
+        printfn "%s" (AgentEnvelope.render token exitCode (AgentEnvelope.Shape.VerdictBacked facts) None None)
         exitCode
     | ProgressRenderer.Agent, AgentGate.VerdictAfterRun ->
         // Taken BEFORE the command runs: a verdict published earlier than this was not
         // produced by this invocation (`AgentEnvelope.reusedBy`).
         let invokedAt = DateTime.UtcNow
-        let exitCode, transcript = AgentEnvelope.capture repoRoot renderedWithHeldLog
+        let lastWedge = PluginWedge.consumeBreadcrumb repoRoot
+
+        let exitCode, transcript =
+            AgentEnvelope.capture repoRoot (renderedWithHeldLog lastWedge)
 
         // The verdict on disk answers for this run only when it applies to this tree and
         // records this exit code (`AgentEnvelope.factsOf`); otherwise the exit code and
@@ -5078,13 +5086,20 @@ let internal executeCommandWatchingConfig
                 FsHotWatch.Logging.debug "agent" $"verdict unreadable after the run: %s{ex.Message}"
                 None
 
-        printfn "%s" (AgentEnvelope.render token exitCode (AgentEnvelope.Shape.VerdictBacked facts) (Some transcript))
+        printfn
+            "%s"
+            (AgentEnvelope.render token exitCode (AgentEnvelope.Shape.VerdictBacked facts) (Some transcript) lastWedge)
+
         exitCode
     | ProgressRenderer.Agent, AgentGate.OwnOutput ->
-        let exitCode, transcript = AgentEnvelope.capture repoRoot renderedWithHeldLog
-        printfn "%s" (AgentEnvelope.render token exitCode AgentEnvelope.Shape.OutputBacked (Some transcript))
+        let lastWedge = PluginWedge.consumeBreadcrumb repoRoot
+
+        let exitCode, transcript =
+            AgentEnvelope.capture repoRoot (renderedWithHeldLog lastWedge)
+
+        printfn "%s" (AgentEnvelope.render token exitCode AgentEnvelope.Shape.OutputBacked (Some transcript) lastWedge)
         exitCode
-    | _ -> rendered ()
+    | _ -> rendered (PluginWedge.consumeBreadcrumb repoRoot)
 
 let executeCommandWith
     (link: DaemonLink)
@@ -5235,7 +5250,7 @@ let internal forwardPluginCommandIn
     match renderModeFor opts false with
     | ProgressRenderer.Agent ->
         let exitCode, transcript = AgentEnvelope.capture repoRoot forward
-        printfn "%s" (AgentEnvelope.render cmd exitCode AgentEnvelope.Shape.OutputBacked (Some transcript))
+        printfn "%s" (AgentEnvelope.render cmd exitCode AgentEnvelope.Shape.OutputBacked (Some transcript) None)
         exitCode
     | ProgressRenderer.Compact
     | ProgressRenderer.Verbose -> forward ()
@@ -5283,7 +5298,7 @@ let internal reportConfigLoadError
     match mode, shape with
     | ProgressRenderer.Agent, Some shape ->
         let exitCode, transcript = AgentEnvelope.capture repoRoot report
-        printfn "%s" (AgentEnvelope.render (commandToken command) exitCode shape (Some transcript))
+        printfn "%s" (AgentEnvelope.render (commandToken command) exitCode shape (Some transcript) None)
         exitCode
     | _ -> report ()
 
