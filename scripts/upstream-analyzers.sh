@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# upstream-analyzers: build FSharp.Analyzers.SDK, G-Research.FSharp.Analyzers and
-# FSharpLintAnalyzerShim against the FCS scripts/upstream-fcs.sh just built, from the source
-# commits named under `analyzers` in upstream-fcs/pin.json (FSHW-60). An analyzer runs only on
+# upstream-analyzers: build FSharp.Analyzers.SDK, G-Research.FSharp.Analyzers,
+# FSharpLintAnalyzerShim and MichaelGlass.FSharp.Analyzers against the FCS
+# scripts/upstream-fcs.sh just built, from the source commits named under `analyzers` in
+# upstream-fcs/pin.json (FSHW-60, FSHW-135). An analyzer runs only on
 # the FCS it was compiled against, so these ship with every FCS build. docs/upstream-fcs.md says
 # what they carry.
 #
@@ -60,6 +61,7 @@ version_for() { # <analyzer id>
 sdk_version="$(version_for FSharp.Analyzers.SDK)"
 gresearch_version="$(version_for G-Research.FSharp.Analyzers)"
 shim_version="$(version_for FSharpLintAnalyzerShim)"
+michaelglass_version="$(version_for MichaelGlass.FSharp.Analyzers)"
 
 clone() { # <repository> <commit> <dir>
     git clone --quiet --no-checkout "$1" "$3"
@@ -88,10 +90,9 @@ common_args=(
 
 # The SDK and the G-Research analyzers take their version from the newest entry of a changelog
 # (Ionide.KeepAChangelog.Tasks), so each is handed one that names this rebuild.
-pack_with_changelog() { # <analyzer id> <version> <project in the clone>
+pack_with_changelog() { # <analyzer id> <version> <project in its clone>
     local source="$work/$1" commit date
     commit="$(pinned "$1" commit)"
-    clone_analyzer "$1"
     date="$(git -C "$source" show -s --format=%cs HEAD)"
     cat >"$work/$1.changelog.md" <<EOF
 # Changelog
@@ -111,8 +112,15 @@ EOF
     )
 }
 
+clone_analyzer FSharp.Analyzers.SDK
 pack_with_changelog FSharp.Analyzers.SDK "$sdk_version" \
     src/FSharp.Analyzers.SDK/FSharp.Analyzers.SDK.fsproj
+# Packed but not shipped: the MichaelGlass.FSharp.Analyzers suite below needs it on this FCS.
+# Its patch is applied only now, after the shipped SDK is packed without it.
+git -C "$work/FSharp.Analyzers.SDK" apply "$repo_root/upstream-fcs/FSharp.Analyzers.SDK.Testing.patch"
+pack_with_changelog FSharp.Analyzers.SDK "$sdk_version" \
+    src/FSharp.Analyzers.SDK.Testing/FSharp.Analyzers.SDK.Testing.fsproj
+clone_analyzer G-Research.FSharp.Analyzers
 pack_with_changelog G-Research.FSharp.Analyzers "$gresearch_version" \
     src/FSharp.Analyzers/FSharp.Analyzers.fsproj
 
@@ -127,6 +135,19 @@ git -C "$shim/paket-files/github.com/michaelglass/FSharpLint" apply "$repo_root/
 # ReleaseBuild stops RefStamp from appending a local source ref to the version.
 (cd "$shim" && dotnet pack FSharpLintAnalyzerShim.fsproj "${common_args[@]}" \
     "-p:ShimVersion=$shim_version" -p:ReleaseBuild=true)
+
+clone_analyzer MichaelGlass.FSharp.Analyzers
+(
+    cd "$work/MichaelGlass.FSharp.Analyzers"
+    dotnet pack src/MichaelGlass.FSharp.Analyzers/MichaelGlass.FSharp.Analyzers.fsproj \
+        "${common_args[@]}" "-p:Version=$michaelglass_version" -p:ReleaseBuild=true
+    # Its own suite, on this FCS. The properties go through the environment, where MSBuild also
+    # reads them, because a packaging test runs `dotnet pack` itself.
+    env "FSharpCoreVersion=$core_version" "AnalyzersSdkVersion=$sdk_version" \
+        "RestoreAdditionalProjectSources=$out;$packed" NuGetAudit=false \
+        dotnet test -c Release \
+        --project tests/MichaelGlass.FSharp.Analyzers.Tests/MichaelGlass.FSharp.Analyzers.Tests.fsproj
+)
 
 # --- what was packed is what the pin names ---------------------------------------------------
 shipped=()
@@ -147,11 +168,12 @@ expect() { # <analyzer id> <version>: the package exists and names its pinned so
 expect FSharp.Analyzers.SDK "$sdk_version"
 expect G-Research.FSharp.Analyzers "$gresearch_version"
 expect FSharpLintAnalyzerShim "$shim_version"
+expect MichaelGlass.FSharp.Analyzers "$michaelglass_version"
 
 # The check restores from one folder, as a consumer restores from the one feed.
 cp "$fcs_package" "$core_package" "$packed/"
 "$repo_root/scripts/upstream-analyzers-check.sh" "$packed" "$work/check" \
-    "$fcs_version" "$sdk_version" "$gresearch_version" "$shim_version"
+    "$fcs_version" "$sdk_version" "$gresearch_version" "$shim_version" "$michaelglass_version"
 
 for entry in "${shipped[@]}"; do
     cp "$packed/${entry% *}.${entry#* }.nupkg" "$out/"

@@ -32,7 +32,10 @@ let private packages =
       { Folder = folderOf "FSharpLintAnalyzerShim"
         FcsBound = [ "FSharpLintAnalyzerShim.dll"; "FSharpLint.Core.dll" ]
         // FSharpLint's RecordFieldNames: it reads the record syntax FCS 43.13 changed.
-        Finding = "FL0039" } ]
+        Finding = "FL0039" }
+      { Folder = folderOf "MichaelGlass.FSharp.Analyzers"
+        FcsBound = [ "MichaelGlass.FSharp.Analyzers.dll" ]
+        Finding = "MGA-WILDCARD-001" } ]
 
 /// Record syntax (FCS 43.13 changed its nodes), an interpolated hole with a specifier (so did
 /// its), and one finding for each package.
@@ -45,6 +48,15 @@ let origin = { x = 0; Y = 0 }
 let moved = { origin with Y = 1 }
 let describe (point: Point) = $"at %d{point.x}"
 let isSample (text: string) = text.StartsWith "sample"
+
+type Shape =
+    | Circle
+    | Square
+
+let isCircle shape =
+    match shape with
+    | Circle -> true
+    | _ -> false
 """
 
 /// The FCS version `dll`'s metadata says it was compiled against.

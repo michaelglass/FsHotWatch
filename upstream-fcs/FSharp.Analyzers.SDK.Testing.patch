@@ -1,0 +1,43 @@
+diff --git i/src/FSharp.Analyzers.SDK.Testing/FSharp.Analyzers.SDK.Testing.fs w/src/FSharp.Analyzers.SDK.Testing/FSharp.Analyzers.SDK.Testing.fs
+index 83135ca..94717a0 100644
+--- i/src/FSharp.Analyzers.SDK.Testing/FSharp.Analyzers.SDK.Testing.fs
++++ w/src/FSharp.Analyzers.SDK.Testing/FSharp.Analyzers.SDK.Testing.fs
+@@ -46,10 +46,10 @@ type FSharpProjectSnapshot with
+             "",
+             None,
+             None,
++            [||],
+             [],
+             [],
+-            [],
+-            [],
++            [||],
+             false,
+             false,
+             DateTime.UtcNow,
+@@ -160,7 +160,6 @@ isFSharpFile line
+             else
+                 None
+         )
+-        |> Array.toList
+ 
+     let otherOptions =
+         compilerArgs
+@@ -174,7 +173,7 @@ isFSharpFile line
+         sourceFiles,
+         [],
+         otherOptions,
+-        [],
++        [||],
+         false,
+         false,
+         DateTime.UtcNow,
+@@ -386,6 +385,8 @@ match opts with
+                     |> List.map (fun sf ->
+                         FSharpFileSnapshot.CreateFromDocumentSource(sf.FileName, docSource)
+                     )
++                    |> Async.Sequential
++                    |> Async.RunSynchronously
+ 
+                 let snap =
+                     FSharpProjectSnapshot.Create(

@@ -5,14 +5,14 @@
 # not load, throws, or reports nothing (FSHW-60).
 #
 #   scripts/upstream-analyzers-check.sh <feed: URL or folder> <work dir> \
-#       <FCS version> <SDK version> <G-Research version> <shim version>
+#       <FCS version> <SDK version> <G-Research version> <shim version> <MichaelGlass version>
 #
 # The feed serves the packages we build; everything else comes from nuget.org. <work dir> is
 # removed first and holds its own empty package cache.
 set -euo pipefail
 
-if [ $# -ne 6 ]; then
-    echo "usage: $0 <feed> <work dir> <FCS version> <SDK version> <G-Research version> <shim version>" >&2
+if [ $# -ne 7 ]; then
+    echo "usage: $0 <feed> <work dir> <FCS version> <SDK version> <G-Research version> <shim version> <MichaelGlass version>" >&2
     exit 2
 fi
 
@@ -39,6 +39,7 @@ cat >"$work/nuget.config" <<EOF
       <package pattern="FSharp.Analyzers.SDK" />
       <package pattern="G-Research.FSharp.Analyzers" />
       <package pattern="FSharpLintAnalyzerShim" />
+      <package pattern="MichaelGlass.FSharp.Analyzers" />
     </packageSource>
     <packageSource key="nuget.org">
       <package pattern="*" />
@@ -49,4 +50,5 @@ EOF
 export NUGET_PACKAGES="$work/nuget-packages"
 cd "$work"
 dotnet run --project AnalyzerCheck.fsproj -c Release \
-    "-p:FcsVersion=$3" "-p:AnalyzersSdkVersion=$4" "-p:GResearchVersion=$5" "-p:ShimVersion=$6"
+    "-p:FcsVersion=$3" "-p:AnalyzersSdkVersion=$4" "-p:GResearchVersion=$5" "-p:ShimVersion=$6" \
+    "-p:MichaelGlassVersion=$7"
