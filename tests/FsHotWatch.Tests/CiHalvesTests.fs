@@ -431,7 +431,7 @@ let ``the SIGHUP line is on stderr too, where the merge queue quotes it`` (durin
 let ``each recorder answers on its own pipe, so one that holds its pipe open cannot answer for the other`` () =
     withTempDir "ci-halves-recorder-pipes" (fun dir ->
         let perl = Path.Combine(dir, "perl")
-        File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; exec sleep 60 ;; esac\nexit 1\n")
+        File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; read -r _ ;; esac\nexit 1\n")
         File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
 
         let _, output, _ =
@@ -456,6 +456,127 @@ let ``a SIGHUP during the confirm half names its sender and starts no integratio
             @>
 
         test <@ not (File.Exists(Path.Combine(dir, "integration-ran"))) @>)
+
+/// Goes before the recorder's own code (`perl -MOvertakenHangUp`) and stands in for a busy macOS,
+/// which keeps one sender per process, not per signal: a signal that arrives before a SIGHUP is
+/// handled replaces its sender (5 of 150 when two processes signal together, FSHW-143). The race
+/// needs luck, so this holds the SIGHUP until the script stops the recorder, and names the script
+/// (the recorder's parent) as the sender when it was stopped by SIGTERM. Bounded at 10 s.
+let private overtakenHangUp =
+    """package OvertakenHangUp;
+use POSIX ();
+my $sigaction = \&POSIX::sigaction;
+*POSIX::sigaction = sub {
+    my ($signal, $action) = @_;
+    my $handle = $action->handler;
+    $action->handler(sub {
+        my ($name, $info) = @_;
+        my $stop = '';
+        vec($stop, fileno(STDIN), 1) = 1;
+        for (1 .. 500) {
+            my $pending = POSIX::SigSet->new;
+            POSIX::sigpending($pending);
+            if ($pending->ismember(POSIX::SIGTERM())) { $info->{pid} = getppid(); last; }
+            last if select(my $readable = $stop, undef, undef, 0.02) > 0;
+        }
+        $handle->($name, $info);
+    });
+    $sigaction->($signal, $action);
+};
+1;
+"""
+
+/// FSHW-143: the script stopped its recorders with SIGTERM, and one that had not run since the
+/// SIGHUP then named the script as its sender.
+[<Fact>]
+let ``a recorder still to handle the SIGHUP when the script stops it names the sender, not the script`` () =
+    withTempDir "ci-halves-sender-overtaken" (fun dir ->
+        let perl = Path.Combine(dir, "perl")
+        File.WriteAllText(Path.Combine(dir, "OvertakenHangUp.pm"), overtakenHangUp)
+        File.WriteAllText(perl, "#!/bin/sh\nPATH=${PATH#*:} exec perl -I\"${0%/*}\" -MOvertakenHangUp \"$@\"\n")
+        File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+        let sender, output, _ =
+            hangUpUnderMise dir dir halfAwaitingHangUp (integrationThatRuns 151 0) hangUpGroupAndStay
+
+        let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
+            @>)
+
+/// Put `body` first on the gate's PATH as the program `name`, in `dir`.
+let private standInFor (dir: string) (name: string) (body: string) =
+    let path = Path.Combine(dir, name)
+    File.WriteAllText(path, "#!/bin/sh\n" + body)
+    File.SetUnixFileMode(path, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+/// Run the script with `dir` first on its PATH, leading a process group of its own, so that it
+/// starts both recorders. Its exit code and output, or None when it had not ended in 60 s.
+let private runHalvesBounded (dir: string) (stop: string) =
+    let start =
+        bashThatCanHangUp [ "-c"; "set -m; bash \"$SCRIPT\" true 'echo total: 1' \"$STOP\" & wait $!" ]
+
+    start.WorkingDirectory <- dir
+    start.RedirectStandardOutput <- true
+    start.RedirectStandardError <- true
+    start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+    start.Environment["STOP"] <- stop
+    start.Environment["PATH"] <- dir + ":" + Environment.GetEnvironmentVariable "PATH"
+    use gate = Process.Start start
+    let stdout = gate.StandardOutput.ReadToEndAsync()
+    let stderr = gate.StandardError.ReadToEndAsync()
+
+    if gate.WaitForExit 60000 then
+        Some(gate.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult())
+    else
+        gate.Kill(entireProcessTree = true)
+        None
+
+/// FSHW-143: a SIGHUP that interrupted the script while it opened a recorder's pipe left the
+/// recorder blocked on that pipe for ever, and the script waiting for the recorder. The stand-in
+/// for `mkfifo` makes the pipe and then sends the script SIGHUPs without a pause for half a second,
+/// which covers every open after it. Stopping a daemon then holds the script for a second, so that
+/// the SIGHUPs are over before it waits for its recorders: one more would end that wait and hide the
+/// hang.
+[<Fact>]
+let ``SIGHUPs while the script starts its recorders end the gate`` () =
+    withTempDir "ci-halves-hangup-at-start" (fun dir ->
+        standInFor
+            dir
+            "mkfifo"
+            ("PATH=${PATH#*:} mkfifo \"$@\" || exit 1\n"
+             + "perl -MTime::HiRes=time,usleep -e 'my $end = time + 0.5; usleep 50 while time < $end && kill HUP => $ARGV[0]' \"$PPID\" >/dev/null 2>&1 &\n")
+
+        withRegisteredDaemon dir (fun _ ->
+            match runHalvesBounded dir "sleep 1" with
+            | Some(code, _) -> test <@ code = 129 @>
+            | None -> failwith "the gate had not ended 60 s after the SIGHUPs"))
+
+/// FSHW-143: whatever the recorders do, the gate ends. This one says nothing and never ends.
+[<Fact>]
+let ``a recorder that never answers does not hold the gate`` () =
+    withTempDir "ci-halves-recorder-mute" (fun dir ->
+        standInFor dir "perl" "trap '' TERM; exec sleep 300\n"
+
+        match runHalvesBounded dir "true" with
+        | Some(_, output) -> test <@ summaryOf "integration" output = [ "ci: integration  ran 1 tests, 0 failed" ] @>
+        | None -> failwith "the gate waited for a recorder that never said ready")
+
+/// FSHW-143: this one says it is ready and then ignores the script's stop.
+[<Fact>]
+let ``a recorder that ignores its stop does not hold a hung-up gate`` () =
+    withTempDir "ci-halves-recorder-deaf" (fun dir ->
+        standInFor dir "perl" "trap '' HUP TERM; echo ready; exec sleep 300\n"
+
+        let _, output, _ =
+            hangUpUnderMise dir dir "true" halfAwaitingHangUp hangUpGroupAndStay
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ "ci: SIGHUP       sender not recorded: no process group the gate watches was signalled" ]
+            @>)
 
 [<Fact>]
 let ``a sender that has gone by the time it is looked up is named by pid as exited`` () =
