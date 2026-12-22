@@ -189,8 +189,12 @@ let ``overhead reports medians and a ratio over interleaved runs`` () =
 
 [<Fact>]
 let ``a child still running is a live descendant, and one that exited is not`` () =
+    // `cat` blocks on its stdin, which this test holds open: the child lives until the test
+    // kills it, however long a busy machine takes to get there.
     let child () =
-        Diagnostics.Process.Start(Diagnostics.ProcessStartInfo("/bin/sleep", "30", UseShellExecute = false))
+        Diagnostics.Process.Start(
+            Diagnostics.ProcessStartInfo("/bin/cat", RedirectStandardInput = true, UseShellExecute = false)
+        )
 
     let live () =
         Overhead.descendantsOf Environment.ProcessId (Overhead.processTable ())
