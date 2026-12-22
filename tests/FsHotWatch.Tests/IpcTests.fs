@@ -623,7 +623,9 @@ let ``status replies carry the heap valve's report once it has fired, and not be
     let reading =
         ref
             { FsHotWatch.OperationWatchdog.LoadAverage = None
+              FsHotWatch.OperationWatchdog.FootprintBytes = Some(13L * 1073741824L)
               FsHotWatch.OperationWatchdog.HeapBytes = 12L * 1073741824L
+              FsHotWatch.OperationWatchdog.CommittedBytes = 12L * 1073741824L
               FsHotWatch.OperationWatchdog.Gen0 = 0
               FsHotWatch.OperationWatchdog.Gen1 = 0
               FsHotWatch.OperationWatchdog.Gen2 = 0

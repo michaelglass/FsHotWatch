@@ -122,14 +122,22 @@ let gcPauseSuffix (paused: TimeSpan) (window: TimeSpan) : string =
 
         $"; gc-pause %.2f{percent}%% (%d{int64 paused.TotalMilliseconds}ms of %d{int64 window.TotalSeconds}s)"
 
-/// What the heartbeat reads about the machine and the managed heap: the 1-minute load
-/// average (`None` where the platform has none), the GC heap size, and the cumulative
-/// gen0/gen1/gen2 collection counts.
+let private gb (bytes: int64) = float bytes / 1073741824.0
+
+/// What the heartbeat reads about the machine, the process and the managed heap: the
+/// 1-minute load average (`None` where the platform has none), the process footprint, the GC
+/// heap size, and the cumulative gen0/gen1/gen2 collection counts.
 [<NoComparison>]
 type ResourceReading =
     {
         LoadAverage: float option
+        /// What the operating system charges the process (`ProcessFootprint.read`), read now;
+        /// `None` where it does not say.
+        FootprintBytes: int64 option
+        /// The GC heap as the LAST collection left it: what was allocated since is not in it.
         HeapBytes: int64
+        /// The memory the GC held from the operating system at the last collection, used or not.
+        CommittedBytes: int64
         Gen0: int
         Gen1: int
         Gen2: int
@@ -175,17 +183,22 @@ let private threadCount () : int =
 
 /// The process's current `ResourceReading`.
 let readResources () : ResourceReading =
+    let gc = GC.GetGCMemoryInfo()
+
     { LoadAverage = loadAverage ()
-      HeapBytes = GC.GetGCMemoryInfo().HeapSizeBytes
+      FootprintBytes = ProcessFootprint.read ()
+      HeapBytes = gc.HeapSizeBytes
+      CommittedBytes = gc.TotalCommittedBytes
       Gen0 = GC.CollectionCount 0
       Gen1 = GC.CollectionCount 1
       Gen2 = GC.CollectionCount 2
       Threads = threadCount ()
       PendingWorkItems = Threading.ThreadPool.PendingWorkItemCount }
 
-/// The heartbeat's resource suffix: load average, GC heap size, and how many gen0/1/2
-/// collections ran since the previous heartbeat. A GC share near 100% with gen2 counts
-/// climbing and the heap flat says the live set is at the heap's limit — the reading the
+/// The heartbeat's resource suffix: load average, process footprint, GC heap and committed
+/// size, and how many gen0/1/2 collections ran since the previous heartbeat. The footprint
+/// stands beside the heap because the heap alone hid a 39 GB process behind "6.28 GB"
+/// (FSHW-132). A GC share near 100% with gen2 counts climbing and the heap flat says the live set is at the heap's limit — the reading the
 /// gc-pause figure alone could not distinguish from a burst of short-lived garbage.
 let resourceSuffix (previous: ResourceReading) (current: ResourceReading) : string =
     let load =
@@ -193,9 +206,12 @@ let resourceSuffix (previous: ResourceReading) (current: ResourceReading) : stri
         | Some value -> $"load %.2f{value}"
         | None -> "load n/a"
 
-    let heapGb = float current.HeapBytes / 1073741824.0
+    let footprint =
+        match current.FootprintBytes with
+        | Some bytes -> $"footprint %.2f{gb bytes} GB"
+        | None -> "footprint n/a"
 
-    $"; %s{load}; heap %.2f{heapGb} GB; collections gen0 +%d{current.Gen0 - previous.Gen0}, gen1 +%d{current.Gen1 - previous.Gen1}, gen2 +%d{current.Gen2 - previous.Gen2}; threads %d{current.Threads}; pool queue %d{current.PendingWorkItems}"
+    $"; %s{load}; %s{footprint}; heap %.2f{gb current.HeapBytes} GB; gc committed %.2f{gb current.CommittedBytes} GB; collections gen0 +%d{current.Gen0 - previous.Gen0}, gen1 +%d{current.Gen1 - previous.Gen1}, gen2 +%d{current.Gen2 - previous.Gen2}; threads %d{current.Threads}; pool queue %d{current.PendingWorkItems}"
 
 /// When the heap valve (see `Watchdog`) forces a collection: the heap is above
 /// `Threshold` and no gen2 collection has run for `Quiet`.
@@ -273,8 +289,6 @@ type HeapValveFiring =
       QuietFor: TimeSpan
       Count: int }
 
-let private gb (bytes: int64) = float bytes / 1073741824.0
-
 /// The loud line the valve logs when it fires.
 let heapValveLogLine (policy: HeapValvePolicy) (firing: HeapValveFiring) : string =
     let fired =
@@ -295,6 +309,108 @@ let heapValveReport (firing: HeapValveFiring) : string =
 let compactingCollect () : unit =
     Runtime.GCSettings.LargeObjectHeapCompactionMode <- Runtime.GCLargeObjectHeapCompactionMode.CompactOnce
     GC.Collect(2, GCCollectionMode.Forced, true, true)
+
+/// When the footprint valve frees memory: the process footprint is above `Bound` while the
+/// heap is under half of it. The heap valve cannot see that case. It reads the heap as the
+/// last collection left it, and the memory is free regions the GC keeps beyond that heap.
+/// `Drain` is how long a firing is given before its result is read: the runtime returns
+/// free regions over time (about 170 MB/s measured), not during the collection.
+[<NoComparison>]
+type FootprintValvePolicy = { Bound: int64; Drain: TimeSpan }
+
+/// The default bound: half the memory the GC may use, so 16 GB on a 32 GB machine. Two
+/// minutes drain about 20 GB.
+let defaultFootprintValvePolicy () : FootprintValvePolicy =
+    { Bound = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 2L
+      Drain = TimeSpan.FromMinutes 2.0 }
+
+/// What the footprint valve is waiting for.
+[<NoComparison; RequireQualifiedAccess>]
+type FootprintValveState =
+    /// A footprint above the bound.
+    | Armed
+    /// The memory its firing at `firedAt`, on a footprint of `before`, set free.
+    | Draining of firedAt: DateTime * before: int64
+    /// A footprint above `regrown floor`: the memory was outside the GC, where a collection
+    /// frees nothing.
+    | OutsideGc of floor: int64
+
+/// What a firing achieved, read once its drain time is over.
+[<NoComparison; RequireQualifiedAccess>]
+type FootprintValveResult =
+    /// The footprint fell by a tenth or more, or to the bound.
+    | Freed
+    /// Little was freed and the GC still holds the memory: the daemon allocated it again.
+    | Reused
+    /// Little was freed and most of the footprint is not the GC's.
+    | OutsideGc
+
+/// What the footprint valve does on one heartbeat.
+[<NoComparison; RequireQualifiedAccess>]
+type FootprintValveStep =
+    | Hold
+    | Fire of footprint: int64
+    | Settle of before: int64 * footprint: int64 * FootprintValveResult
+
+/// The step on `reading` at `now`. Pure.
+let footprintValveStep
+    (policy: FootprintValvePolicy)
+    (state: FootprintValveState)
+    (now: DateTime)
+    (reading: ResourceReading)
+    : FootprintValveStep =
+    let fireAbove (limit: int64) (footprint: int64) =
+        if footprint > limit && reading.HeapBytes < footprint / 2L then
+            FootprintValveStep.Fire footprint
+        else
+            FootprintValveStep.Hold
+
+    match reading.FootprintBytes, state with
+    | None, _ -> FootprintValveStep.Hold
+    | Some footprint, FootprintValveState.Armed -> fireAbove policy.Bound footprint
+    | Some footprint, FootprintValveState.OutsideGc floor -> fireAbove (max policy.Bound (regrown floor)) footprint
+    | Some _, FootprintValveState.Draining(firedAt, _) when now - firedAt < policy.Drain -> FootprintValveStep.Hold
+    | Some footprint, FootprintValveState.Draining(_, before) ->
+        let result =
+            if footprint <= policy.Bound || not (reclaimedLittle before footprint) then
+                FootprintValveResult.Freed
+            elif footprint - reading.CommittedBytes > footprint / 2L then
+                FootprintValveResult.OutsideGc
+            else
+                FootprintValveResult.Reused
+
+        FootprintValveStep.Settle(before, footprint, result)
+
+/// The loud line the footprint valve logs when it fires.
+let footprintValveFiredLine (policy: FootprintValvePolicy) (footprint: int64) (reading: ResourceReading) : string =
+    $"FOOTPRINT VALVE FIRED: the process holds %.2f{gb footprint} GB, above %.2f{gb policy.Bound} GB, while its heap is %.2f{gb reading.HeapBytes} GB (gc committed %.2f{gb reading.CommittedBytes} GB); collected, and the memory the GC holds unused now drains back to the system"
+
+/// The line it logs once the drain time is over.
+let footprintValveSettledLine (before: int64) (footprint: int64) (result: FootprintValveResult) : string =
+    let moved =
+        $"FOOTPRINT VALVE: footprint %.2f{gb before} GB -> %.2f{gb footprint} GB"
+
+    match result with
+    | FootprintValveResult.Freed -> $"%s{moved}, memory freed"
+    | FootprintValveResult.Reused ->
+        $"%s{moved}: the daemon is allocating as fast as the memory is freed; the valve fires again while the footprint stays above its bound"
+    | FootprintValveResult.OutsideGc ->
+        $"%s{moved}: the memory is outside the GC, so collecting cannot free it; `fshw stop` does. The valve holds until the footprint passes %.2f{gb (regrown footprint)} GB"
+
+/// How many collections a free region must sit through before the runtime gives it back:
+/// `AGE_IN_FREE_TO_DECOMMIT_BASIC` in .NET 10's `gcpriv.h` is 20 (or the heap count, if
+/// larger), and two more cover the regions the full collection itself frees.
+let private agingCollections = max 20 Environment.ProcessorCount + 2
+
+/// Free what the GC holds unused: one compacting collection, then enough gen1 collections
+/// (36 ms for 22 of them, measured) to age the free regions past the runtime's threshold.
+/// The full collection alone returned almost nothing under Server GC, in
+/// `GCCollectionMode.Aggressive` as well (FSHW-132: 3.38 GB before, and 25 s after).
+let releasingCollect () : unit =
+    compactingCollect ()
+
+    for _ in 1..agingCollections do
+        GC.Collect(1, GCCollectionMode.Forced, true)
 
 /// Live watchdog over the daemon's in-flight RPC operations.
 ///
@@ -327,12 +443,18 @@ type Watchdog
         ?resources: unit -> ResourceReading,
         ?heapValve: HeapValvePolicy,
         ?collect: unit -> unit,
+        ?footprintValve: FootprintValvePolicy,
+        ?release: unit -> unit,
         ?awake: unit -> TimeSpan
     ) =
     let gcPauseTotal = defaultArg gcPauseTotal GC.GetTotalPauseDuration
     let resources = defaultArg resources readResources
     let heapValve = defaultArg heapValve (defaultHeapValvePolicy ())
     let collect = defaultArg collect compactingCollect
+
+    let footprintValve = defaultArg footprintValve (defaultFootprintValvePolicy ())
+
+    let release = defaultArg release releasingCollect
     // Without an awake clock, `now` is the only clock: no suspension can be seen, and the
     // durations below are read on it. Production passes `HostClock.system.AwakeNow`.
     let awake =
@@ -384,6 +506,27 @@ type Watchdog
 
     let mutable lastFiring: HeapValveFiring option = None
 
+    // Read and written by ticks only, which never overlap.
+    let mutable footprintValveState = FootprintValveState.Armed
+
+    /// Step the footprint valve on a heartbeat's `reading`, taken at `at`. Called outside the
+    /// lock, like the heap valve's collection: a firing blocks for seconds.
+    let stepFootprintValve (at: DateTime) (reading: ResourceReading) =
+        match footprintValveStep footprintValve footprintValveState at reading with
+        | FootprintValveStep.Hold -> ()
+        | FootprintValveStep.Fire footprint ->
+            release ()
+            footprintValveState <- FootprintValveState.Draining(at, footprint)
+            log (footprintValveFiredLine footprintValve footprint reading)
+        | FootprintValveStep.Settle(before, footprint, result) ->
+            footprintValveState <-
+                match result with
+                | FootprintValveResult.Freed
+                | FootprintValveResult.Reused -> FootprintValveState.Armed
+                | FootprintValveResult.OutsideGc -> FootprintValveState.OutsideGc footprint
+
+            log (footprintValveSettledLine before footprint result)
+
     let snapshotOps () = inFlight.Values |> List.ofSeq
 
     let snapshot () =
@@ -397,6 +540,7 @@ type Watchdog
         let wall = clocks.Wall
         // Read + decide under the lock so Begin/End can't mutate mid-read.
         let valve = ref None
+        let heartbeatReading = ref None
 
         let toLog =
             Locking.locked gate (fun () ->
@@ -422,6 +566,7 @@ type Watchdog
                     lastHeartbeat <- n
                     lastGcPause <- gcPause
                     lastResources <- reading
+                    heartbeatReading.Value <- Some reading
                     valveState <- observeGen2 valveState n reading
 
                     if heapValveFires heapValve valveState n reading then
@@ -463,7 +608,7 @@ type Watchdog
 
             Volatile.Write(&lastFiring, Some firing)
             log (heapValveLogLine heapValve firing)
-        | None -> ()
+        | None -> heartbeatReading.Value |> Option.iter (stepFootprintValve n)
 
     // 1 while a tick runs. `Timer` starts the next callback on schedule even when the
     // previous one has not returned (a loaded host, a slow `log`, the valve's blocking

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: a daemon whose process grows past half the memory the GC may use (16 GB on a 32 GB machine) while its heap stays
+  under half of that now logs `FOOTPRINT VALVE FIRED`, collects, and gives the free memory the GC was keeping back to
+  the system; two minutes later it logs what that freed (FSHW-132).
+- feat: the watchdog heartbeat reports `footprint` (what the operating system charges the process) and `gc committed`
+  beside `heap`. `heap` is the heap as the last collection left it, so it read 6.3 GB in a 39 GB process (FSHW-132).
+- feat!: `OperationWatchdog.ResourceReading` gains `FootprintBytes` and `CommittedBytes`; `ProcessFootprint.read` is new
+  (FSHW-132).
 - fix: the daemon no longer stops itself over a slow run that is still working. The wedge bound
   (`FSHW_PLUGIN_WEDGE_SEC`, else 65 minutes) counts from a Running plugin's last progress (a finished subtask, a test
   result, or its test host using CPU), not from its start. A plugin silent for the bound is still stopped and named,

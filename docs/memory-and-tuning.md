@@ -63,8 +63,8 @@ check waited for a place.
 
 ## Heap valve
 
-The watchdog heartbeat in `.fshw/logs/daemon.log` reports the GC pause, heap, collections and
-thread count every 30 s. If the heap grows past a quarter of the memory the GC may use
+The watchdog heartbeat in `.fshw/logs/daemon.log` reports the GC pause, process footprint,
+heap, GC committed memory, collections and thread count every 30 s. If the heap grows past a quarter of the memory the GC may use
 and no gen2 collection has run for two minutes, the watchdog forces one compacting
 collection and logs `HEAP VALVE FIRED`, and `fshw status` warns `HEAP VALVE: fired N
 time(s)`. It fires at most once per two minutes. It is a backstop: if you see it, the
@@ -75,6 +75,22 @@ live set itself above the threshold (a large solution's warm checker can hold mo
 quarter of a small host's memory), and forcing the same collection again would reclaim
 nothing. The log line says so, and the valve then holds until the heap passes 1.25× what
 that firing left. A later firing that reclaims real garbage restores the plain threshold.
+
+## Footprint valve
+
+`heap` in the heartbeat is the heap as the last collection left it. The process can be much
+larger: Server GC keeps the regions a collection empties, and gives one back only after about
+20 more collections, at about 170 MB/s. `footprint` (what the operating system charges the
+process) and `gc committed` show that memory. `footprint` well above `gc committed` would be
+memory outside the GC.
+
+When the footprint passes half the memory the GC may use (16 GB on a 32 GB machine) while the
+heap is under half the footprint, the watchdog logs `FOOTPRINT VALVE FIRED`, runs one
+compacting collection and then enough short ones for the runtime to release the empty regions.
+Two minutes later it logs the result: `memory freed`; that the daemon allocated the memory
+again, in which case it fires again; or that the memory is outside the GC, where only
+`fshw stop` frees it, in which case it holds until the footprint grows by a quarter
+([decision](decisions/2026-12-22-FSHW-132.md)).
 
 ## Idle exit
 

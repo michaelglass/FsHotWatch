@@ -125,7 +125,9 @@ let ``gcPauseSuffix is empty for a window with no length`` () =
 
 let private steadyResources: ResourceReading =
     { LoadAverage = Some 1.0
+      FootprintBytes = Some 2147483648L
       HeapBytes = 1073741824L
+      CommittedBytes = 1610612736L
       Gen0 = 100
       Gen1 = 50
       Gen2 = 20
@@ -189,7 +191,9 @@ let ``Watchdog heartbeat carries load, heap and the collections since the previo
 
     reading.Value <-
         { LoadAverage = Some 7.5
+          FootprintBytes = Some(33L * 1073741824L)
           HeapBytes = 8L * 1073741824L
+          CommittedBytes = 30L * 1073741824L
           Gen0 = 112
           Gen1 = 53
           Gen2 = 22
@@ -204,7 +208,7 @@ let ``Watchdog heartbeat carries load, heap and the collections since the previo
 
     test
         <@
-            line = "heartbeat: idle; gc-pause 0.00% (0ms of 30s); load 7.50; heap 8.00 GB; collections gen0 +12, gen1 +3, gen2 +2; threads 313; pool queue 7"
+            line = "heartbeat: idle; gc-pause 0.00% (0ms of 30s); load 7.50; footprint 33.00 GB; heap 8.00 GB; gc committed 30.00 GB; collections gen0 +12, gen1 +3, gen2 +2; threads 313; pool queue 7"
         @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -214,8 +218,18 @@ let ``resourceSuffix says when the platform has no load average`` () =
             resourceSuffix
                 steadyResources
                 { steadyResources with
-                    LoadAverage = None } = "; load n/a; heap 1.00 GB; collections gen0 +0, gen1 +0, gen2 +0; threads 42; pool queue 0"
+                    LoadAverage = None } = "; load n/a; footprint 2.00 GB; heap 1.00 GB; gc committed 1.50 GB; collections gen0 +0, gen1 +0, gen2 +0; threads 42; pool queue 0"
         @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``resourceSuffix says when the platform reports no footprint`` () =
+    let suffix =
+        resourceSuffix
+            steadyResources
+            { steadyResources with
+                FootprintBytes = None }
+
+    test <@ suffix.StartsWith "; load 1.00; footprint n/a; heap 1.00 GB; " @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``readResources reads this process's heap and collection counts`` () =
@@ -223,6 +237,7 @@ let ``readResources reads this process's heap and collection counts`` () =
     test <@ reading.HeapBytes > 0L @>
     test <@ reading.Gen0 >= reading.Gen1 && reading.Gen1 >= reading.Gen2 @>
     test <@ reading.Threads > 0 @>
+    test <@ reading.FootprintBytes |> Option.exists (fun bytes -> bytes > 0L) @>
 
     if not (OperatingSystem.IsWindows()) then
         test <@ reading.LoadAverage |> Option.exists (fun load -> load >= 0.0) @>
@@ -894,3 +909,114 @@ let ``an op that is not a wait is still wedged by its age alone`` () =
         @>
 
     watchdog.End token
+
+// --- Footprint valve: free regions the GC keeps, which the heap figure does not show (FSHW-132) ---
+
+let private footprintPolicy: FootprintValvePolicy =
+    { Bound = gib 16.0
+      Drain = TimeSpan.FromMinutes 2.0 }
+
+/// The incident: a 33 GB process whose heap read 6.67 GB.
+let private incident =
+    { steadyResources with
+        FootprintBytes = Some(gib 33.0)
+        HeapBytes = gib 6.67
+        CommittedBytes = gib 32.5 }
+
+let private holding (footprint: float) (committed: float) =
+    { incident with
+        FootprintBytes = Some(gib footprint)
+        CommittedBytes = gib committed }
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the footprint valve fires on a footprint over its bound with a small heap, and not otherwise`` () =
+    let step = footprintValveStep footprintPolicy FootprintValveState.Armed t0
+
+    test <@ step incident = FootprintValveStep.Fire(gib 33.0) @>
+    test <@ step (holding 15.0 14.0) = FootprintValveStep.Hold @>
+    // A heap that explains the footprint is the heap valve's to judge.
+    test <@ step { incident with HeapBytes = gib 20.0 } = FootprintValveStep.Hold @>
+    test <@ step { incident with FootprintBytes = None } = FootprintValveStep.Hold @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the footprint valve reads its result only once the memory had time to drain`` () =
+    let step minutes reading =
+        footprintValveStep footprintPolicy (FootprintValveState.Draining(t0, gib 33.0)) (t0.AddMinutes minutes) reading
+
+    let settled footprint result =
+        FootprintValveStep.Settle(gib 33.0, gib footprint, result)
+
+    test <@ step 1.9 incident = FootprintValveStep.Hold @>
+    test <@ step 2.0 (holding 8.0 32.0) = settled 8.0 FootprintValveResult.Freed @>
+    test <@ step 2.0 (holding 20.0 19.0) = settled 20.0 FootprintValveResult.Freed @>
+    test <@ step 2.0 (holding 32.0 31.0) = settled 32.0 FootprintValveResult.Reused @>
+    test <@ step 2.0 (holding 32.0 7.0) = settled 32.0 FootprintValveResult.OutsideGc @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``memory outside the GC is not collected for again until the footprint regrows`` () =
+    let step reading =
+        footprintValveStep footprintPolicy (FootprintValveState.OutsideGc(gib 32.0)) (t0.AddHours 1.0) reading
+
+    test <@ step (holding 39.0 7.0) = FootprintValveStep.Hold @>
+    test <@ step (holding 41.0 7.0) = FootprintValveStep.Fire(gib 41.0) @>
+
+/// Drives a `Watchdog` whose process holds 33 GB over a 6.67 GB heap: `drained` is its
+/// reading after the valve's collection. Returns the valve's log lines and how many times it
+/// collected, once the drain time is over.
+let private runIncident (drained: ResourceReading) : string list * int =
+    let logged = System.Collections.Concurrent.ConcurrentQueue<string>()
+    let clock = ref t0
+    let reading = ref incident
+    let releases = ref 0
+
+    use _w =
+        new Watchdog(
+            threshold,
+            heartbeatEvery = TimeSpan.FromSeconds(30.0),
+            now = (fun () -> clock.Value),
+            log = logged.Enqueue,
+            tick = TimeSpan.FromMilliseconds(20.0),
+            gcPauseTotal = (fun () -> TimeSpan.Zero),
+            resources = (fun () -> reading.Value),
+            heapValve =
+                { Threshold = gib 8.0
+                  Quiet = TimeSpan.FromMinutes 2.0 },
+            footprintValve = footprintPolicy,
+            release =
+                (fun () ->
+                    Interlocked.Increment releases |> ignore
+                    reading.Value <- drained)
+        )
+
+    let valveLines () =
+        logged |> Seq.filter (fun l -> l.StartsWith "FOOTPRINT VALVE") |> List.ofSeq
+
+    clock.Value <- t0.AddSeconds 30.0
+    waitUntil (fun () -> (valveLines ()).Length = 1) 5000
+    clock.Value <- t0.AddSeconds 150.0
+    waitUntil (fun () -> (valveLines ()).Length = 2) 5000
+    valveLines (), releases.Value
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon with a small heap in a huge process says so and frees the memory`` () =
+    let lines, releases = runIncident (holding 7.0 6.8)
+
+    test <@ lines[0].Contains "holds 33.00 GB, above 16.00 GB, while its heap is 6.67 GB" @>
+    test <@ lines[1].Contains "33.00 GB -> 7.00 GB, memory freed" @>
+    test <@ releases = 1 @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon whose memory cannot be freed says where it is`` () =
+    let outside, _ = runIncident (holding 32.0 7.0)
+    test <@ outside[1].Contains "outside the GC" && outside[1].Contains "passes 40.00 GB" @>
+
+    let reused, _ = runIncident (holding 32.0 31.0)
+    test <@ reused[1].Contains "allocating as fast as the memory is freed" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``releasingCollect collects often enough to age free regions out`` () =
+    let gen1, gen2 = GC.CollectionCount 1, GC.CollectionCount 2
+    releasingCollect ()
+    test <@ GC.CollectionCount 2 > gen2 @>
+    // The runtime keeps a free region for 20 collections; every gen2 counts as a gen1 too.
+    test <@ GC.CollectionCount 1 - gen1 > 20 @>

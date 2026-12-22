@@ -1102,6 +1102,20 @@
         "platform": "macos"
       }
     ],
+    "ProcessFootprint.fs": [
+      {
+        "line": 80,
+        "branch": 75,
+        "reason": "new file (FSHW-132: the heartbeat reads the process footprint). Explicit so that a report which drops this file fails coverage-check. Uncovered on macOS: the Linux read of /proc/self/status and the no-platform arm, unreachable there; the Linux decoder is unit-tested on every platform. Set below the measured value of the macOS unit suite, 2026-12-22.",
+        "platform": "macos"
+      },
+      {
+        "line": 80,
+        "branch": 75,
+        "reason": "new file (FSHW-132). NOT YET MEASURED on Linux: derived by reading the file. Unreachable there: readMac's two lines and its P/Invoke. Tighten from the first Linux CI run's coverage artifact.",
+        "platform": "linux"
+      }
+    ],
     "ProcessHelper.fs": [
       {
         "line": 95,
