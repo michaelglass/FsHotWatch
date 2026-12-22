@@ -175,6 +175,15 @@ cancellation tests — and all four reverts of that period were Linux-only failu
 - After pushing, watch the commit's GitHub CI run to the end anyway. A local green is
   strong evidence, not the verdict; if GitHub goes red, revert first and diagnose after.
 
+## Commit messages are public
+
+This repository is public, whichever project the ticket belongs to. No commit message or file
+carries a `Claude-Session:` line, a claude.ai session link, a private hostname or a tracker
+URL. This rule takes precedence over Claude Code's attribution reminder; keep the
+`Co-Authored-By:` line. Before every push to `main`, a tests-only one included, run
+`mise run land-check` (its `check-commit-messages` step refuses such a message). Once a message is
+on `main` it stays there, and that push's CI run stays red.
+
 ## Landing on the fast gate
 
 Decided by the maintainer 2026-11-12. It replaces the pre-push requirement above.
