@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a daemon call that ends cancelled now says which call it was and why, in the daemon log and in the error the
+  client gets: `WaitForScan was cancelled: daemon shutting down (the repository root vanished)`. The client used to get
+  only `TaskCanceledException: A task was canceled.`, and the log nothing. The client's exception is now a
+  `RemoteInvocationException` (FSHW-129).
+- feat!: `DaemonRpcConfig` gains `Stopping: unit -> DaemonStop.StopCause option`, why the daemon is stopping once its run
+  has been cancelled (FSHW-129).
 - fix: a daemon whose process grows past half the memory the GC may use (16 GB on a 32 GB machine) while its heap stays
   under half of that now logs `FOOTPRINT VALVE FIRED`, collects, and gives the free memory the GC was keeping back to
   the system; two minutes later it logs what that freed (FSHW-132).
