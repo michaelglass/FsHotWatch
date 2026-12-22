@@ -8,6 +8,9 @@
   `RemoteInvocationException` (FSHW-129).
 - feat!: `DaemonRpcConfig` gains `Stopping: unit -> DaemonStop.StopCause option`, why the daemon is stopping once its run
   has been cancelled (FSHW-129).
+
+## 0.10.0-alpha.135 - 2026-12-22
+
 - fix: a daemon whose process grows past half the memory the GC may use (16 GB on a 32 GB machine) while its heap stays
   under half of that now logs `FOOTPRINT VALVE FIRED`, collects, and gives the free memory the GC was keeping back to
   the system; two minutes later it logs what that freed (FSHW-132).

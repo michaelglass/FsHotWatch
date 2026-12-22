@@ -4,6 +4,9 @@
 
 - fix: a `check` whose daemon stops during its wait recognises the stop from the daemon's reply, which now carries the
   stop's cause. That reply used to arrive as a bare `A task was canceled.` (FSHW-129).
+
+## 0.14.0-alpha.172 - 2026-12-22
+
 - fix: `fshw status` and the verdict call a Running plugin wedged when it has made no progress for the wedge bound, not
   when its run is older than the bound (FSHW-130).
 - feat!: `StatusView.Running` carries a `RunningClock` (age, and time since the last progress) instead of an age alone

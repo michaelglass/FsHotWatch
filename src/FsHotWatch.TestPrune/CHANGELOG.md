@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.133 - 2026-12-22
+
 - fix: a test project's run reports progress for each test result its host prints and for each minute in which the
   host's process tree used at least 5% of a core, so the daemon does not stop itself during a long run that is still
   working (FSHW-130).
