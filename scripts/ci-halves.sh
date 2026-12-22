@@ -101,15 +101,35 @@ trap 'kill $recorders 2>/dev/null; rm -rf "$scratch"' EXIT
 hung_up=0
 trap 'hung_up=1' HUP
 
+# How long the gate waits for a recorder to say `ready`, and for the recorders to end once told to.
+recorder_seconds=5
+
+# The recorders' stop pipe. A recorder inherits it as its stdin and never opens it, and this script
+# holds it open for reading too, so a stop written before a recorder looks is still there for it.
+mkfifo "$scratch/stop"
+exec 9<>"$scratch/stop"
+
 # Start a recorder in process group $1, writing to $2, and wait until it is listening. The read
 # ends at once when the recorder could not start, and the gate runs without it. Each recorder has
-# a pipe of its own (FSHW-93): on a shared one, the read for the second recorder could end when
-# the first closed its end, and the second then blocked for ever opening a pipe nobody read.
+# a ready pipe of its own (FSHW-93): on a shared one, the read for the second recorder could end
+# when the first closed its end.
+#
+# Both ends are open before the recorder starts, and it inherits its own (FSHW-143): opening one
+# end of a pipe waits for the other, and a SIGHUP that interrupted this script's open left the
+# recorder waiting in its own for ever. A recorder that does not answer is killed: SIGKILL, because
+# only a signal it cannot handle is certain to end it and never reaches a record as the sender.
 record_sighup() {
   mkfifo "$2.ready"
-  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" >"$2.ready" 2>/dev/null </dev/null &
-  recorders="$recorders $!"
-  read -r _ <"$2.ready"
+  exec 8<>"$2.ready" 7<"$2.ready"
+  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" <&9 >&8 2>/dev/null 7<&- 8>&- 9>&- &
+  exec 8>&-
+  if read -r -t "$recorder_seconds" _ <&7; then
+    recorders="$recorders $!"
+  else
+    kill -KILL $! 2>/dev/null
+    wait $! 2>/dev/null
+  fi
+  exec 7<&-
 }
 
 ps_field() { ps -o "$1=" -p "$2" 2>/dev/null | tr -d '[:space:]'; }
@@ -123,13 +143,23 @@ if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
   record_sighup "$relay_group" "$scratch/relay"
 fi
 
-# Say who sent the SIGHUP, on stdout and on stderr. Ending the recorders first lets a lookup in
-# progress finish.
-report_sighup() {
-  local pid sender line
-  kill $recorders 2>/dev/null
+# End the recorders and wait for what they record, a lookup in progress included. Through a pipe,
+# never a signal (FSHW-143): macOS keeps one sender per process, so a SIGTERM sent while a recorder
+# still has the SIGHUP to handle makes this script the SIGHUP's sender. One line stops them all,
+# since none reads it. One still there after the bound is killed, so that the gate always ends.
+stop_recorders() {
+  local deadline=$((SECONDS + recorder_seconds))
+  echo stop >&9
+  while kill -0 $recorders 2>/dev/null && [ "$SECONDS" -le "$deadline" ]; do sleep 0.02; done
+  kill -KILL $recorders 2>/dev/null
   wait $recorders 2>/dev/null
   recorders=
+}
+
+# Say who sent the SIGHUP, on stdout and on stderr.
+report_sighup() {
+  local pid sender line
+  stop_recorders
   if [ -s "$scratch/relay" ]; then
     { read -r pid; read -r sender; } <"$scratch/relay"
     line="ci: SIGHUP       sent by $sender"
