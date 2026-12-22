@@ -431,7 +431,7 @@ let ``the SIGHUP line is on stderr too, where the merge queue quotes it`` (durin
 let ``each recorder answers on its own pipe, so one that holds its pipe open cannot answer for the other`` () =
     withTempDir "ci-halves-recorder-pipes" (fun dir ->
         let perl = Path.Combine(dir, "perl")
-        File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; exec sleep 60 ;; esac\nexit 1\n")
+        File.WriteAllText(perl, "#!/bin/sh\ncase \"$3\" in */own) echo ready; read -r _ <>\"$4\" ;; esac\nexit 1\n")
         File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
 
         let _, output, _ =
@@ -456,6 +456,55 @@ let ``a SIGHUP during the confirm half names its sender and starts no integratio
             @>
 
         test <@ not (File.Exists(Path.Combine(dir, "integration-ran"))) @>)
+
+/// Goes before the recorder's own code (`perl -MOvertakenHangUp`) and stands in for a busy macOS,
+/// which keeps one sender per process, not per signal: a signal that arrives before a SIGHUP is
+/// handled replaces its sender (5 of 150 when two processes signal together, FSHW-143). The race
+/// needs luck, so this holds the SIGHUP until the script stops the recorder, and names the script
+/// (the recorder's parent) as the sender when it was stopped by SIGTERM. Bounded at 10 s.
+let private overtakenHangUp =
+    """package OvertakenHangUp;
+use POSIX ();
+my $sigaction = \&POSIX::sigaction;
+*POSIX::sigaction = sub {
+    my ($signal, $action) = @_;
+    my $handle = $action->handler;
+    $action->handler(sub {
+        my ($name, $info) = @_;
+        my ($stop, $pipe) = ('');
+        vec($stop, fileno($pipe), 1) = 1 if defined $ARGV[2] && open($pipe, '+<', $ARGV[2]);
+        for (1 .. 500) {
+            my $pending = POSIX::SigSet->new;
+            POSIX::sigpending($pending);
+            if ($pending->ismember(POSIX::SIGTERM())) { $info->{pid} = getppid(); last; }
+            last if select(my $readable = $stop, undef, undef, 0.02) > 0;
+        }
+        $handle->($name, $info);
+    });
+    $sigaction->($signal, $action);
+};
+1;
+"""
+
+/// FSHW-143: the script stopped its recorders with SIGTERM, and one that had not run since the
+/// SIGHUP then named the script as its sender.
+[<Fact>]
+let ``a recorder still to handle the SIGHUP when the script stops it names the sender, not the script`` () =
+    withTempDir "ci-halves-sender-overtaken" (fun dir ->
+        let perl = Path.Combine(dir, "perl")
+        File.WriteAllText(Path.Combine(dir, "OvertakenHangUp.pm"), overtakenHangUp)
+        File.WriteAllText(perl, "#!/bin/sh\nPATH=${PATH#*:} exec perl -I\"${0%/*}\" -MOvertakenHangUp \"$@\"\n")
+        File.SetUnixFileMode(perl, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+
+        let sender, output, _ =
+            hangUpUnderMise dir dir halfAwaitingHangUp (integrationThatRuns 151 0) hangUpGroupAndStay
+
+        let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+
+        test
+            <@
+                summaryOf "SIGHUP" output = [ $"ci: SIGHUP       sent by pid %d{sender}: bash -c %s{hangUpGroupAndStay misePid}" ]
+            @>)
 
 [<Fact>]
 let ``a sender that has gone by the time it is looked up is named by pid as exited`` () =

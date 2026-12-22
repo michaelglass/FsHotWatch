@@ -106,8 +106,8 @@ trap 'hung_up=1' HUP
 # a pipe of its own (FSHW-93): on a shared one, the read for the second recorder could end when
 # the first closed its end, and the second then blocked for ever opening a pipe nobody read.
 record_sighup() {
-  mkfifo "$2.ready"
-  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" >"$2.ready" 2>/dev/null </dev/null &
+  mkfifo "$2.ready" "$2.stop"
+  perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" "$2.stop" >"$2.ready" 2>/dev/null </dev/null &
   recorders="$recorders $!"
   read -r _ <"$2.ready"
 }
@@ -123,13 +123,23 @@ if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
   record_sighup "$relay_group" "$scratch/relay"
 fi
 
-# Say who sent the SIGHUP, on stdout and on stderr. Ending the recorders first lets a lookup in
-# progress finish.
-report_sighup() {
-  local pid sender line
-  kill $recorders 2>/dev/null
+# End the recorders and wait for what they record, a lookup in progress included. Through a pipe,
+# never a signal (FSHW-143): macOS keeps one sender per process, so a SIGTERM sent while a recorder
+# still has the SIGHUP to handle makes this script the SIGHUP's sender. Opened for reading too, so
+# that a recorder that never started or has gone cannot block the write.
+stop_recorders() {
+  local stop
+  for stop in "$scratch"/*.stop; do
+    if [ -p "$stop" ]; then echo stop 1<>"$stop"; fi
+  done
   wait $recorders 2>/dev/null
   recorders=
+}
+
+# Say who sent the SIGHUP, on stdout and on stderr.
+report_sighup() {
+  local pid sender line
+  stop_recorders
   if [ -s "$scratch/relay" ]; then
     { read -r pid; read -r sender; } <"$scratch/relay"
     line="ci: SIGHUP       sent by $sender"
