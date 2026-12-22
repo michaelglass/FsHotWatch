@@ -532,6 +532,11 @@ dependency files (`Directory.Build.props`, `Directory.Build.targets`,
 `paket.dependencies`). Flip `TreatWarningsAsErrors` off and every prior green stops
 applying, with no configuration needed.
 
+It also hashes every file a test declares with `[<DependsOnFile>]` or `[<DependsOnGlob>]`
+([Declarative dependencies](docs/testprune/README.md#declarative-dependencies)), wherever in
+the repository it lives. A declaration that matches no file is hashed as absent, so the hash
+moves when the file appears.
+
 It cannot know the rest. fshw has no way to tell that `coverage-counts.json` holds
 your floors, or that `probe-collapse-baseline.json` is the census a finding is
 measured against. **You name those**, each with a `why` a reviewer can check:

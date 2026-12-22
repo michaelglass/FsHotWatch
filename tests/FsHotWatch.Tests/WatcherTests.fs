@@ -1130,7 +1130,12 @@ let ``FileWatcher.create with isMacOS=false when neither src nor tests exist`` (
         let onChange change = changes <- change :: changes
 
         use watcher = FileWatcher.create tmpDir onChange (Some false) [] 0.05
-        test <@ watcher.Disposables.Length = 1 @>)
+
+        // The top-level one, for solutions and the root build files.
+        let systemWatchers =
+            watcher.Disposables |> List.filter (fun d -> d :? FileSystemWatcher)
+
+        test <@ systemWatchers.Length = 1 @>)
 
 // === Unit tests for syntheticPath ===
 

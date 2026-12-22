@@ -527,8 +527,7 @@ let snapshot (repoRoot: string) (excludePatterns: string list) : Snapshot =
     let files =
         (walked.Files |> List.map (fun (rel, abs) -> rel, ContentHash.ofFile abs))
         @ (walked.Skipped |> List.map (fun rel -> rel + "/", ContentHash.UnhashableContent))
-        @ (walked.AbsentDeclarations
-           |> List.map (fun rel -> VerdictInputs.SentinelPrefix + rel, VerdictInputs.AbsentDeclaration))
+        @ TreeHash.absentEntries walked
         @ known
 
     { RepoRoot = root

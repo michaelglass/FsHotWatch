@@ -16,8 +16,8 @@
 /// covered by its own session's stream and by its parent's, and reaches only its own.
 ///
 /// Each session keeps the legacy watch rules after routing: F# inputs under its
-/// discovery roots, solutions at its top level, and its FileCommand patterns anywhere
-/// beneath its root — each passed through its own `ContentLedger`. Deliveries run under
+/// discovery roots, solutions at its top level, its FileCommand patterns and the files its
+/// tests declare they depend on anywhere beneath its root — each passed through its own `ContentLedger`. Deliveries run under
 /// the ExecutionContext the session subscribed from, so its process registry and log
 /// sink are the ones in scope; each stream thread is started with flow suppressed so it
 /// carries no session's context.
@@ -64,7 +64,7 @@ type PoolStats =
 type private Subscriber
     (root: string, extraPatterns: FilePattern list, onChange: FileChangeKind -> unit, context: ExecutionContext) =
     let ledger = ContentLedger()
-    let accepts = acceptsUnderRoot root extraPatterns
+    let rules = RootRules(root, extraPatterns)
 
     member _.Root = root
 
@@ -78,12 +78,12 @@ type private Subscriber
         | ctx -> ExecutionContext.Run(ctx.CreateCopy(), (fun _ -> work ()), null)
 
     member _.OnFile(path: string) =
-        if accepts path && ledger.Observe path then
+        if rules.Accepts path && ledger.Observe path then
             onChange (classifyChange path)
 
-    /// Rescan what `dir` covers of this session's discovery roots.
+    /// Rescan what `dir` covers of what this session watches.
     member _.Rescan(dir: string) =
-        rescanUnderRoot root dir
+        rules.Rescan dir
         |> Seq.iter (fun path ->
             if ledger.ObserveRescanned path then
                 onChange (classifyChange path))

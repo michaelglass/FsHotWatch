@@ -42,6 +42,7 @@
     <Compile Include="WorkingDirectoryDeletionTests.fs" />
     <Compile Include="ColdCheckFixture.fs" />
     <Compile Include="ColdCheckCommandTests.fs" />
+    <Compile Include="DeclaredFileCommandTests.fs" />
     <Compile Include="ConsumerScaleFixtureTests.fs" />
     <Compile Include="HostedCheckSemanticsTests.fs" />
     <Compile Include="ConfirmFreshCommandTests.fs" />

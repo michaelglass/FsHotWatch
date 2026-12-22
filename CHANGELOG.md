@@ -74,6 +74,20 @@ All notable changes to FsHotWatch packages are documented here.
 > state that used to be a lie is now **unrepresentable**, so the migration is the
 > compiler telling you where you were guessing.
 
+### core, test-prune: fshw honours `[<DependsOnFile>]` and `[<DependsOnGlob>]`
+
+- Only the `test-prune` CLI matched these attributes against a change. The fshw daemon read them
+  for a log line and selected nothing by them, so an edit to a declared file outside `src/` and
+  `tests/` left the old green standing and its test never ran (AUTOMATION-1597).
+- A declared file is now an input of the verdict wherever in the repository it lives, `bin/` and
+  `obj/` included when `DependsOnFile` names it: it is in the tree hash, and the daemon watches it.
+- An edit to declared files alone runs only the classes that declare them, where it used to run
+  every project in full. Beside a source edit it adds those classes to the source edit's own. A
+  changed file that nothing declares still runs every project in full. `test-scope` and the
+  verdict name the new cause `declared-file-edit`.
+- The tree-hash recipe is `fshw-tree-sha256-v6`, so a verdict recorded by an earlier version does
+  not apply and the next `check` earns a new one.
+
 ### cli: a run-level hook's output streams to the console as the hook writes it
 
 - `beforeRun` and `afterRun` output now reaches the run's stderr (in `-a` mode, its transcript)

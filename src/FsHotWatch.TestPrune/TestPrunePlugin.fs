@@ -679,7 +679,10 @@ let internal createWithShadow
           PublishRestartSelection = publishRestartSelection
           JoinRefresh = joinRefresh
           LaunchScopeOf = launchScopeOf
-          ObserveModelGeneration = observeModelGeneration }
+          ObserveModelGeneration = observeModelGeneration
+          IndexInputs = runFinishedEnv.IndexInputs
+          LoadSeal = runFinishedEnv.LoadSeal
+          SaveSeal = runFinishedEnv.SaveSeal }
 
     let onBuildCompleted ctx state buildResult =
         onBuildCompletedWith buildCompletedEnv ctx state buildResult

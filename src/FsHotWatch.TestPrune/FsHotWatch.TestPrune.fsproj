@@ -73,6 +73,7 @@
     <Compile Include="RuntimeCoverageSelection.fs" />
     <Compile Include="InputTrees.fs" />
     <Compile Include="EvidenceReceipts.fs" />
+    <Compile Include="DeclaredFiles.fs" />
     <Compile Include="PluginState.fs" />
     <Compile Include="RunLaunch.fs" />
     <Compile Include="ExternalInputs.fs" />

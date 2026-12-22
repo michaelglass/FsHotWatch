@@ -2407,6 +2407,24 @@ let private validateVerdictInputs (repoRoot: string) (json: string) : unit =
             "config"
             $"verdictInputs: %d{List.length declaration.Hashed} declared, %d{List.length resolved.Files} file(s) folded into the tree hash, %d{List.length resolved.Absent} absent"
 
+/// Say which test declarations (`[<DependsOnFile>]`, `[<DependsOnGlob>]`) put no file in the
+/// tree hash. As with a `verdictInputs` path that matches nothing, none is fatal: the file may
+/// not have been generated yet.
+let private warnOfDeclaredTestInputs (repoRoot: string) : unit =
+    let declared = DeclaredTestInputs.ofRepo repoRoot
+
+    for source, why in declared.Unreadable do
+        Logging.warn
+            "config"
+            $"%s{Path.GetRelativePath(repoRoot, source)}: a DependsOnFile/DependsOnGlob declaration was not read: %s{why}. The file it names is NOT in the tree hash unless it is under src/ or tests/, and an edit to it is not watched"
+
+    let resolved = DeclaredTestInputs.resolve repoRoot declared.Declarations
+
+    for path in resolved.Absent do
+        Logging.warn
+            "config"
+            $"a test declares that it depends on '%s{path}' but nothing on disk matches it — it is hashed as ABSENT (the tree hash moves when it appears)"
+
 /// Load config from .fshw.json in repoRoot, together with the exact text that was
 /// parsed (`""` when there is no file). The text is what a daemon's loaded-config
 /// identity is computed from: re-reading the file later could describe an edit the
@@ -2430,6 +2448,7 @@ let loadConfigWithSource (repoRoot: string) : DaemonConfiguration * string =
         try
             let config = parseConfig json defaults
             validateVerdictInputs repoRoot json
+            warnOfDeclaredTestInputs repoRoot
             validateTestScope repoRoot config
             Logging.info "config" "Loaded .fshw.json"
             config, json

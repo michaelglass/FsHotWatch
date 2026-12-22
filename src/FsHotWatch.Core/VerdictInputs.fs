@@ -331,6 +331,38 @@ let internal globWalkPrefix (pattern: string) : string =
     |> Array.takeWhile (fun s -> not (isGlob s))
     |> String.concat "/"
 
+/// Every file a walk from `dir` sweeps into that the repository does not ignore, and
+/// every directory under it the walk could not read (AUTOMATION-865): a declared input
+/// whose contents could not be seen is a hole, never fewer files. A walk handed an
+/// ignored directory takes it whole, as one handed `bin/` does.
+let internal trackedUnder (ignores: PathFilter.GitIgnores) (dir: string) : string list * string list =
+    let split (entries: seq<SafeWalk.WalkEntry>) =
+        let entries = List.ofSeq entries
+
+        entries
+        |> List.choose (function
+            | SafeWalk.Found f -> Some f.FullName
+            | SafeWalk.Skipped _ -> None),
+        entries
+        |> List.choose (function
+            | SafeWalk.Skipped s -> Some s.Path
+            | SafeWalk.Found _ -> None)
+
+    if ignores.IsUnderIgnored dir then
+        split (SafeWalk.enumerateEntries SafeWalk.SourceExcludedDirs "*" dir)
+    else
+        let files, holes =
+            split (
+                SafeWalk.enumerateEntriesPruning
+                    (fun d ->
+                        SafeWalk.SourceExcludedDirs.Contains d.Name
+                        || ignores.IsIgnored(d.FullName, true))
+                    "*"
+                    dir
+            )
+
+        files |> List.filter (fun f -> not (ignores.IsIgnored(f, false))), holes
+
 /// Resolve a declaration against the tree at `repoRoot`.
 ///
 /// DELIBERATELY NOT SUBJECT TO `exclude`, and a declared FILE is not subject to the
@@ -361,37 +393,7 @@ let resolveWith (timer: Timing.IPhaseTimer) (repoRoot: string) (declaration: Dec
     let ignores =
         timer.Time("declared.gitignores", fun () -> PathFilter.GitIgnores root)
 
-    // Every file a walk from `dir` sweeps into that the repository does not ignore, and
-    // every directory under it the walk could not read (AUTOMATION-865): a declared input
-    // whose contents could not be seen is a hole, never fewer files. A walk handed an
-    // ignored directory takes it whole, as one handed `bin/` does.
-    let walkTracked (dir: string) : string list * string list =
-        let split (entries: seq<SafeWalk.WalkEntry>) =
-            let entries = List.ofSeq entries
-
-            entries
-            |> List.choose (function
-                | SafeWalk.Found f -> Some f.FullName
-                | SafeWalk.Skipped _ -> None),
-            entries
-            |> List.choose (function
-                | SafeWalk.Skipped s -> Some s.Path
-                | SafeWalk.Found _ -> None)
-
-        if ignores.IsUnderIgnored dir then
-            split (SafeWalk.enumerateEntries SafeWalk.SourceExcludedDirs "*" dir)
-        else
-            let files, holes =
-                split (
-                    SafeWalk.enumerateEntriesPruning
-                        (fun d ->
-                            SafeWalk.SourceExcludedDirs.Contains d.Name
-                            || ignores.IsIgnored(d.FullName, true))
-                        "*"
-                        dir
-                )
-
-            files |> List.filter (fun f -> not (ignores.IsIgnored(f, false))), holes
+    let walkTracked = trackedUnder ignores
 
     let relativeTo (abs: string) =
         normalizeSlashes (Path.GetRelativePath(root, abs))

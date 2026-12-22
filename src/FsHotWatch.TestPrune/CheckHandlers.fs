@@ -313,7 +313,38 @@ type internal BuildCompletedEnv =
         JoinRefresh: StateStep
         LaunchScopeOf: TestRunInputs -> LaunchScope
         ObserveModelGeneration: PluginCtx<TestPruneMsg> -> int64 option
+        /// `RunFinishedEnv`'s: what the index is made from, and its seal on disk.
+        IndexInputs: PluginCtx<TestPruneMsg> -> string -> bool
+        LoadSeal: unit -> string option
+        SaveSeal: string option -> unit
     }
+
+/// `state` with its index sealed at `current`, when the tree moved from the seal only in paths
+/// that are no input of the index: a fixture, a data file. No check result follows such an edit,
+/// so no `BatchChecked` would seal the new tree. A build's launch would wait out `DiffWait.bound`
+/// for one, and the declared-file selection would refuse an index that describes this tree
+/// (AUTOMATION-1597). Not when a flush has written rows since the seal: the seal on disk is then
+/// cleared, and names no tree.
+let internal carrySeal
+    (indexInputs: string -> bool)
+    (loadSeal: unit -> string option)
+    (saveSeal: string option -> unit)
+    (current: ReceiptTree option)
+    (state: TestPruneState)
+    : TestPruneState =
+    match state.SealedTree, current with
+    | Some sealedAt, Some current when sealedAt.Identity <> current.Identity && loadSeal () = Some sealedAt.Identity ->
+        match ReceiptInputTree.sealCarriesTo indexInputs sealedAt current with
+        | Ok moved ->
+            saveSeal (Some current.Identity)
+
+            Logging.info
+                "test-prune"
+                $"index seal carried to %s{current.Identity}: no input of the index moved — %s{ReceiptInputTree.describeDelta moved}"
+
+            { state with SealedTree = Some current }
+        | Error _ -> state
+    | _ -> state
 
 /// A completed build: flush, select, and launch or hold the impact run it owes.
 let internal onBuildCompletedWith
@@ -477,7 +508,21 @@ let internal onBuildCompletedWith
                     match testConfigs with
                     | Some configs when not configs.IsEmpty ->
                         let hasCachedResults = state.LastResults.IsSome
-                        let currentTree = ReceiptInputTree.read repoRoot
+                        let currentReceiptTree = ReceiptInputTree.readTree repoRoot
+                        let currentTree = currentReceiptTree |> Option.map _.Identity
+
+                        // The seal a checkout baseline is looked up by is left as it is
+                        // until that lookup is done.
+                        let stateWithAffected =
+                            if hasCachedResults then
+                                carrySeal
+                                    (env.IndexInputs ctx)
+                                    env.LoadSeal
+                                    env.SaveSeal
+                                    currentReceiptTree
+                                    stateWithAffected
+                            else
+                                stateWithAffected
 
                         // The baseline in hand, which is what a wait for the diff needs: a
                         // session baseline, or else this checkout's own last full pass at a

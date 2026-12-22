@@ -206,6 +206,36 @@ let internal rescanUnderRoot (root: string) (dir: string) : string seq =
             | _ -> ()
     }
 
+/// What the stream over one root passes on, and what a must-scan of it finds: the fixed
+/// rules (`acceptsUnderRoot`), and the files the tests under `root` declare they depend on
+/// (`DeclaredTestInputs`), which can be any file of the repository. No editor writes those
+/// through an F# source, so without this rule an edit to one waited for a forced scan
+/// (AUTOMATION-1597). One in a kernel-excluded directory still does.
+type internal RootRules(root: string, extraPatterns: FilePattern list) =
+    let fixedRules = acceptsUnderRoot root extraPatterns
+    let declared = DeclaredTestInputs.Watched root
+
+    /// Whether to look at `path`, which an event named.
+    member _.Accepts(path: string) : bool =
+        if fixedRules path then
+            if DeclaredTestInputs.isSource path then
+                declared.SourcesMoved()
+
+            true
+        else
+            declared.Accepts path
+
+    /// The files a must-scan of `dir` has to look at.
+    member _.Rescan(dir: string) : string seq =
+        // The events it stands for were lost, and any of them may have been a source's.
+        declared.SourcesMoved()
+
+        let targets =
+            (DeclaredTestInputs.ofRepo root).Declarations |> DeclaredTestInputs.resolve root
+
+        Seq.append (rescanUnderRoot root dir) (targets.Files |> Seq.filter (WatchRouter.isWithin dir))
+        |> Seq.distinct
+
 /// The one question both watchers ask of a path: have its BYTES changed since we
 /// last looked at it?
 ///
@@ -366,6 +396,13 @@ let internal takePollingSnapshotWith
     let solutions, solutionHoles = topLevelSolutions repoRoot
     files.AddRange(solutions)
     holes.AddRange(solutionHoles)
+
+    // What the sources just found declare they depend on, wherever it lives.
+    let declared =
+        (DeclaredTestInputs.ofFiles files).Declarations
+        |> DeclaredTestInputs.resolve repoRoot
+
+    files.AddRange(declared.Files)
 
     let hashes =
         files
@@ -679,16 +716,16 @@ module FileWatcher =
             | Error _ -> repoRoot
 
         let roots = List.distinct [ repoRoot; watchRoot ]
-        let accepts = roots |> List.map (fun root -> acceptsUnderRoot root extraPatterns)
+        let rules = roots |> List.map (fun root -> RootRules(root, extraPatterns))
 
         let handle path =
-            if accepts |> List.exists (fun accept -> accept path) && ledger.Observe path then
+            if rules |> List.exists _.Accepts(path) && ledger.Observe path then
                 onChange (classifyChange path)
 
         // A coalesced native event means Apple requires a recursive scan of that subtree.
         let onCoalesced dirPath =
-            for root in roots do
-                for path in rescanUnderRoot root dirPath do
+            for rules in rules do
+                for path in rules.Rescan dirPath do
                     if ledger.ObserveRescanned path then
                         onChange (classifyChange path)
 
@@ -753,16 +790,81 @@ module FileWatcher =
             nativeStreamFactory
             pollingWatcherFactory
 
+    /// Where a system watcher must sit to see a declaration's files: the directory, whether
+    /// the files may lie below it, and the name filter.
+    let private declaredSpec (repoRoot: string) (declaration: DeclaredTestInputs.Declaration) : SystemWatcherSpec =
+        match declaration with
+        | DeclaredTestInputs.Declaration.File path ->
+            let file = Path.Combine(repoRoot, path)
+
+            { Directory = Path.GetDirectoryName file
+              IncludeSubdirectories = false
+              Filters = [ Path.GetFileName file ] }
+        | DeclaredTestInputs.Declaration.Glob pattern ->
+            { Directory = Path.TrimEndingDirectorySeparator(Path.Combine(repoRoot, DeclaredTestInputs.globRoot pattern))
+              IncludeSubdirectories = true
+              Filters = [ "*" ] }
+
+    /// The system watchers over the files the tests declare they depend on. inotify watches
+    /// directories, so each declaration outside what is watched needs a watcher of its own,
+    /// opened when a source first declares it and kept until the daemon stops. A directory that
+    /// does not exist yet gets one at the first source edit after it does.
+    type private DeclaredSystemWatchers
+        (repoRoot: string, onChange: FileChangeKind -> unit, systemWatcherFactory: SystemWatcherFactory) =
+        let gate = obj ()
+        let declared = DeclaredTestInputs.Watched repoRoot
+        let mutable opened: Map<SystemWatcherSpec, IDisposable> = Map.empty
+        let mutable disposed = false
+
+        // A path the other watchers report is left to them.
+        let reportedElsewhere path =
+            isRelevantFileUnder repoRoot path
+            && Discovery.discoveryRoots repoRoot
+               |> List.exists (fun root -> WatchRouter.isWithin root path)
+
+        let handle path =
+            if not (reportedElsewhere path) && declared.Accepts path then
+                onChange (classifyChange path)
+
+        /// Read the declarations again and open what they now need.
+        member _.SourcesMoved() =
+            declared.SourcesMoved()
+
+            let wanted =
+                (DeclaredTestInputs.ofRepo repoRoot).Declarations
+                |> List.map (declaredSpec repoRoot)
+                |> List.distinct
+                |> List.filter (fun spec -> Directory.Exists spec.Directory)
+
+            lock gate (fun () ->
+                if not disposed then
+                    for spec in wanted do
+                        if not (opened.ContainsKey spec) then
+                            opened <- opened.Add(spec, systemWatcherFactory handle spec))
+
+        interface IDisposable with
+            member _.Dispose() =
+                lock gate (fun () ->
+                    disposed <- true
+                    opened |> Map.iter (fun _ watcher -> watcher.Dispose())
+                    opened <- Map.empty)
+
     /// The non-macOS layout: one recursive system watcher per existing discovery
-    /// root, one for top-level solutions, one per extra pattern. The factory is a
-    /// parameter so the layout and routing are testable without live file events.
+    /// root, one for top-level solutions, one per extra pattern, and those the tests'
+    /// declared files need (`DeclaredSystemWatchers`). The factory is a parameter so the layout and routing are testable without live file events.
     let internal createPortable
         (repoRoot: string)
         (onChange: FileChangeKind -> unit)
         (extraPatterns: FilePattern list)
         (systemWatcherFactory: SystemWatcherFactory)
         : FileWatcher =
+        let declaredWatchers =
+            new DeclaredSystemWatchers(repoRoot, onChange, systemWatcherFactory)
+
         let handle (path: string) =
+            if DeclaredTestInputs.isSource path then
+                declaredWatchers.SourcesMoved()
+
             if
                 isRelevantFileOrExtra repoRoot extraPatterns path
                 || isToolKnownRootFile repoRoot path
@@ -811,8 +913,10 @@ module FileWatcher =
             (Discovery.discoveryRoots repoRoot |> List.map createFsw) @ [ Some slnWatcher ]
             |> List.choose id
 
+        declaredWatchers.SourcesMoved()
+
         { Mode = WatcherMode.NativeEvents
-          Disposables = watchers @ extraWatchers }
+          Disposables = watchers @ extraWatchers @ [ declaredWatchers :> IDisposable ] }
 
     /// Create a FileWatcher that monitors src/ and tests/ for F#-relevant file changes,
     /// plus any files matching `extraPatterns` (from FileCommandPlugin patterns) across

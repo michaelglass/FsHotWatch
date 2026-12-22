@@ -48,6 +48,7 @@ open FsHotWatch.TestPrune.IndexMaintenance
 open FsHotWatch.TestPrune.RunSupport
 open FsHotWatch.TestPrune.RunExecution
 open FsHotWatch.TestPrune.AffectedSelection
+open FsHotWatch.TestPrune.DeclaredFiles
 
 /// The fixed configuration a run reads.
 type internal RunConfig =
@@ -361,6 +362,9 @@ type internal LaunchSelection =
         TotalClasses: int
         InputTree: ReceiptTree option
         SymbolFreeEdit: SymbolFreeEdit option
+        /// The declared files that moved since the evidence was earned. Read for a full-suite
+        /// launch too, whose `WouldHaveRun` says what `check` would have selected.
+        DeclaredFileEdit: DeclaredFileEdit
         NarrowedSeeds: string list option
         AlwaysOnly: bool
         /// The projects in `AffectedByProject` only runtime coverage's selection took whole
@@ -516,25 +520,62 @@ let internal selectForLaunch
         |> Option.map (fun (_, files) ->
             fun (rel: string) -> files.Contains(AbsFilePath.create (Path.Combine(repoRoot, rel))))
 
+    // THE DECLARED FILES THAT MOVED (AUTOMATION-1597): each costs the classes that declare
+    // it with `DependsOnFile`/`DependsOnGlob`, alone or beside a symbol edit. Asked only of an
+    // index sealed at this tree: one behind the sources may lack a declaration just written.
+    let declaredFileEdit =
+        match inputs.EvidenceManifest, inputTree with
+        | Some evidence, Some current when
+            unverified
+            && hasCachedResults
+            && ReceiptInputTree.matches inputs.SealedTree (Some current.Identity)
+            ->
+            let isBuildInput =
+                lazy
+                    (ReceiptInputTree.indexInput
+                        (env.Launch.CompileInputsOf ctx ())
+                        (db.GetFileKeys() |> Map.keys |> Set.ofSeq))
+
+            DeclaredFileEdit.between
+                { Dependencies = fileDependencies (db.GetAllAttributes())
+                  Affected =
+                    fun seeds ->
+                        queries.AffectedTests seeds
+                        |> AffectedSelection.within (fun project ->
+                            Set.isEmpty runnableProjects || Set.contains project runnableProjects)
+                  IsBuildInput = fun rel -> isBuildInput.Value rel }
+                evidence
+                current
+        | _ -> DeclaredFileEdit.NotAnswered
+
+    // What is left of the move for the two rules below to answer.
+    let withoutDeclared = Option.map (DeclaredFileEdit.withoutAnswered declaredFileEdit)
+    let evidenceLeft = withoutDeclared inputs.EvidenceManifest
+    let inputTreeLeft = withoutDeclared inputTree
+
+    // The declared files are all that moved, so they are all there is to answer for.
+    let onlyDeclaredMoved =
+        match declaredFileEdit, evidenceLeft, inputTreeLeft with
+        | DeclaredFileEdit.Answered _, Some before, Some after -> before.Entries = after.Entries
+        | _ -> false
+
     // Nothing is owed and nothing was selected, but the tree moved since the
     // evidence was earned, by an edit the symbol diff saw as changing no
     // symbol. Running every project in full is what a non-source edit costs;
     // an edit confined to compiled F# source files costs the classes covering
     // their symbols (`SymbolFreeEdit`). `None` when this is not that launch.
-    let symbolFreeEdit =
-        let nothingSelected =
-            totalClasses = 0
-            && Set.isEmpty forceRunProjects
-            && List.isEmpty inputs.OutstandingFailures
-            && not (UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered)
+    let onlyTheTreeMoved =
+        unverified
+        && hasCachedResults
+        && not scopeIsFullSuite
+        && nothingOwed inputs.Debt
+        && totalClasses = 0
+        && Set.isEmpty forceRunProjects
+        && List.isEmpty inputs.OutstandingFailures
+        && not (UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered)
 
-        if
-            unverified
-            && hasCachedResults
-            && not scopeIsFullSuite
-            && nothingOwed inputs.Debt
-            && nothingSelected
-        then
+    let symbolFreeEdit =
+        if onlyTheTreeMoved && not onlyDeclaredMoved then
             let compiled = compiledFiles ()
 
             let index: SymbolFreeEdit.Index =
@@ -544,8 +585,8 @@ let internal selectForLaunch
 
             match
                 SymbolFreeEdit.select
-                    inputs.EvidenceManifest
-                    inputTree
+                    evidenceLeft
+                    inputTreeLeft
                     inputs.SealedTree
                     compiled
                     (fun project -> Set.isEmpty runnableProjects || Set.contains project runnableProjects)
@@ -554,7 +595,9 @@ let internal selectForLaunch
             // No test covers the edited files, and no always-class stands in
             // for them: only running can earn evidence for the edited tree.
             | SymbolFreeEdit.Covering(files, _, classes, _) when
-                Map.isEmpty classes && Map.isEmpty (AlwaysClasses.only configs)
+                Map.isEmpty classes
+                && Map.isEmpty (DeclaredFileEdit.classesOf declaredFileEdit)
+                && Map.isEmpty (AlwaysClasses.only configs)
                 ->
                 SymbolFreeEdit.Refused
                     $"no runnable test covers a symbol of %s{describeAll files}, and no project declares alwaysClasses"
@@ -582,6 +625,39 @@ let internal selectForLaunch
         | Some(SymbolFreeEdit.Refused _)
         | None -> affectedByProject, None
 
+    // An empty selection runs every project, so a declared file's classes are added to one
+    // only when they are all the launch owes: nothing else moved, or what did is known to
+    // reach no other test. A project already selected whole stays whole.
+    let affectedByProject, narrowedSeeds, declaredClasses =
+        let applies =
+            match symbolFreeEdit with
+            | Some(SymbolFreeEdit.Covering _) -> true
+            | Some(SymbolFreeEdit.Refused _) -> false
+            | None ->
+                not (Map.isEmpty affectedByProject)
+                || onlyTheTreeMoved
+                || UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered
+
+        match declaredFileEdit with
+        | DeclaredFileEdit.Answered answered when applies && not scopeIsFullSuite ->
+            let classCount = answered.Classes |> Map.values |> Seq.sumBy List.length
+
+            Logging.info
+                "test-prune"
+                $"A file tests declare with DependsOnFile/DependsOnGlob moved (declared by %s{describeAll answered.Seeds}); running the %d{classCount} class(es) that declare it"
+
+            DeclaredFileEdit.addTo affectedByProject declaredFileEdit,
+            Some(
+                (narrowedSeeds |> Option.defaultValue inputs.Seeds) @ answered.Seeds
+                |> List.distinct
+            ),
+            answered.Classes
+        | DeclaredFileEdit.Answered _
+        | DeclaredFileEdit.NotAnswered -> affectedByProject, narrowedSeeds, Map.empty
+
+    let totalClasses =
+        totalClasses + (declaredClasses |> Map.values |> Seq.sumBy List.length)
+
     // A NON-SYMBOL EDIT BESIDE A SELECTION. The narrowing above reads the tree delta
     // only when nothing was selected. When a symbol edit (or a prior red) selected
     // classes, a fixture, content file or config that moved with it was answered by
@@ -601,8 +677,8 @@ let internal selectForLaunch
                 && not scopeIsFullSuite
             then
                 SymbolFreeEdit.movedBesideSymbols
-                    inputs.EvidenceManifest
-                    inputTree
+                    evidenceLeft
+                    inputTreeLeft
                     (compiledFiles ())
                     (db.GetSymbolsInFile >> List.isEmpty >> not)
             else
@@ -660,6 +736,7 @@ let internal selectForLaunch
       TotalClasses = totalClasses
       InputTree = inputTree
       SymbolFreeEdit = symbolFreeEdit
+      DeclaredFileEdit = declaredFileEdit
       NarrowedSeeds = narrowedSeeds
       AlwaysOnly = alwaysOnly
       RuntimeOnlyProjects = runtimeOnlyProjects }
@@ -708,6 +785,7 @@ let internal assembleLaunch
     let affectedByProject = selected.AffectedByProject
     let inputTree = selected.InputTree
     let symbolFreeEdit = selected.SymbolFreeEdit
+    let declaredClasses = DeclaredFileEdit.classesOf selected.DeclaredFileEdit
     let narrowedSeeds = selected.NarrowedSeeds
 
     // TEST EVIDENCE, at launch: AFTER selection, so it can only take away
@@ -787,7 +865,10 @@ let internal assembleLaunch
             | Some(SymbolFreeEdit.Covering(_, _, classes, _)) -> classes
             | _ -> Map.empty
 
-        [ quarantinedAffectedByProject; AlwaysClasses.only configs; symbolFreeClasses ]
+        [ quarantinedAffectedByProject
+          AlwaysClasses.only configs
+          symbolFreeClasses
+          declaredClasses ]
         |> List.collect Map.toList
         |> List.groupBy fst
         |> List.map (fun (project, entries) -> project, entries |> List.collect snd |> Set.ofList)
@@ -834,6 +915,7 @@ let internal assembleLaunch
                 match symbolFreeEdit with
                 | Some(SymbolFreeEdit.Covering(_, _, classes, _)) -> classes |> Map.keys |> Set.ofSeq
                 | _ -> Set.empty
+              DeclaredFileEdit = declaredClasses |> Map.keys |> Set.ofSeq
               AlwaysClasses = AlwaysClasses.only configs |> Map.keys |> Set.ofSeq
               // The classes each class-naming cause named, kept apart from the union so
               // the verdict can count what each cause selected in a project several
@@ -858,6 +940,7 @@ let internal assembleLaunch
                       (match symbolFreeEdit with
                        | Some(SymbolFreeEdit.Covering(_, _, classes, _)) -> classes
                        | _ -> Map.empty)
+                      SelectionCause.DeclaredFileEdit, declaredClasses
                       SelectionCause.AlwaysClasses, AlwaysClasses.only configs ] }
 
         SelectionAttribution.attribute sources affectedByProject selection
@@ -882,7 +965,7 @@ let internal assembleLaunch
         else
             wouldHaveRunSelection
                 configs
-                quarantinedAffectedByProject
+                (DeclaredFileEdit.addTo quarantinedAffectedByProject selected.DeclaredFileEdit)
                 (Set.union (coarseFallbackProjects configs coarseGaps fanoutProjects) evidenceGap)
                 runtimeForceProjects
                 ledgerUnreadable

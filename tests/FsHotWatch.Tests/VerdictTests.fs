@@ -3985,6 +3985,7 @@ let ``the key's description and envelope hold for the edge shapes`` () =
         { Files = [ "docs/a.md", "h" ]
           Skipped = []
           AbsentDeclarations = []
+          AbsentTestInputs = []
           DeclaredCount = 1
           Roots = []
           ToolKnownCount = 0
@@ -5766,11 +5767,11 @@ let ``verdictInputs that is not an object is refused rather than read as an empt
 // --- The hashing scheme names itself, and a verdict from another one is refused ---
 
 [<Fact>]
-let ``the tree-hash algorithm is v5 — the recipe changed, so the name must have`` () =
+let ``the tree-hash algorithm is v6 — the recipe changed, so the name must have`` () =
     // The field exists so a consumer can tell a hash it understands from one it does
     // not. A change to WHAT IS HASHED that left the name alone would make two
     // incomparable strings look comparable, which is worse than no field at all.
-    test <@ TreeHash.Algorithm = "fshw-tree-sha256-v5" @>
+    test <@ TreeHash.Algorithm = "fshw-tree-sha256-v6" @>
 
 [<Fact>]
 let ``a verdict from an OLDER hashing scheme is inapplicable by ALGORITHM — not puzzled over as a stale tree`` () =

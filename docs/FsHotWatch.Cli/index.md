@@ -414,7 +414,7 @@ sufficient.
   "producer": { "binary": "FsHotWatch.Cli.dll", "hash": "sha256 of the fshw that made this claim" },
   "runId": "24bf66063d004decb0447e3cc3ece719",
   "treeHash": "sha256:24bf6606…",
-  "treeHashAlgorithm": "fshw-tree-sha256-v5",
+  "treeHashAlgorithm": "fshw-tree-sha256-v6",
   "treeFileCount": 144,
   "treeDeclaredCount": 29,
   "treeAbsentDeclarationCount": 0,
@@ -532,7 +532,7 @@ field.
 | `scope.kind` | `full` · `filtered` · `none` · `unknown` (with `ranProjects` / `totalProjects`) |
 | `scope.cause` (on `full`) | why the run took every project: `requested` · `force-run` · `unreadable-ledger` · `no-full-suite-baseline` · `coarse-fallback` · `evidence-gap` · `selection-reached-every-project` · `null` (the reading does not say) |
 | `scope.notSelected` | changed files whose changes selected no tests, as `{file, reason}`; `reason` is `fcs-errors` (FCS reported errors for the file, so its symbols may be partial) · `[]` (none) · `null` (the reading does not say) |
-| `scope.selectedBy` | which cause selected each test project of the run, as `{project, causes, namedClasses?, ran?, skippedClasses?}`, causes widest first. `namedClasses` maps each cause that selected named classes (rather than the whole project) to those classes; a cause absent from it selected the project whole. `ran` is `in-full` or `filtered`. Causes: `full-suite` · `force-run` · `coarse-fallback` · `evidence-gap` · `dependency-fanout` · `runtime-coverage` · `outstanding-failure` · `composition-root-restored` (a seed's barrier emptied the project, so the fail-safe restored it) · `changed-symbols` · `symbol-free-edit` · `always-classes` · `empty-selection` (an empty selection that still launched runs every project) · `null` (the reading does not say) |
+| `scope.selectedBy` | which cause selected each test project of the run, as `{project, causes, namedClasses?, ran?, skippedClasses?}`, causes widest first. `namedClasses` maps each cause that selected named classes (rather than the whole project) to those classes; a cause absent from it selected the project whole. `ran` is `in-full` or `filtered`. Causes: `full-suite` · `force-run` · `coarse-fallback` · `evidence-gap` · `dependency-fanout` · `runtime-coverage` · `outstanding-failure` · `composition-root-restored` (a seed's barrier emptied the project, so the fail-safe restored it) · `changed-symbols` · `symbol-free-edit` · `declared-file-edit` · `always-classes` · `empty-selection` (an empty selection that still launched runs every project) · `null` (the reading does not say) |
 | `scope.testsByCause` | how many of the graded run's tests each cause selected, as `{cause, tests, only, projects, byProject}`, widest cause first. A project several causes selected is counted under EACH of them, so the counts overlap and do not sum to the tests the run executed. Each `byProject` entry is `{project, tests, only, selected, classes, alsoSelectedBy, ran}`: `tests` is what this cause selected there (the tests of the classes it named, or every executed test when it took the project whole: `selected` is `classes` with `classes` = how many it named, or `in-full`), `alsoSelectedBy` names the other causes `tests` overlaps, `only` counts the tests no other cause of the project selected, and `ran` is the project's run mode (`null` where the reading did not say). A suite reused from another run's evidence counts 0. `null` where `selectedBy` is `null` or the verdict names no graded run |
 | `scope.seedFanout` | the seeds of the run's selection that each alone select the most tests: `{kind: "top", seeds: [{seed, tests}]}`, at most five, widest first — measured only for a selection of more than 500 tests with at most 200 seeds. Otherwise `{kind: "narrow"}` (not wide enough to rank), `{kind: "over-budget", seeds}` (too many seeds to walk one by one) or `{kind: "no-selection"}` (a force run, a pass-through `confirm`, a zero-test skip, a flush with no changed symbol). `null` where the reading does not say |
 | `scope.price` | what the graded run's selection was priced at before it ran, from the class durations the newest recorded runs hold: `{estimateMs, pricedClasses, unpricedClasses, unpricedProjects}`. `unpricedClasses` counts classes no run recorded and `unpricedProjects` names projects none recorded, so a partial price is visible. `null` where the run was not priced, as for a run that executed nothing. A shape this build cannot read makes the scope unreadable. |
@@ -650,7 +650,7 @@ Three rules this obeys:
 
 See [ADR-019](../../docs/adr-019-a-verdict-is-current-only-when-no-other-run-is-in-flight.md).
 
-If you'd rather compute the hash yourself, the recipe (`fshw-tree-sha256-v5`) is:
+If you'd rather compute the hash yourself, the recipe (`fshw-tree-sha256-v6`) is:
 
 - take every file under `src/` and `tests/`, excluding `bin/`, `obj/`, tooling
   dirs, and your `.fshw.json` `exclude` patterns — **sources _and_ content/fixture
@@ -668,6 +668,9 @@ If you'd rather compute the hash yourself, the recipe (`fshw-tree-sha256-v5`) is
 - **plus every file your `.fshw.json` `verdictInputs.hashed` declares** — your
   coverage floors, your analyzer rules, your baselines. These are *not* filtered by
   `exclude` or by the `bin/`+`obj/` skip: a declaration outranks both;
+- **plus every file a `[<DependsOnFile>]` or `[<DependsOnGlob>]` in the `.fs` and `.fsx` files
+  above names**, wherever in the repository it lives. A named file is taken as named; a glob
+  leaves out `bin/`, `obj/`, tooling dirs and gitignored files;
 - for each, in ordinal order of its repo-relative path, emit
   `relPath + NUL + sha256hex(bytes) + LF`;
 - **plus one entry per directory the walk could not see** — unreadable, or nested
@@ -678,6 +681,8 @@ If you'd rather compute the hash yourself, the recipe (`fshw-tree-sha256-v5`) is
   `"!verdict-input:" + declaredPath + NUL + "declared-but-absent" + LF`. A
   declaration that resolved to nothing must not contribute nothing, or a typo would
   silently return you to the older, narrower hash;
+- **plus one entry per `DependsOnFile`/`DependsOnGlob` target that matched no file**, emitted
+  as `"!test-input:" + declaredTarget + NUL + "declared-but-absent" + LF`;
 - **plus one entry per configured test project that could not be located**, emitted as
   `"!configured-test-project:" + project + NUL + "unlocated" + LF`;
 - `treeHash = "sha256:" + sha256hex(utf8(that))`.

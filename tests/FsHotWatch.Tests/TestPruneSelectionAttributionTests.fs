@@ -198,6 +198,7 @@ let ``every source maps to its own cause`` () =
           OutstandingFailure = all
           ChangedSymbols = all
           SymbolFreeEdit = all
+          DeclaredFileEdit = all
           AlwaysClasses = all
           CompositionRootRestored = all
           NamedClasses = Map.empty }
@@ -217,6 +218,7 @@ let ``every source maps to its own cause`` () =
                        SelectionCause.CompositionRootRestored
                        SelectionCause.ChangedSymbols
                        SelectionCause.SymbolFreeEdit
+                       SelectionCause.DeclaredFileEdit
                        SelectionCause.AlwaysClasses ]
         @>
 
@@ -830,6 +832,69 @@ let ``a fixture edited beside a symbol edit runs every project, not only the sym
     let _, launch = buildAndLaunch f (owing "Lib.f" state)
 
     test <@ launch.Selection |> Map.tryFind "ProjC" = Some ProjectInFull @>
+
+[<Fact(Timeout = 30000)>]
+let ``a declared file edited beside a symbol edit adds only its declaring class`` () =
+    // The same edit as above, with the fixture declared: the declaration says who reads it,
+    // so the other projects are not run for it (AUTOMATION-1597).
+    let f = fixture ()
+    let root = f.Ctx.RepoRoot
+    let lib = Path.Combine(root, "src", "Lib.fs")
+    let data = Path.Combine(root, "tests", "ProjC", "fixtures", "data.json")
+    let db = Database.create (Path.Combine(root, "tp.db"))
+
+    let reader: TestPrune.AstAnalyzer.TestMethodInfo =
+        { SymbolFullName = "ProjC.DataTests.reads"
+          TestProject = "ProjC"
+          TestClass = "ProjC.DataTests"
+          TestMethod = "reads" }
+
+    db.RebuildProjects(
+        [ { TestPrune.AstAnalyzer.AnalysisResult.Create(
+                [ { FullName = reader.SymbolFullName
+                    Kind = TestPrune.AstAnalyzer.SymbolKind.Value
+                    Location = TestPrune.AstAnalyzer.InSource("tests/ProjC/Tests.fs", 1, 1, "h") } ],
+                [],
+                [ reader ]
+            ) with
+              Attributes =
+                  [ { SymbolFullName = reader.SymbolFullName
+                      AttributeName = "DependsOnFileAttribute"
+                      ArgsJson = """["tests/ProjC/fixtures/data.json"]""" } ] } ]
+    )
+
+    Directory.CreateDirectory(Path.GetDirectoryName lib) |> ignore
+    Directory.CreateDirectory(Path.GetDirectoryName data) |> ignore
+    File.WriteAllText(lib, "module Lib\nlet f () = 1\n")
+    File.WriteAllText(data, """{ "expected": 1 }""")
+
+    let full =
+        { fullSuiteLaunch [ "ProjA"; "ProjB"; "ProjC" ] with
+            ModelGeneration = Some 1L
+            InputTree = InputTrees.ReceiptInputTree.readTree root }
+
+    let state = update f f.Handler.Init (finishedGreen full)
+    Assert.True(state.Earned.IsSome, "positive control: the full run earned evidence")
+
+    File.WriteAllText(lib, "module Lib\nlet f () = 2\n")
+    File.WriteAllText(data, """{ "expected": 2 }""")
+
+    // The checked batch of `Lib.fs` sealed the index at this tree.
+    let checkedState =
+        { owing "Lib.f" state with
+            SealedTree = InputTrees.ReceiptInputTree.readTree root }
+
+    let _, launch = buildAndLaunch f checkedState
+
+    test <@ launch.Selection |> Map.tryFind "ProjA" = Some(ProjectClasses(set [ "ProjA.FreshTests" ])) @>
+    test <@ launch.Selection |> Map.tryFind "ProjC" = Some(ProjectClasses(set [ "ProjC.DataTests" ])) @>
+
+    test
+        <@
+            launch.SelectedBy
+            |> List.find (fun entry -> entry.Project = "ProjC")
+            |> _.Causes = [ SelectionCause.DeclaredFileEdit ]
+        @>
 
 [<Fact(Timeout = 30000)>]
 let ``a symbol edit alone stays the symbol's selection`` () =

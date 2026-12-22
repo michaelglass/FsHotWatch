@@ -53,6 +53,8 @@
     <Compile Include="PathFilter.fs" />
     <Compile Include="Discovery.fs" />
     <Compile Include="VerdictInputs.fs" />
+    <Compile Include="../TestPrune.Core/FileDependencyPattern.fs" Link="FileDependencyPattern.fs" />
+    <Compile Include="DeclaredTestInputs.fs" />
     <Compile Include="ConfiguredTestRoots.fs" />
     <Compile Include="TreeHash.fs" />
     <!-- What a watcher's scope is, and the keys of plugins that declare their own inputs

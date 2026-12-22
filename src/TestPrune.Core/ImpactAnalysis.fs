@@ -3,53 +3,9 @@ module TestPrune.ImpactAnalysis
 open System.Text.RegularExpressions
 open TestPrune.AstAnalyzer
 open TestPrune.Domain
+open TestPrune.FileDependencyPattern
 open TestPrune.Ports
 open TestPrune.SymbolDiff
-
-/// Translate a TestPrune glob into a regex. Supported tokens:
-///   `**` — any number of path segments (including zero)
-///   `*`  — any sequence of chars except `/`
-///   `?`  — any single char except `/`
-/// All other chars are literal. Match is anchored at both ends; paths are repo-relative
-/// forward-slash strings. This is deliberately a tiny dialect — negations, character
-/// classes, and brace expansion are out of scope.
-let private globToRegex (pattern: string) : Regex =
-    let sb = System.Text.StringBuilder()
-    sb.Append('^') |> ignore
-    let mutable i = 0
-
-    while i < pattern.Length do
-        let c = pattern[i]
-
-        if c = '*' && i + 1 < pattern.Length && pattern[i + 1] = '*' then
-            sb.Append(".*") |> ignore
-            i <- i + 2
-            // eat a trailing '/' so "**/foo" matches "foo" as well as "a/foo"
-            if i < pattern.Length && pattern[i] = '/' then
-                i <- i + 1
-        elif c = '*' then
-            sb.Append("[^/]*") |> ignore
-            i <- i + 1
-        elif c = '?' then
-            sb.Append("[^/]") |> ignore
-            i <- i + 1
-        else
-            sb.Append(Regex.Escape(string c)) |> ignore
-            i <- i + 1
-
-    sb.Append('$') |> ignore
-    Regex(sb.ToString(), RegexOptions.CultureInvariant ||| RegexOptions.Compiled)
-
-/// Normalize a changed-file path to the same shape used in attribute arguments:
-/// forward slashes, no leading `./`. Callers already produce repo-relative paths,
-/// so this is just a safety filter.
-let private normalizePath (path: string) : string =
-    let p = path.Replace('\\', '/')
-
-    if p.StartsWith("./", System.StringComparison.Ordinal) then
-        p.Substring(2)
-    else
-        p
 
 /// A compiled file-dependency declaration: either an exact-path string or a
 /// precompiled regex. Keeping the regex here avoids recompiling once per
@@ -106,6 +62,30 @@ let private fileDependencyDeclarations
           match result with
           | Error reason -> yield $"%s{symbol}: %s{reason}"
           | Ok _ -> () ]
+
+/// The file dependencies an attribute index declares, compiled once for a set of changed paths.
+type FileDependencies =
+    {
+        /// The full names of the symbols that declare a dependency on a repo-relative path.
+        DeclaredBy: string -> string list
+        /// Each declaration that cannot be read. One may name any file, so while there is
+        /// one, no subset chosen by `DeclaredBy` is provably enough (AUTOMATION-1452).
+        Unreadable: string list
+    }
+
+/// Read the DependsOnFile/DependsOnGlob declarations of an attribute index
+/// (`SymbolStore.GetAllAttributes`). `selectTests` and the fshw daemon's live selection
+/// both match changed paths through this.
+let fileDependencies (allAttributes: Map<string, (string * string) list>) : FileDependencies =
+    let declared, unreadable = fileDependencyDeclarations allAttributes
+
+    { DeclaredBy =
+        fun path ->
+            declared
+            |> List.filter (fun (_, matcher) -> matches matcher path)
+            |> List.map fst
+            |> List.distinct
+      Unreadable = unreadable }
 
 /// Result of test impact analysis: either a subset of affected tests or run-all with a reason.
 type TestSelection =
@@ -184,24 +164,22 @@ let selectTests
             // DependsOnFile/Glob pattern matches. Each such symbol becomes an extra
             // changed-symbol input to the transitive walk, plus a per-test event carrying
             // a FileDependencyChanged reason.
-            let compiledFileDeps, unreadable =
-                fileDependencyDeclarations (store.GetAllAttributes())
+            let declared = fileDependencies (store.GetAllAttributes())
 
-            match unreadable with
+            match declared.Unreadable with
             | _ :: _ ->
                 // A declaration that cannot be read may name any file, so no subset is
                 // provably enough. Run everything and say which declarations, rather than
                 // letting them seed nothing (AUTOMATION-1452).
-                let described = unreadable |> String.concat "; "
+                let described = declared.Unreadable |> String.concat "; "
 
                 RunAll(AnalysisFailedFallback $"unreadable DependsOnFile/DependsOnGlob declarations: %s{described}"),
                 symbolEvents
             | [] ->
                 let fileSeeds =
-                    [ for (symbol, matcher) in compiledFileDeps do
-                          for changed in changedFiles do
-                              if matches matcher changed then
-                                  yield (symbol, changed) ]
+                    [ for changed in changedFiles do
+                          for symbol in declared.DeclaredBy changed do
+                              yield (symbol, changed) ]
 
                 let hashChangedNames = changedSymbolNames allChanges
                 let fileSeedNames = fileSeeds |> List.map fst |> List.distinct

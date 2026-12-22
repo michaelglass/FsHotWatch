@@ -238,6 +238,8 @@ type SelectionSources =
         ChangedSymbols: Set<string>
         /// The projects whose classes cover a symbol-free edit's file.
         SymbolFreeEdit: Set<string>
+        /// The projects whose classes declare a file that moved.
+        DeclaredFileEdit: Set<string>
         /// The projects whose declared always-classes the launch carried.
         AlwaysClasses: Set<string>
         /// For each cause that selects named classes rather than whole projects, the
@@ -258,6 +260,7 @@ module SelectionSources =
           CompositionRootRestored = Set.empty
           ChangedSymbols = Set.empty
           SymbolFreeEdit = Set.empty
+          DeclaredFileEdit = Set.empty
           AlwaysClasses = Set.empty
           NamedClasses = Map.empty }
 
@@ -283,6 +286,7 @@ module SelectionAttribution =
               SelectionCause.CompositionRootRestored, sources.CompositionRootRestored
               SelectionCause.ChangedSymbols, sources.ChangedSymbols
               SelectionCause.SymbolFreeEdit, sources.SymbolFreeEdit
+              SelectionCause.DeclaredFileEdit, sources.DeclaredFileEdit
               SelectionCause.AlwaysClasses, sources.AlwaysClasses ]
 
         let causesOf project =

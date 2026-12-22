@@ -139,6 +139,8 @@ type SelectionCause =
     /// Its classes cover the symbols of a compiled source file whose edit changed no
     /// symbol.
     | SymbolFreeEdit
+    /// Its classes declare, with `[<DependsOnFile>]` or `[<DependsOnGlob>]`, a file that moved.
+    | DeclaredFileEdit
     /// It declares `alwaysClasses`, which every filtered run carries.
     | AlwaysClasses
     /// The selection was empty and not skipped, and an empty selection runs every
@@ -158,6 +160,7 @@ module SelectionCause =
           SelectionCause.CompositionRootRestored
           SelectionCause.ChangedSymbols
           SelectionCause.SymbolFreeEdit
+          SelectionCause.DeclaredFileEdit
           SelectionCause.AlwaysClasses
           SelectionCause.EmptySelection ]
 
@@ -174,6 +177,7 @@ module SelectionCause =
         | SelectionCause.CompositionRootRestored -> "composition-root-restored"
         | SelectionCause.ChangedSymbols -> "changed-symbols"
         | SelectionCause.SymbolFreeEdit -> "symbol-free-edit"
+        | SelectionCause.DeclaredFileEdit -> "declared-file-edit"
         | SelectionCause.AlwaysClasses -> "always-classes"
         | SelectionCause.EmptySelection -> "empty-selection"
 

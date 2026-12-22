@@ -109,9 +109,23 @@ type DbIntegrationTests() = ...
 
 Glob dialect: `**` crosses path segments, `*` stays within one, `?` is
 a single non-`/` char. Paths are repo-relative and case-sensitive. The
-attributes are metadata — no runtime behavior. `run` and `status` match them against
-every path in the diff, including both the old and new name of a renamed file; Git's
-C-quoted path names are decoded before matching.
+attributes are metadata — no runtime behavior.
+
+- **The CLI.** `run` and `status` match them against every path in the diff, including both
+  the old and new name of a renamed file; Git's C-quoted path names are decoded before
+  matching.
+- **The fshw daemon.** A declared file is an input of the verdict wherever it lives: it is
+  watched, it is in the tree hash, and an edit to it runs the tests that declare it. When
+  declared files are all that changed, only those tests run; a changed file that nothing
+  declares still runs every project in full. Three limits:
+  - The path or pattern must be a string literal, a `[<Literal>]` value, or a `+` of those:
+    the hash is computed from the source text. The daemon warns about any other argument when
+    it starts.
+  - A wildcard does not reach into `bin/`, `obj/`, tooling directories or gitignored files. A
+    `DependsOnFile` path does.
+  - A declared file inside `.git`, `.jj`, `.fshw`, `node_modules`, `.devenv`, `.direnv`,
+    `.idea` or `.workspaces` is hashed but not watched, so an edit to it is seen at the next
+    `fshw check`.
 
 ### You declare the attributes yourself
 

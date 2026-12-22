@@ -60,11 +60,7 @@ module internal ReceiptInputTree =
             then
                 None
             else
-                let absent =
-                    walked.AbsentDeclarations
-                    |> List.map (fun rel -> VerdictInputs.SentinelPrefix + rel, VerdictInputs.AbsentDeclaration)
-
-                let manifest = List.sortBy fst (entries @ absent)
+                let manifest = List.sortBy fst (entries @ TreeHash.absentEntries walked)
 
                 Some
                     { Identity = TreeHash.hashEntries manifest

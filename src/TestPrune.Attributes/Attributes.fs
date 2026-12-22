@@ -40,6 +40,16 @@ type DependsOnAttribute(target: Type) =
 /// The path is repo-relative (same normalization TestPrune applies to source files) and
 /// matched exactly. For patterns, use `DependsOnGlobAttribute`.
 ///
+/// Who honours it:
+///   - the `test-prune` CLI matches it against every path of the diff;
+///   - the fshw daemon watches the file, wherever in the repository it lives, puts it in the
+///     hash a verdict is bound to, and runs the declaring tests when it changes. An edit to
+///     declared files alone runs only those tests.
+///
+/// For the daemon, give the path as a string literal, a `[&lt;Literal&gt;]` value, or a `+` of
+/// those. It reads the declaration from the source text, and warns when it starts about one it
+/// cannot read.
+///
 /// Matched by attribute NAME, so referencing this package is a convenience rather than a
 /// requirement — see `CompositionRootAttribute` for the full explanation and the
 /// declare-it-yourself form.
@@ -67,6 +77,10 @@ type DependsOnFileAttribute(path: string) =
 ///   - `?` matches any single character except `/`
 /// All other characters are literal. No negation, character classes, or brace
 /// expansion. Paths are repo-relative forward-slash strings and case-sensitive.
+///
+/// The `test-prune` CLI and the fshw daemon honour it as they do `DependsOnFileAttribute`.
+/// In the daemon a wildcard does not reach into `bin/`, `obj/`, tooling directories or
+/// gitignored files, which builds rewrite: declare such a file by its path instead.
 ///
 /// Matched by attribute NAME, so referencing this package is a convenience rather than a
 /// requirement — see `CompositionRootAttribute` for the full explanation and the

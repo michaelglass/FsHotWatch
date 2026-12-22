@@ -18,6 +18,9 @@
 ///     the analyzer rules, the baselines a finding is measured against. fshw cannot
 ///     derive these; the repo names them, each with a reviewable `why`.
 ///
+/// The files tests declare they depend on (`DeclaredTestInputs`) are a fourth: outside the
+/// roots, the attribute in the source is the only thing that names them.
+///
 /// A declared input that resolves to NO file is an ENTRY of its own, not a silent
 /// zero — see `VerdictInputs.AbsentDeclaration`. A declaration nobody honours is
 /// the fail-open this rule was introduced to close, and a declaration honoured only when
@@ -61,8 +64,13 @@ open System.Text
 /// closures are hashed wherever they live, and one that cannot be located is an entry
 /// (AUTOMATION-1617). Under v4 a configured project under `bench/` was in no hash, so an
 /// edit to it left a green earned before the edit applying.
+///
+/// v6: the files tests declare with `[<DependsOnFile>]` and `[<DependsOnGlob>]` are hashed
+/// wherever they live, and a declaration that matches nothing is an entry
+/// (AUTOMATION-1597). Under v5 one outside the roots was in no hash, so an edit to it left a
+/// green earned before the edit applying, its declaring test never run.
 [<Literal>]
-let Algorithm = "fshw-tree-sha256-v5"
+let Algorithm = "fshw-tree-sha256-v6"
 
 /// The key prefix of a configured test project that could not be located: a key no
 /// real path produces.
@@ -105,6 +113,9 @@ type Walked =
         /// matched nothing on disk. Carried, never dropped: dropping them is what
         /// would let a typo'd declaration contribute zero while reading as protection.
         AbsentDeclarations: string list
+        /// The `DependsOnFile`/`DependsOnGlob` targets that matched nothing on disk, as
+        /// declared (`DeclaredTestInputs`). Carried for the same reason.
+        AbsentTestInputs: string list
         /// How many of `Files` came from declarations rather than from the walk.
         DeclaredCount: int
         /// The discovery roots the walk covered, repo-relative (`src`, `tests`).
@@ -258,11 +269,23 @@ let filesWith (timer: Timing.IPhaseTimer) (repoRoot: string) (excludePatterns: s
     let alreadyHashed = Set.ofList walkAndToolKnown
     let declaredOnly = resolved.Files |> List.filter (alreadyHashed.Contains >> not)
 
+    // What the tests among those files declare they read. Like a `verdictInputs` declaration,
+    // it outranks `exclude` and the walk's skip of build output.
+    let testInputs =
+        timer.Time(
+            "walk.test-inputs",
+            fun () ->
+                (DeclaredTestInputs.ofFiles filePaths).Declarations
+                |> DeclaredTestInputs.resolve repoRoot
+        )
+
     { Files =
-        walkAndToolKnown @ declaredOnly
+        walkAndToolKnown @ declaredOnly @ testInputs.Files
+        |> List.distinct
         |> List.map (fun abs -> relativeTo abs, abs)
         |> sorted
       AbsentDeclarations = resolved.Absent
+      AbsentTestInputs = testInputs.Absent
       DeclaredCount = List.length declaredOnly
       Roots =
         Discovery.existingDiscoveryRoots repoRoot @ located.Directories
@@ -278,7 +301,7 @@ let filesWith (timer: Timing.IPhaseTimer) (repoRoot: string) (excludePatterns: s
         |> List.map relativeTo
         // A declared input that could not be read is a hole too, whatever `exclude` says:
         // a declaration outranks it (see above).
-        |> List.append resolved.Unreadable
+        |> List.append (resolved.Unreadable @ testInputs.Unreadable)
         |> List.distinct
         |> List.sortWith (fun a b -> String.CompareOrdinal(a, b))
       Unlocated = located.Unlocated }
@@ -286,6 +309,15 @@ let filesWith (timer: Timing.IPhaseTimer) (repoRoot: string) (excludePatterns: s
 /// `filesWith`, untimed: the walk the tree hash is over.
 let files (repoRoot: string) (excludePatterns: string list) : Walked =
     filesWith Timing.PhaseTimer.untimed repoRoot excludePatterns
+
+/// The entries of a tree that stand for a declaration matching no file: a `verdictInputs`
+/// path and a test's `DependsOnFile`/`DependsOnGlob` target. Every identity made from a walk
+/// (the tree hash, a receipt, a test-evidence key) takes them from here.
+let absentEntries (walked: Walked) : (string * string) list =
+    (walked.AbsentDeclarations
+     |> List.map (fun rel -> VerdictInputs.SentinelPrefix + rel, VerdictInputs.AbsentDeclaration))
+    @ (walked.AbsentTestInputs
+       |> List.map (fun rel -> DeclaredTestInputs.SentinelPrefix + rel, VerdictInputs.AbsentDeclaration))
 
 /// The content address of `entries` — the pure half, so the recipe is testable
 /// without a filesystem.
@@ -360,9 +392,7 @@ let ofWalkedTimed (timer: Timing.IPhaseTimer) (hashing: Hashing) (walked: Walked
     // fail-open as dropping an unreadable file one level up: the declaration reads
     // as protection while contributing zero, and the hash does not move when the
     // file it names finally appears.
-    let hashedAbsent =
-        walked.AbsentDeclarations
-        |> List.map (fun rel -> VerdictInputs.SentinelPrefix + rel, VerdictInputs.AbsentDeclaration)
+    let hashedAbsent = absentEntries walked
 
     // A configured test project that could not be located is an ENTRY too, by name only:
     // the reason names absolute paths, and the hash must not differ between checkouts.
@@ -378,7 +408,7 @@ let ofWalkedTimed (timer: Timing.IPhaseTimer) (hashing: Hashing) (walked: Walked
       FileCount = List.length hashedFiles
       SkippedCount = List.length hashedHoles
       DeclaredCount = walked.DeclaredCount
-      AbsentDeclarationCount = List.length hashedAbsent }
+      AbsentDeclarationCount = List.length walked.AbsentDeclarations }
 
 /// The tree hash of what `files` walked, each file's content read as `hashing` says.
 let ofWalkedWith (hashing: Hashing) (walked: Walked) : Tree =

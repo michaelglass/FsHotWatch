@@ -48,6 +48,7 @@
         <Compile Include="InMemoryStore.fs" />
         <Compile Include="DiffParser.fs" />
         <Compile Include="SymbolDiff.fs" />
+        <Compile Include="FileDependencyPattern.fs" />
         <Compile Include="ImpactAnalysis.fs" />
         <Compile Include="DeadCode.fs" />
         <Compile Include="EdgeEmission.fs" />

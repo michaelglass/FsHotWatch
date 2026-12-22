@@ -264,6 +264,8 @@
     <Compile Include="TestPruneSignatureOccurrenceTests.fs" />
     <Compile Include="TestPruneDebtScopeTests.fs" />
     <Compile Include="TestPruneCommentEditTests.fs" />
+    <Compile Include="TestPruneDeclaredFileTests.fs" />
+    <Compile Include="DeclaredTestInputsTests.fs" />
     <Compile Include="TestPruneWithdrawnRunTests.fs" />
     <Compile Include="TestPruneImpactQueryCountTests.fs" />
     <Compile Include="TestPruneConfirmPassThroughTests.fs" />
