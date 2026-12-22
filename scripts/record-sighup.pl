@@ -1,12 +1,18 @@
 #!/usr/bin/env perl
 # Record who sends the first SIGHUP to a process group.
 #
-#   perl scripts/record-sighup.pl <process group> <record file> > <ready pipe>
+#   perl scripts/record-sighup.pl <process group> <record file> < <stop pipe> > <ready pipe>
 #
 # scripts/ci-halves.sh runs this beside its halves (FSHW-80). It joins <process group>, prints
 # `ready` and closes stdout once a SIGHUP would be recorded, and on the first SIGHUP writes two
 # lines to <record file>: the sender's pid (0 for the kernel), then a phrase naming the sender. It
-# ends on SIGTERM, which waits for a lookup in progress, or when its parent is gone.
+# ends when a line is written to <stop pipe>, which it never reads (recorders share one), or when
+# its parent is gone.
+#
+# Stop it through the pipe, not by a signal, when the record matters (FSHW-143). macOS keeps one
+# sender per process, not per signal: a second signal that arrives while the SIGHUP is pending
+# replaces the sender this script is told. A SIGHUP pending when the pipe is written is handled
+# before this script can read the pipe. SIGTERM still ends it, after a lookup in progress.
 #
 # Perl, because only a handler installed with SA_SIGINFO is told the sender, and neither bash nor
 # Python's signal module exposes that on macOS. POSIX::SigAction does, when the handler is not
@@ -66,9 +72,14 @@ POSIX::sigaction(
     POSIX::SigAction->new(\&hung_up, POSIX::SigSet->new(POSIX::SIGTERM()), POSIX::SA_SIGINFO())
 ) or die "record-sighup: sigaction: $!\n";
 
+my $stop_bits = '';
+vec($stop_bits, fileno(STDIN), 1) = 1;
+
 $| = 1;
 print "ready\n";
 close(STDOUT);
 open(STDOUT, '>', '/dev/null');
 
-select(undef, undef, undef, 0.5) while getppid() == $parent;
+while (getppid() == $parent) {
+    last if select(my $readable = $stop_bits, undef, undef, 0.5) > 0;
+}
