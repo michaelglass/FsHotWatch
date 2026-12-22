@@ -213,7 +213,9 @@ impact-filtered run carries a `caveat` saying how many test projects ran. `reaso
 the failing plugins and red causes, at most `MaxRedCauses`. The count of the rest is in
 `reasonsOmitted`. A failing exit that no verdict explains takes its reasons from the last
 lines of the transcript, marked `"reasonsFrom":"output"`. Verbs that answer with no
-verdict carry their own cleaned output in `lines`, at most 40. The full contract is in
+verdict carry their own cleaned output in `lines`, at most 40. When the daemon before the
+command stopped itself over a wedged plugin, `lastWedge` holds its recovery message: the
+plugin, how long it made no progress and what it waited on. The full contract is in
 `src/FsHotWatch.Cli/AgentEnvelope.fs`. `--no-agent` gives the human output back.
 
 ### `.fshw/runs.jsonl` — one record per run

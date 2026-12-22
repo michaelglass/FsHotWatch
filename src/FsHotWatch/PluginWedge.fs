@@ -73,6 +73,23 @@ let ambientBound () : TimeSpan =
 
     resolveBound (env WedgeBoundEnvVar) (env "FSHW_VERDICT_DEADLINE_SEC")
 
+/// When the daemon's wedge monitor calls a run wedged, and how often it looks.
+type MonitorTiming =
+    {
+        /// A Running plugin with no progress for this long is wedged (`resolveBound`).
+        Bound: TimeSpan
+        /// The monitor's tick period.
+        Every: TimeSpan
+    }
+
+/// The monitor's tick period in a daemon.
+let DefaultMonitorEvery = TimeSpan.FromSeconds 30.0
+
+/// The daemon's timing from process env: `ambientBound`, ticking every `DefaultMonitorEvery`.
+let ambientTiming () : MonitorTiming =
+    { Bound = ambientBound ()
+      Every = DefaultMonitorEvery }
+
 /// Health of one Running plugin at `now`. Not healthy-by-default: under the bound the
 /// verdict is only that no completion has been posted yet.
 [<RequireQualifiedAccess>]
@@ -482,7 +499,3 @@ let createMonitorWith (period: TimeSpan) (deps: MonitorDeps) : IDisposable =
     let latch = IdleExit.FireLatch.create ()
     let buckets = ref Map.empty
     DrainedTimer.every period (fun () -> runTick deps latch buckets |> ignore)
-
-/// Create the live monitor timer (period 30s).
-let createMonitor (deps: MonitorDeps) : IDisposable =
-    createMonitorWith (TimeSpan.FromSeconds 30.0) deps

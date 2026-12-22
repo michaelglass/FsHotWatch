@@ -3902,6 +3902,8 @@ type Daemon
         pressureIdleFloorMin: IdleExit.PositiveMinutes option,
         // How often a running daemon checks that its root still exists (`VanishedRoot`).
         vanishedRootCheckEvery: TimeSpan,
+        // When the wedge monitor calls a Running plugin wedged, and how often it looks.
+        wedgeMonitor: PluginWedge.MonitorTiming,
         // Live scan-activity leases, shared with the scan supervisor that takes them.
         // Read by the idle-exit scheduler and the heartbeat so
         // a cold or forced scan is never mistaken for idleness.
@@ -4523,9 +4525,11 @@ type Daemon
                 let rootPresent = rootMark.Force()
 
                 // Every way this daemon ends is `cts.Cancel()`: a stop request, a signal, a
-                // `.fshw.json` edit, idle exit, a vanished root. The work it owns at that
-                // instant is killed where it stands, so name it on disk for whoever meets
-                // what it left (`Interruption`). Idle exit owns nothing and records nothing.
+                // `.fshw.json` edit, idle exit, a vanished root, a wedged plugin. The work it
+                // owns at that instant is killed where it stands, so name it on disk for
+                // whoever meets what it left (`Interruption`), with the cause `StopRecord`
+                // recorded before it cancelled (FSHW-128: without it a wedge self-stop read
+                // as a requested stop). Idle exit owns nothing and records nothing.
                 use _interruption =
                     cts.Token.Register(fun () ->
                         let owned = host.BusyPluginNames()
@@ -4534,7 +4538,8 @@ type Daemon
                             let interrupted: Interruption.Record =
                                 { At = DateTime.UtcNow
                                   Pid = Environment.ProcessId
-                                  InFlight = owned }
+                                  InFlight = owned
+                                  Cause = Interruption.Stopped stopRecord.Cause }
 
                             Interruption.record repoRoot interrupted
 
@@ -4677,8 +4682,9 @@ type Daemon
                     )
 
                 use _wedgeMonitor: IDisposable =
-                    PluginWedge.createMonitor
-                        { Bound = PluginWedge.ambientBound ()
+                    PluginWedge.createMonitorWith
+                        wedgeMonitor.Every
+                        { Bound = wedgeMonitor.Bound
                           ResultQueuedBound = PluginWedge.DefaultResultQueuedBound
                           EscalateEvery = PluginWedge.DefaultEscalateEvery
                           Now = HostClock.awakeUtc
@@ -4701,7 +4707,7 @@ type Daemon
                             fun message ->
                                 Logging.error "wedge" message
                                 PluginWedge.writeBreadcrumb repoRoot message
-                                this.Stop(DaemonStop.Wedged, cts) }
+                                this.Stop(DaemonStop.Wedged message, cts) }
 
                 cancellationTokenRef.Value <- cts.Token
                 ready.Set()
@@ -5717,6 +5723,10 @@ module Daemon =
             /// How often a running daemon checks that its root still exists; it shuts
             /// down once it does not (`VanishedRoot`).
             VanishedRootCheckEvery: TimeSpan
+            /// When the wedge monitor calls a Running plugin wedged and stops the daemon, and
+            /// how often it looks. `PluginWedge.ambientTiming ()` by default, so
+            /// `FSHW_PLUGIN_WEDGE_SEC` sets the bound.
+            WedgeMonitor: PluginWedge.MonitorTiming
             /// TransparentCompiler cache size factor, from the `checker.cacheSizeFactor`
             /// config key. See `DefaultCheckerCacheSizeFactor`.
             CheckerCacheSizeFactor: int
@@ -5768,6 +5778,7 @@ module Daemon =
               IdleExitSource = IdleExit.ThresholdSource.Auto
               PressureIdleFloorMin = None
               VanishedRootCheckEvery = VanishedRoot.DefaultCheckEvery
+              WedgeMonitor = PluginWedge.ambientTiming ()
               CheckerCacheSizeFactor = DefaultCheckerCacheSizeFactor
               Hosting = DaemonHosting.standalone ()
               Restore = DepsFreshness.productionRestoreRunner
@@ -6539,6 +6550,7 @@ module Daemon =
                 opts.IdleExitSource,
                 opts.PressureIdleFloorMin,
                 opts.VanishedRootCheckEvery,
+                opts.WedgeMonitor,
                 scanLeases,
                 editedFiles,
                 processRegistry,
