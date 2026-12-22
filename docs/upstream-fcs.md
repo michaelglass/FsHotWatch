@@ -134,6 +134,34 @@ loaded 1 analyzer(s) from …/fsharplintanalyzershim/0.6.0-alpha.1.fcs.43.14.200
 findings: ["FL0039"]
 ```
 
+`MichaelGlass.FSharp.Analyzers` joined the same feed build on 2026-12-22.
+[Run 51076261100](https://github.com/michaelglass/FsHotWatch/actions/runs/51076261100) passed its
+suite on our FCS (87 passed, 0 failed), published it, and ran it from the feed beside the other two:
+
+```text
+MichaelGlass.FSharp.Analyzers.dll was compiled against FCS 43.14.200.0
+loaded 5 analyzer(s) from …/michaelglass.fsharp.analyzers/0.2.0-alpha.2.fcs.43.14.200.mg.2/analyzers/dotnet/fs
+findings: ["MGA-WILDCARD-001"]
+```
+
+### In a released fshw
+
+The same day `fshotwatch.cli` `0.14.0-alpha.172` from nuget.org checked a one-file project (macOS,
+arm64) whose `analyzers.paths` name the three packages restored from the feed. It refused no set,
+no analyzer crashed, and each package reported the finding the file holds for it:
+
+```text
+[analyzers] Loaded 19 analyzers from 3 paths
+findings: 3 failing (1 files, 19 analyzers) — 3 finding(s)
+src/Sample/Sample.fs(3,15): error FL0039: …
+src/Sample/Sample.fs(8,30): error GRA-STRING-002: …
+src/Sample/Sample.fs(17,6): error MGA-WILDCARD-001: …
+```
+
+A consumer's `packageSourceMapping` must map `FSharp.Compiler.Service` and `FSharp.Analyzers.SDK`
+to the feed as well as the analyzer packages: `G-Research.FSharp.Analyzers` depends on our builds
+of both, and without the mapping the restore fails with NU1102.
+
 ## The lint suites on this FCS
 
 Run on 2026-12-16 (macOS, arm64) at the commits the pin names. "Unpatched" is the source on the FCS
