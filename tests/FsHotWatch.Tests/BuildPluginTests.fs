@@ -812,28 +812,34 @@ let ``coveredByBuild keeps every change it cannot prove the build already read``
         test <@ not (coveredByBuild started SolutionChanged) @>)
 
 [<Fact>]
-let ``only inputs written since the previous build started are re-stamped`` () =
+let ``only the repository's inputs written since the previous build started are re-stamped`` () =
     withTempDir "restamp-since" (fun tmpDir ->
-        let since = DateTime.UtcNow.AddMinutes -10.0
-        let before = System.IO.Path.Combine(tmpDir, "Before.fs")
-        let after = System.IO.Path.Combine(tmpDir, "After.fsproj")
-        let gone = System.IO.Path.Combine(tmpDir, "Gone.fs")
-        System.IO.File.WriteAllText(before, "")
-        System.IO.File.WriteAllText(after, "")
-        let beforeStamp = since.AddMinutes -1.0
-        System.IO.File.SetLastWriteTimeUtc(before, beforeStamp)
-        let afterStamp = since.AddMinutes 1.0
-        System.IO.File.SetLastWriteTimeUtc(after, afterStamp)
+        withTempDir "restamp-since-pkg" (fun nuget ->
+            let since = DateTime.UtcNow.AddMinutes -10.0
+            let before = System.IO.Path.Combine(tmpDir, "Before.fs")
+            let after = System.IO.Path.Combine(tmpDir, "After.fsproj")
+            let gone = System.IO.Path.Combine(tmpDir, "Gone.fs")
+            System.IO.File.WriteAllText(before, "")
+            System.IO.File.WriteAllText(after, "")
+            let beforeStamp = since.AddMinutes -1.0
+            System.IO.File.SetLastWriteTimeUtc(before, beforeStamp)
+            let afterStamp = since.AddMinutes 1.0
+            System.IO.File.SetLastWriteTimeUtc(after, afterStamp)
+            // A package installed while the previous build ran: compiled in, not the repository's.
+            let package = System.IO.Path.Combine(nuget, "Package.fs")
+            System.IO.File.WriteAllText(package, "")
+            System.IO.File.SetLastWriteTimeUtc(package, afterStamp)
+            let packageStamp = System.IO.File.GetLastWriteTimeUtc package
 
-        let owed =
-            [ SourceChanged [ before; gone ]; ProjectChanged [ after ]; SolutionChanged ]
+            let owed =
+                [ SourceChanged [ before; gone; package ]
+                  ProjectChanged [ after ]
+                  SolutionChanged ]
 
-        test <@ List.isEmpty (restampEditedSince None owed) @>
-        test <@ System.IO.File.GetLastWriteTimeUtc after = afterStamp @>
-
-        test <@ restampEditedSince (Some since) owed = [ after ] @>
-        test <@ System.IO.File.GetLastWriteTimeUtc after > afterStamp @>
-        test <@ System.IO.File.GetLastWriteTimeUtc before = beforeStamp @>)
+            test <@ restampEditedSince since (ownInputs tmpDir owed) = [ after ] @>
+            test <@ System.IO.File.GetLastWriteTimeUtc package = packageStamp @>
+            test <@ System.IO.File.GetLastWriteTimeUtc after > afterStamp @>
+            test <@ System.IO.File.GetLastWriteTimeUtc before = beforeStamp @>))
 
 /// A force-run cancelled after its `TestRunStarted` must still close the run: Build keeps
 /// every started run in `ActiveTestRuns` until its `TestRunCompleted`, and defers every

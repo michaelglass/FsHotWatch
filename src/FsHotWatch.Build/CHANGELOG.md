@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a build re-stamps only the repository's own inputs edited while the build before it ran, never a package source
+  in the shared NuGet cache (FSHW-131).
+
 ## 0.7.0-alpha.62 - 2026-12-19
 
 - fix: a build refused over stale artifacts names each one in its status, its error and its log: the artifact's path,

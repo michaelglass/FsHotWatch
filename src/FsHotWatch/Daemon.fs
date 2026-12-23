@@ -5177,11 +5177,14 @@ let private performScan
                 // Before the build subscribers see the sources: a shutdown that killed a
                 // build may have left an output newer than its sources, and a timestamp
                 // up-to-date check would trust it (`Interruption`).
-                Interruption.repair ctx.RepoRoot files
+                Interruption.tryRead ctx.RepoRoot
                 |> Option.iter (fun interrupted ->
+                    let own = RepoFiles.parseAll ctx.RepoRoot files
+                    Interruption.repair ctx.RepoRoot interrupted own
+
                     Logging.warn
                         "scan"
-                        $"re-stamped %d{files.Length} source(s) so the next build replaces any output the interrupted shutdown left: %s{Interruption.describe interrupted}")
+                        $"re-stamped %d{own.Length} source(s) so the next build replaces any output the interrupted shutdown left: %s{Interruption.describe interrupted}")
 
                 publishCurrent (fun () -> host.EmitFileChangedFor(consumers, SourceChanged files))
 

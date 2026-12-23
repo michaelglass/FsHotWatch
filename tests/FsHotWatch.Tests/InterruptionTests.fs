@@ -209,6 +209,11 @@ let private recently = DateTime.UtcNow.AddMinutes -2.0
 
 let private interruptedRecently = { building with At = recently }
 
+/// Repair `files` as the scan does: the record on disk, over the repository's own files.
+let private repair (repoRoot: string) (files: string list) =
+    let owed = Interruption.tryRead repoRoot |> Option.get
+    Interruption.repair repoRoot owed (RepoFiles.parseAll repoRoot files)
+
 [<Fact>]
 let ``repair re-stamps the sources past any output the killed work wrote, then clears the record`` () =
     withTempDir "interruption-repair" (fun repoRoot ->
@@ -221,9 +226,8 @@ let ``repair re-stamps the sources past any output the killed work wrote, then c
         File.SetLastWriteTimeUtc(output, recently.AddSeconds -1.0)
         Interruption.record repoRoot interruptedRecently
 
-        let repaired = Interruption.repair repoRoot [ source ]
+        repair repoRoot [ source ]
 
-        test <@ repaired = Some interruptedRecently @>
         test <@ File.GetLastWriteTimeUtc source > File.GetLastWriteTimeUtc output @>
         test <@ File.ReadAllText source = "module Lib\n" @>
         test <@ Interruption.tryRead repoRoot = None @>)
@@ -241,7 +245,8 @@ let ``an artifact compiled after the shutdown is still newer than its source onc
         File.SetLastWriteTimeUtc(output, recently.AddMinutes 1.0)
         Interruption.record repoRoot interruptedRecently
 
-        test <@ Interruption.repair repoRoot [ source ] = Some interruptedRecently @>
+        repair repoRoot [ source ]
+
         test <@ File.GetLastWriteTimeUtc source > recently @>
         test <@ File.GetLastWriteTimeUtc source < File.GetLastWriteTimeUtc output @>)
 
@@ -254,7 +259,7 @@ let ``a source edited after the shutdown keeps its own time`` () =
         File.SetLastWriteTimeUtc(source, editedAt)
         Interruption.record repoRoot interruptedRecently
 
-        Interruption.repair repoRoot [ source ] |> ignore
+        repair repoRoot [ source ]
 
         test <@ File.GetLastWriteTimeUtc source = editedAt @>)
 
@@ -267,22 +272,11 @@ let ``a repair right after the shutdown never stamps a source in the future`` ()
         let shutdownAt = DateTime.UtcNow
         Interruption.record repoRoot { building with At = shutdownAt }
 
-        Interruption.repair repoRoot [ source ] |> ignore
+        repair repoRoot [ source ]
 
         let stampedAt = File.GetLastWriteTimeUtc source
         let repairedBy = DateTime.UtcNow
         test <@ stampedAt >= shutdownAt && stampedAt <= repairedBy @>)
-
-[<Fact>]
-let ``with no record owed, repair touches nothing`` () =
-    withTempDir "interruption-no-repair" (fun repoRoot ->
-        let source = Path.Combine(repoRoot, "Lib.fs")
-        File.WriteAllText(source, "module Lib\n")
-        let stamped = DateTime.UtcNow.AddHours -1.0
-        File.SetLastWriteTimeUtc(source, stamped)
-
-        test <@ Interruption.repair repoRoot [ source ] = None @>
-        test <@ File.GetLastWriteTimeUtc source = stamped @>)
 
 [<Fact>]
 let ``a source that vanished does not stop the repair`` () =
@@ -293,10 +287,8 @@ let ``a source that vanished does not stop the repair`` () =
         let before = File.GetLastWriteTimeUtc source
         Interruption.record repoRoot interruptedRecently
 
-        let repaired =
-            Interruption.repair repoRoot [ Path.Combine(repoRoot, "Gone.fs"); source ]
+        repair repoRoot [ Path.Combine(repoRoot, "Gone.fs"); source ]
 
-        test <@ repaired = Some interruptedRecently @>
         test <@ File.GetLastWriteTimeUtc source > before @>
         test <@ Interruption.tryRead repoRoot = None @>)
 

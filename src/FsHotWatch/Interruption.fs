@@ -10,7 +10,7 @@
 /// the work it owned and what stopped it (FSHW-128), and only when it owned some: an idle
 /// daemon that stops leaves nothing behind. Three readers use it. `fshw stop` says what it interrupted. A `check`
 /// whose daemon went away under it names the shutdown as its reason. And the next
-/// daemon's first scan repairs the damage: it re-stamps every source it dispatches, so
+/// daemon's first scan repairs the damage: it re-stamps every repository source it dispatches, so
 /// that no output written by the killed work is newer than the sources it was built
 /// from. A timestamp up-to-date check (MSBuild's, and fshw's artifact-freshness gate)
 /// then rebuilds instead of trusting it. The record is removed once that is done.
@@ -222,31 +222,28 @@ let since (since: DateTime) (record: Record option) : Record option =
 /// processes are killed, so this covers a write already under way and the disk's clock.
 let WriteGrace = TimeSpan.FromSeconds 5.0
 
-/// Re-stamp `files` past anything the killed work wrote and remove the record, when one is
-/// owed. Returns the record that was repaired. A file that cannot be re-stamped is logged
-/// and skipped.
+/// Re-stamp `files` past anything the killed work `owed` names wrote, and remove its record. A
+/// file that cannot be re-stamped is logged and skipped.
+///
+/// Only the repository's own files: a project also compiles in package sources from the NuGet
+/// cache, and a write there reaches every checkout on the machine (FSHW-131).
 ///
 /// The stamp is the shutdown's own moment plus `WriteGrace`, never the present: an output
 /// a later compile wrote is newer than it and stays fresh. Stamped "now", every artifact
 /// a compile had written since the shutdown read as stale, and a project fshw's own build
 /// command does not cover stayed so (FSHW-95). A source written after that moment keeps its
 /// own, newer time.
-let repair (repoRoot: string) (files: string list) : Record option =
-    match tryRead repoRoot with
-    | None -> None
-    | Some owed ->
-        let stamp = min DateTime.UtcNow (owed.At + WriteGrace)
+let repair (repoRoot: string) (owed: Record) (files: RepoFiles.RepoFile list) : unit =
+    let stamp = min DateTime.UtcNow (owed.At + WriteGrace)
 
-        for file in files do
-            try
-                if File.Exists file && File.GetLastWriteTimeUtc file < stamp then
-                    File.SetLastWriteTimeUtc(file, stamp)
-            with ex ->
-                Logging.warn "scan" $"could not re-stamp %s{file} after an interrupted shutdown: %s{ex.Message}"
-
+    for file in files |> List.map RepoFiles.path do
         try
-            File.Delete(path repoRoot)
+            if File.Exists file && File.GetLastWriteTimeUtc file < stamp then
+                File.SetLastWriteTimeUtc(file, stamp)
         with ex ->
-            Logging.warn "scan" $"could not clear the interruption record: %s{ex.GetType().Name}: %s{ex.Message}"
+            Logging.warn "scan" $"could not re-stamp %s{file} after an interrupted shutdown: %s{ex.Message}"
 
-        Some owed
+    try
+        File.Delete(path repoRoot)
+    with ex ->
+        Logging.warn "scan" $"could not clear the interruption record: %s{ex.GetType().Name}: %s{ex.Message}"

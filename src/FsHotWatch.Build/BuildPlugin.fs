@@ -516,7 +516,17 @@ let internal examineArtifact
 let internal examineArtifacts (graph: FsHotWatch.ProjectGraph.IProjectGraphReader) : ArtifactExamination list =
     graph.GetAllProjects() |> List.map (examineArtifact graph)
 
-/// Re-stamp every owed input written at or after `since` — the start of the previous
+/// The repository's own files among the inputs `owed` names. A project also compiles in files
+/// from outside the repository (a package's `_content` source in the shared NuGet cache).
+let internal ownInputs (repoRoot: string) (owed: FileChangeKind list) : FsHotWatch.RepoFiles.RepoFile list =
+    owed
+    |> List.collect (function
+        | SourceChanged files
+        | ProjectChanged files -> files
+        | SolutionChanged -> [])
+    |> FsHotWatch.RepoFiles.parseAll repoRoot
+
+/// Re-stamp every one of `inputs` written at or after `since` — the start of the previous
 /// build — to now, and return the paths re-stamped.
 ///
 /// A build that was running when an input changed may have read it BEFORE the write and
@@ -528,38 +538,31 @@ let internal examineArtifacts (graph: FsHotWatch.ProjectGraph.IProjectGraphReade
 /// never a wrong one.
 ///
 /// It cannot loop: the watcher reports content changes, not touches, so a re-stamp emits
-/// no file event. `None` means no build has run yet, so nothing can have raced one.
-let internal restampEditedSince (since: DateTime option) (owed: FileChangeKind list) : string list =
-    match since with
-    | None -> []
-    | Some since ->
-        let edited =
-            owed
-            |> List.collect (function
-                | SourceChanged files
-                | ProjectChanged files -> files
-                | SolutionChanged -> [])
-            |> List.distinct
-            |> List.filter (fun path -> File.Exists path && File.GetLastWriteTimeUtc path >= since)
+/// no file event.
+let internal restampEditedSince (since: DateTime) (inputs: FsHotWatch.RepoFiles.RepoFile list) : string list =
+    let edited =
+        inputs
+        |> List.map FsHotWatch.RepoFiles.path
+        |> List.filter (fun path -> File.Exists path && File.GetLastWriteTimeUtc path >= since)
 
-        let now = DateTime.UtcNow
+    let now = DateTime.UtcNow
 
-        let restamped =
-            edited
-            |> List.filter (fun path ->
-                try
-                    File.SetLastWriteTimeUtc(path, now)
-                    true
-                with ex ->
-                    warn "build" $"could not re-stamp %s{path}, edited during the previous build: %s{ex.Message}"
-                    false)
+    let restamped =
+        edited
+        |> List.filter (fun path ->
+            try
+                File.SetLastWriteTimeUtc(path, now)
+                true
+            with ex ->
+                warn "build" $"could not re-stamp %s{path}, edited during the previous build: %s{ex.Message}"
+                false)
 
-        if not restamped.IsEmpty then
-            info
-                "build"
-                $"re-stamped %d{restamped.Length} input(s) edited while the previous build ran, so this build recompiles them"
+    if not restamped.IsEmpty then
+        info
+            "build"
+            $"re-stamped %d{restamped.Length} input(s) edited while the previous build ran, so this build recompiles them"
 
-        restamped
+    restamped
 
 /// Whether a build that started at `started` already compiled `change`: every file it
 /// names exists and was last written strictly before that start, so the build read the
@@ -1723,9 +1726,15 @@ let internal createArmedWith
         | SharedQueued -> Some started
         | LocalSlotBusy -> previous
 
+    /// Re-stamp what `owed` names that was written since the previous build started
+    /// (`restampEditedSince`). `None`: no build has run yet, so nothing can have raced one.
+    let restampRaced (repoRoot: string) (previousStart: DateTime option) (owed: FileChangeKind list) =
+        previousStart
+        |> Option.iter (fun since -> restampEditedSince since (ownInputs repoRoot owed) |> ignore)
+
     /// `owed` is the input this build is for. A refused claim keeps it owed: see
     /// `retainedOn`. `previousStart` is when the build before this one started; every
-    /// owed input written since then is re-stamped first (`restampEditedSince`).
+    /// owed input written since then is re-stamped first (`restampRaced`).
     let startBuild
         (ctx: PluginCtx<BuildMsg>)
         (idle: Lifecycle<Idle, BuildOutcome option>)
@@ -1733,7 +1742,7 @@ let internal createArmedWith
         (previousStart: DateTime option)
         (owed: FileChangeKind list)
         =
-        restampEditedSince previousStart owed |> ignore
+        restampRaced ctx.RepoRoot previousStart owed
         let buildStarted = DateTime.UtcNow
         ctx.Log $"Running: %s{buildCommand} %s{buildArgs}"
 
@@ -1879,7 +1888,7 @@ let internal createArmedWith
         if buildable.IsEmpty then
             startBuild ctx idle force previousStart owed
         else
-            restampEditedSince previousStart owed |> ignore
+            restampRaced ctx.RepoRoot previousStart owed
             let buildableSet = buildable |> Set.ofList
 
             let roots =

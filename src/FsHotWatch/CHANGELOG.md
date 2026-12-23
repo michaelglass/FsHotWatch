@@ -5,6 +5,9 @@
 - fix: the one re-check of a suspect file asks the compiler, not the file's saved check record, and what the compiler
   answers replaces that record. The re-check used to drop the in-memory answer and then read the same record back, so
   one false type error reddened every later check of that tree, in this workspace and in its siblings (FSHW-142).
+- fix: the scan after an interrupted shutdown re-stamps only the repository's own sources. It used to change the write
+  time of package sources in the NuGet cache, which every checkout on the machine shares (FSHW-131).
+- feat!: `Interruption.repair` takes the record it repairs and `RepoFiles.RepoFile`s, and returns nothing (FSHW-131).
 
 ## 0.10.0-alpha.135 - 2026-12-22
 

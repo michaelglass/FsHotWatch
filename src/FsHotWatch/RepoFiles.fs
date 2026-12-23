@@ -1,7 +1,8 @@
-/// The files a rewriting preprocessor may be handed: the repository's own (AUTOMATION-1680
-/// follow-up). A path is parsed once, at the host's boundary, into a `RepoFile`, and a
-/// preprocessor receives only those, so no preprocessor can be offered a file it must not
-/// touch and none has to guard against one.
+/// The files fshw may write to, their write times included: the repository's own
+/// (AUTOMATION-1680 follow-up). A path is parsed once, at a boundary, into a `RepoFile`. A
+/// rewriting preprocessor and the two re-stamps (`Interruption.repair`, the build plugin's
+/// `restampEditedSince`, FSHW-131) receive only those, so none can be offered a file it must
+/// not touch and none has to guard against one.
 ///
 /// A project compiles in files that are not the repository's: a package's `_content`
 /// source in the shared NuGet cache (xunit.v3.core.mtp-v2's `_content/DefaultResultWriters.fs`),

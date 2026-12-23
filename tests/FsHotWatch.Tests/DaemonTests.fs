@@ -1557,89 +1557,105 @@ let ``a daemon shut down idle leaves no interruption record`` () =
                 ())
 
 [<Fact(Timeout = 90000)>]
-let ``the scan after an interrupted shutdown re-stamps its sources and clears the record`` () =
+let ``the scan after an interrupted shutdown re-stamps the repository's sources only and clears the record`` () =
     // The interrupted build may have left an output newer than its sources, which a
     // timestamp up-to-date check would trust. The next scan re-stamps every source it
-    // dispatches, before the build subscribers see them.
+    // dispatches, before the build subscribers see them. A source the project compiles in
+    // from outside the root (a package's `_content`, in the NuGet cache every checkout
+    // shares) keeps its time, and so does one behind a link out of the tree (FSHW-131).
     withTempDir "daemon-interrupted-repair" (fun tmpDir ->
-        let srcDir = Path.Combine(tmpDir, "src")
-        Directory.CreateDirectory(srcDir) |> ignore
-        let projectPath = Path.Combine(srcDir, "Repaired.fsproj")
-        File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
-        let sourcePath = Path.Combine(srcDir, "Repaired.fs")
-        File.WriteAllText(sourcePath, "module Repaired\nlet value = 1\n")
-        let objDir = Path.Combine(srcDir, "obj")
-        Directory.CreateDirectory(objDir) |> ignore
-        File.WriteAllText(Path.Combine(objDir, "project.assets.json"), "{}")
-        let stamped = DateTime.UtcNow.AddHours -1.0
-        File.SetLastWriteTimeUtc(sourcePath, stamped)
+        withTempDir "daemon-interrupted-repair-pkg" (fun nuget ->
+            let srcDir = Path.Combine(tmpDir, "src")
+            Directory.CreateDirectory(srcDir) |> ignore
+            let projectPath = Path.Combine(srcDir, "Repaired.fsproj")
+            File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+            let sourcePath = Path.Combine(srcDir, "Repaired.fs")
+            File.WriteAllText(sourcePath, "module Repaired\nlet value = 1\n")
+            let objDir = Path.Combine(srcDir, "obj")
+            Directory.CreateDirectory(objDir) |> ignore
+            File.WriteAllText(Path.Combine(objDir, "project.assets.json"), "{}")
+            let stamped = DateTime.UtcNow.AddHours -1.0
+            File.SetLastWriteTimeUtc(sourcePath, stamped)
+            let packageSource = Path.Combine(nuget, "Package.fs")
+            File.WriteAllText(packageSource, "module Package\nlet value = 1\n")
+            File.SetLastWriteTimeUtc(packageSource, stamped)
+            let linkTarget = Path.Combine(nuget, "Linked.fs")
+            File.WriteAllText(linkTarget, "module Linked\nlet value = 1\n")
+            File.SetLastWriteTimeUtc(linkTarget, stamped)
+            // The directory is the link: a write time set on a linked file lands on the link itself.
+            Directory.CreateSymbolicLink(Path.Combine(srcDir, "linked"), nuget) |> ignore
+            let linkedSource = Path.Combine(srcDir, "linked", "Linked.fs")
+            // Read back: the filesystem may keep less precision than was set.
+            let outsideStamps =
+                [ packageSource; linkTarget ] |> List.map File.GetLastWriteTimeUtc
 
-        FsHotWatch.Interruption.record
-            tmpDir
-            { At = DateTime.UtcNow.AddMinutes -1.0
-              Pid = 1
-              InFlight = [ "build" ]
-              Cause = FsHotWatch.Interruption.Stopped FsHotWatch.DaemonStop.Cancelled }
-
-        let loader =
-            CountingWorkspaceLoader(
-                [ { minimalLoadedProject projectPath with
-                      SourceFiles = [ sourcePath ] } ]
-            )
-
-        let checker = sharedChecker.Value
-
-        let fcsOptions =
-            let options, _ =
-                scriptProjectOptions (
-                    checker,
-                    sourcePath,
-                    FSharp.Compiler.Text.SourceText.ofString (File.ReadAllText(sourcePath))
-                )
-                |> Async.RunSynchronously
-
-            { options with
-                ProjectFileName = projectPath
-                SourceFiles = [| sourcePath |] }
-
-        use daemon =
-            Daemon.createWithWorkspaceLoaderAndWatcher
-                checker
+            FsHotWatch.Interruption.record
                 tmpDir
-                { oneShotDaemonOptions with
-                    RunMode = Daemon.RunMode.OneShot }
-                loader
-                (fun projects -> projects |> List.map (fun _ -> fcsOptions))
-                (fun _ _ _ _ _ -> failwith "this scan must not construct a watcher")
+                { At = DateTime.UtcNow.AddMinutes -1.0
+                  Pid = 1
+                  InFlight = [ "build" ]
+                  Cause = FsHotWatch.Interruption.Stopped FsHotWatch.DaemonStop.Cancelled }
 
-        // When a build subscriber is told about the source, it must already be re-stamped.
-        let stampsSeen = System.Collections.Concurrent.ConcurrentQueue<DateTime>()
+            let loader =
+                CountingWorkspaceLoader(
+                    [ { minimalLoadedProject projectPath with
+                          SourceFiles = [ packageSource; linkedSource; sourcePath ] } ]
+                )
 
-        daemon.RegisterHandler
-            { Name = PluginName.create "build-recorder"
-              Init = ()
-              Update =
-                fun _ state event ->
-                    async {
-                        match event with
-                        | FileChanged(SourceChanged _) -> stampsSeen.Enqueue(File.GetLastWriteTimeUtc sourcePath)
-                        | _ -> ()
+            let checker = sharedChecker.Value
 
-                        return state
-                    }
-              Commands = []
-              Subscriptions = Set.ofList [ SubscribeFileChanged ]
-              CacheKey = None
-              PrepareCommit = None
-              Teardown = None }
+            let fcsOptions =
+                let options, _ =
+                    scriptProjectOptions (
+                        checker,
+                        sourcePath,
+                        FSharp.Compiler.Text.SourceText.ofString (File.ReadAllText(sourcePath))
+                    )
+                    |> Async.RunSynchronously
 
-        daemon.ScanAll() |> Async.RunSynchronously
+                { options with
+                    ProjectFileName = projectPath
+                    SourceFiles = [| packageSource; linkedSource; sourcePath |] }
 
-        test <@ File.GetLastWriteTimeUtc sourcePath > stamped @>
-        test <@ FsHotWatch.Interruption.tryRead tmpDir = None @>
+            use daemon =
+                Daemon.createWithWorkspaceLoaderAndWatcher
+                    checker
+                    tmpDir
+                    { oneShotDaemonOptions with
+                        RunMode = Daemon.RunMode.OneShot }
+                    loader
+                    (fun projects -> projects |> List.map (fun _ -> fcsOptions))
+                    (fun _ _ _ _ _ -> failwith "this scan must not construct a watcher")
 
-        Assert.True(SpinWait.SpinUntil((fun () -> not stampsSeen.IsEmpty), TimeSpan.FromSeconds 10.0))
-        test <@ stampsSeen |> Seq.forall (fun seen -> seen > stamped) @>)
+            // When a build subscriber is told about the source, it must already be re-stamped.
+            let stampsSeen = System.Collections.Concurrent.ConcurrentQueue<DateTime>()
+
+            daemon.RegisterHandler
+                { Name = PluginName.create "build-recorder"
+                  Init = ()
+                  Update =
+                    fun _ state event ->
+                        async {
+                            match event with
+                            | FileChanged(SourceChanged _) -> stampsSeen.Enqueue(File.GetLastWriteTimeUtc sourcePath)
+                            | _ -> ()
+
+                            return state
+                        }
+                  Commands = []
+                  Subscriptions = Set.ofList [ SubscribeFileChanged ]
+                  CacheKey = None
+                  PrepareCommit = None
+                  Teardown = None }
+
+            daemon.ScanAll() |> Async.RunSynchronously
+
+            test <@ File.GetLastWriteTimeUtc sourcePath > stamped @>
+            test <@ [ packageSource; linkTarget ] |> List.map File.GetLastWriteTimeUtc = outsideStamps @>
+            test <@ FsHotWatch.Interruption.tryRead tmpDir = None @>
+
+            Assert.True(SpinWait.SpinUntil((fun () -> not stampsSeen.IsEmpty), TimeSpan.FromSeconds 10.0))
+            test <@ stampsSeen |> Seq.forall (fun seen -> seen > stamped) @>))
 
 [<Theory(Timeout = SyncHangBackstopMs)>]
 [<InlineData(false)>]
