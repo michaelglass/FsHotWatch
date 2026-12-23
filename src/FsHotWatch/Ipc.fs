@@ -337,6 +337,9 @@ type DaemonRpcConfig =
         /// `ReleaseIfSole`, so a claim taken between a client asking and the daemon answering
         /// is still seen.
         LiveRunClaims: unit -> string list
+        /// Why the daemon is stopping, once its run has been cancelled; `None` while it
+        /// runs. What a call the stop cut off tells its client (`RpcCancellation`).
+        Stopping: unit -> DaemonStop.StopCause option
         /// Admit a scan for the invocation that asked for it, if it named one: the scan's
         /// work is held through that invocation's run claim (`RunClaim.leaseFor`).
         RequestScan: string option -> unit
@@ -399,6 +402,35 @@ let WedgeStatusKey = "fshw-wedge"
 /// (`OperationWatchdog.Watchdog.HeapValveReport`).
 let HeapValveStatusKey = "fshw-heap-valve"
 
+/// Why an RPC ended cancelled.
+[<RequireQualifiedAccess; NoComparison; NoEquality>]
+type internal RpcCancellation =
+    /// The client that made the call has gone, so nobody is left to read the reply.
+    | ClientGone
+    /// The daemon is stopping, for this cause.
+    | DaemonStopping of DaemonStop.StopCause
+    /// What the call waited on was cancelled, with the client connected and the daemon
+    /// running.
+    | WorkCancelled of exn
+
+module internal RpcCancellation =
+    /// The reason as a clause. A stop keeps the words "daemon shutting down", which a
+    /// waiting check reads as the daemon going away (`IpcOutput.isDaemonShutdownDuringWait`).
+    let describe (cancellation: RpcCancellation) : string =
+        match cancellation with
+        | RpcCancellation.ClientGone -> "its client disconnected"
+        | RpcCancellation.DaemonStopping cause -> $"daemon shutting down (%s{DaemonStop.describe cause})"
+        | RpcCancellation.WorkCancelled ex -> ex.Message
+
+/// An RPC that ended cancelled, naming the call and why.
+///
+/// Deliberately not an `OperationCanceledException`: StreamJsonRpc answers one of those with
+/// a bare "cancelled" that carries no message, and the client sees only
+/// `TaskCanceledException: A task was canceled.` (FSHW-129). Any other exception's message
+/// reaches the client, in a `RemoteInvocationException`.
+type internal RpcCancelledException(call: string, cancellation: RpcCancellation, inner: exn) =
+    inherit Exception($"%s{call} was cancelled: %s{RpcCancellation.describe cancellation}", inner)
+
 /// RPC target object exposed to clients via StreamJsonRpc.
 ///
 /// `watchdog`: each RPC method that does real work brackets itself
@@ -424,6 +456,31 @@ type DaemonRpcTarget
     let disconnected = defaultArg disconnected CancellationToken.None
 
     let connectedClients = defaultArg connectedClients (fun () -> 0)
+
+    /// The exception `call` ends with when `ex` cancelled it, logged as it is made. The log
+    /// has the stack of what was cancelled, which the client's message leaves out.
+    let cancelled (call: string) (ex: exn) : exn =
+        let cancellation =
+            match config.Stopping() with
+            | _ when disconnected.IsCancellationRequested -> RpcCancellation.ClientGone
+            | Some cause -> RpcCancellation.DaemonStopping cause
+            | None -> RpcCancellation.WorkCancelled ex
+
+        let named = RpcCancelledException(call, cancellation, ex)
+
+        match cancellation with
+        | RpcCancellation.ClientGone
+        | RpcCancellation.DaemonStopping _ -> Logging.info "rpc" named.Message
+        | RpcCancellation.WorkCancelled _ -> Logging.warn "rpc" $"%s{named.Message}\n%O{ex}"
+
+        named
+
+    /// Run `f`, an RPC answered inline, naming `call` if it ends cancelled.
+    let inlineCall (call: string) (f: unit -> 'a) : 'a =
+        try
+            f ()
+        with :? OperationCanceledException as ex ->
+            raise (cancelled call ex)
 
     /// The seam deadline. A caller-supplied one is honoured only when it is a
     /// real, finite bound — `Infinite`/zero/negative would reintroduce exactly the
@@ -457,6 +514,9 @@ type DaemonRpcTarget
     /// inline up to its first real await), and calling it inline would leave that
     /// synchronous prefix outside the deadline.
     ///
+    /// A call that ends cancelled is logged and answered with its name and the reason
+    /// (`RpcCancelledException`). One that waits on another RPC of this target names both.
+    ///
     /// A client that disconnects ends the RPC the same way: the call is released and
     /// retired from the watchdog at once, because nobody is left to read its reply. The
     /// callback receives the disconnect token so it can cancel what it started SOLELY
@@ -473,27 +533,30 @@ type DaemonRpcTarget
 
         task {
             try
-                let d = seamDeadline ()
+                try
+                    let d = seamDeadline ()
 
-                use timeoutCts = new CancellationTokenSource()
-                let expiry = expireAfter (fun () -> extendedBy d) timeoutCts.Token d
-                let dropped = Task.Delay(Timeout.Infinite, disconnected)
-                let work = Task.Run<'a>(Func<Task<'a>>(fun () -> f disconnected))
-                let! winner = Task.WhenAny(work :> Task, expiry, dropped)
+                    use timeoutCts = new CancellationTokenSource()
+                    let expiry = expireAfter (fun () -> extendedBy d) timeoutCts.Token d
+                    let dropped = Task.Delay(Timeout.Infinite, disconnected)
+                    let work = Task.Run<'a>(Func<Task<'a>>(fun () -> f disconnected))
+                    let! winner = Task.WhenAny(work :> Task, expiry, dropped)
 
-                if obj.ReferenceEquals(winner, dropped) then
-                    timeoutCts.Cancel()
-                    // Observe the abandoned work's eventual fault: nobody awaits it now.
-                    work.ContinueWith(fun (t: Task<'a>) -> t.Exception |> ignore) |> ignore
+                    if obj.ReferenceEquals(winner, dropped) then
+                        timeoutCts.Cancel()
+                        // Observe the abandoned work's eventual fault: nobody awaits it now.
+                        work.ContinueWith(fun (t: Task<'a>) -> t.Exception |> ignore) |> ignore
 
-                    return
-                        raise (OperationCanceledException($"%s{name} abandoned: its client disconnected", disconnected))
-                elif obj.ReferenceEquals(winner, expiry) then
-                    return raise (TimeoutException(deadlineMessage d))
-                else
-                    // Cancel the timer so its registration doesn't outlive the call.
-                    timeoutCts.Cancel()
-                    return! work
+                        return raise (OperationCanceledException disconnected)
+                    elif obj.ReferenceEquals(winner, expiry) then
+                        return raise (TimeoutException(deadlineMessage d))
+                    else
+                        // Cancel the timer so its registration doesn't outlive the call.
+                        timeoutCts.Cancel()
+                        return! work
+                with
+                | :? OperationCanceledException
+                | :? RpcCancelledException as ex -> return raise (cancelled name ex)
             finally
                 match watchdog, token with
                 | Some w, Some t -> w.End t
@@ -691,17 +754,19 @@ type DaemonRpcTarget
     /// Trigger a full scan. Returns the generation counter to pass to WaitForScan. The
     /// scan is the daemon's: it runs to completion whoever is left to read it.
     member _.Scan() : string =
-        let gen = config.GetScanGeneration()
-        config.RequestScan None
-        $"scan started:%d{gen}"
+        inlineCall "Scan" (fun () ->
+            let gen = config.GetScanGeneration()
+            config.RequestScan None
+            $"scan started:%d{gen}")
 
     /// `Scan` on behalf of the CLI invocation `invocationId`. Its test runs are cancelled,
     /// and their hosts reaped, once that invocation's run claim is released, unless
     /// another client or the daemon itself still wants them.
     member _.ScanFor(invocationId: string) : string =
-        let gen = config.GetScanGeneration()
-        config.RequestScan(Some invocationId)
-        $"scan started:%d{gen}"
+        inlineCall "ScanFor" (fun () ->
+            let gen = config.GetScanGeneration()
+            config.RequestScan(Some invocationId)
+            $"scan started:%d{gen}")
 
     /// Get current scan progress without blocking, as `ScanProgress.toJson`: the progress,
     /// and the `WEDGED: ...` report when the daemon is wedged on a stuck op, so a client
@@ -1359,6 +1424,24 @@ module IpcServer =
 /// IPC client that connects to the daemon's named pipe and calls methods via StreamJsonRpc.
 module IpcClient =
 
+    /// A call the client saw end cancelled with no reason named. A daemon that names its
+    /// cancellations (`RpcCancelledException`) never answers this way, so it is a daemon
+    /// from before that, or a cancellation outside the RPC method itself. `inner` keeps the
+    /// original exception and its stack.
+    type internal UnnamedCancellationException(call: string, inner: OperationCanceledException) =
+        inherit Exception($"%s{call} was cancelled, and the daemon gave no reason: %s{inner.Message}", inner)
+
+    /// Await the answer to `call`, naming `call` if it ends cancelled. Awaited as a task:
+    /// `Async.AwaitTask` would replace the exception, and its stack, with a new one.
+    let internal awaitAnswer (call: string) (answer: Task<string>) : Async<string> =
+        task {
+            try
+                return! answer
+            with :? OperationCanceledException as ex ->
+                return raise (UnnamedCancellationException(call, ex))
+        }
+        |> Async.AwaitTask
+
     /// Connect to the named pipe, invoke a method, and return the result.
     let private invoke (pipeName: string) (methodName: string) (args: obj array) : Async<string> =
         async {
@@ -1371,7 +1454,7 @@ module IpcClient =
 
             use rpc = new JsonRpc(handler)
             rpc.StartListening()
-            let! result = rpc.InvokeAsync<string>(methodName, args) |> Async.AwaitTask
+            let! result = rpc.InvokeAsync<string>(methodName, args) |> awaitAnswer methodName
             return result
         }
 

@@ -2622,6 +2622,7 @@ let ``DaemonRpcTarget.GetStatus without IPC serializes all status variants`` () 
           RequestShutdown = ignore
           RequestStop = ignore
           LiveRunClaims = fun () -> []
+          Stopping = fun () -> None
           RequestScan = ignore
           InvocationReleased = fun _ -> System.Threading.CancellationToken.None
           GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle

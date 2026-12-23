@@ -1337,6 +1337,7 @@ let private scanStatusAnswered (state: ScanState) : string * string list =
                   RequestShutdown = ignore
                   RequestStop = ignore
                   LiveRunClaims = fun () -> []
+                  Stopping = fun () -> None
                   RequestScan = ignore
                   InvocationReleased = fun _ -> System.Threading.CancellationToken.None
                   GetScanStatus = daemon.ScanProgress
