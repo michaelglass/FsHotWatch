@@ -1357,6 +1357,65 @@ let ``pollAndRender returns exit 2 when the daemon drops mid-wait`` () =
 
     test <@ exitCode = 2 @>
 
+/// Drive a check whose verdict wait ends as `wait` does; its exit code and published outcome.
+let private checkWaitingOn (repoRoot: string) (wait: unit -> string) : int * Verdict.Outcome =
+    let exitCode =
+        pollAndRender
+            ProgressRenderer.Agent
+            CheckVerdict.InnerLoop
+            repoRoot
+            []
+            (fun _ -> [])
+            false
+            (fun () -> "idle")
+            wait
+            (fun () -> "{}")
+            (fun () -> failwith "the daemon is gone: no diagnostics to read")
+            (fun () -> BaselineFixtures.reportOf (IpcParsing.FullSuite(1, None)))
+            (fun _ -> IpcParsing.ReachUnavailable "this drive offers no projection")
+            ignore
+
+    match Verdict.read repoRoot with
+    | Verdict.Reading.Found v -> exitCode, v.Outcome
+    | other -> failwith $"the check must publish a verdict, got %A{other}"
+
+let private stoppedForMemory =
+    FsHotWatch.DaemonStop.MemoryCap
+        { Footprint = 102L <<< 30
+          Heap = 20L <<< 30
+          Committed = 20L <<< 30
+          MemoryCap = 32L <<< 30 }
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a check whose daemon stops for memory is told so, and is neither green nor red`` () =
+    // The daemon answered the wait as it went (`RpcCancelledException`).
+    TestHelpers.withTempDir "ipcoutput-memory-cap" (fun repoRoot ->
+        let answered () : string =
+            failwith
+                $"WaitForComplete was cancelled: daemon shutting down (%s{FsHotWatch.DaemonStop.describe stoppedForMemory})"
+
+        match checkWaitingOn repoRoot answered with
+        | 2, Verdict.Incomplete reason ->
+            test <@ reason.Contains "memory cap reached" && reason.Contains "102.00 GB" @>
+        | other -> failwith $"expected exit 2 and an incomplete verdict, got %A{other}")
+
+    // The pipe dropped before an answer: the daemon's own record of the stop says why.
+    TestHelpers.withTempDir "ipcoutput-memory-cap-dropped" (fun repoRoot ->
+        let dropped () : string =
+            FsHotWatch.Interruption.record
+                repoRoot
+                { At = System.DateTime.UtcNow
+                  Pid = 18328
+                  InFlight = [ "scan" ]
+                  Cause = FsHotWatch.Interruption.Stopped stoppedForMemory }
+
+            raise (System.IO.IOException "pipe is broken")
+
+        match checkWaitingOn repoRoot dropped with
+        | 2, Verdict.Incomplete reason ->
+            test <@ reason.Contains "stopped itself for its memory" && reason.Contains "102.00 GB" @>
+        | other -> failwith $"expected exit 2 and an incomplete verdict, got %A{other}")
+
 // --- isVerdictWaitTimeout (verdict-deadline breach classification) ---
 // The daemon bounds a client-unbounded WaitForComplete (`resolveVerdictDeadline`), and its
 // TimeoutException crosses the RPC boundary as a remote error recognisable ONLY by its

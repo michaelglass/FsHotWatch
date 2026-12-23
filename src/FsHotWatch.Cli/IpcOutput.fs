@@ -2172,9 +2172,10 @@ let pollAndRenderForInvocation
     // wedged or out of memory, so it is not asked for a projection: an escalation's
     // EXECUTED reading is already in hand and is exactly the "the escalated run never
     // completed" sample, and without one there is nothing to offer, and the verdict says so.
-    // `unreadableReach` says why recall could not be read.
-    let publishAbort (unreadableReach: string) (outcome: CheckVerdict.CheckOutcome) : int =
-        publishVerdictForInvocation
+    // `unreadableReach` says why recall could not be read; `reason`, when there is one to
+    // give, is the verdict's reason in place of the outcome's own words.
+    let publishAbortFor (reason: string option) (unreadableReach: string) (outcome: CheckVerdict.CheckOutcome) : int =
+        publishVerdictWithReason
             invocation
             repoRoot
             excludePatterns
@@ -2190,6 +2191,9 @@ let pollAndRenderForInvocation
             finalModel.Value
             settledTree.Value
             outcome
+            reason
+
+    let publishAbort = publishAbortFor None
 
     try
         withProgress "Scanning" "Scanning..." (fun () -> waitForScan () |> ignore)
@@ -2398,21 +2402,33 @@ let pollAndRenderForInvocation
 
         abortExitCode
     | ex when isDaemonShutdownDuringWait ex ->
+        // What stopped it: the daemon's own record when it owned work, else what the lost
+        // call says, which names the cause when the daemon lived to answer it (FSHW-129).
+        // The verdict carries it too, for a reader that has only the verdict (FSHW-147).
+        let cause =
+            match
+                FsHotWatch.Interruption.tryRead repoRoot
+                |> FsHotWatch.Interruption.since invocation.OriginUtc
+            with
+            | Some record -> FsHotWatch.Interruption.describe record
+            | None -> ex.GetBaseException().Message
+
         // Return the code the verdict FILE records, not a literal.
         let abortExitCode =
-            publishAbort
+            publishAbortFor
+                (Some $"the daemon shut down before producing a verdict: %s{cause}")
                 "the escalated confirm aborted before recall could be read"
                 (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed)
 
-        // A daemon squeezed out by machine memory pressure dies exactly here, and
-        // the message above names the SYMPTOM. Naming the pressure turns "the
-        // daemon shut down" — which reads as an fshw bug and sends the reader to
-        // the daemon log — into the cause, which is usually that the tree needs
+        // A daemon squeezed out by machine memory pressure can die here with no cause
+        // recorded, and the message then names only the SYMPTOM. Naming the pressure turns
+        // "the daemon shut down", which reads as an fshw bug and sends the reader to
+        // the daemon log, into the cause, which is usually that the tree needs
         // more memory than the machine has. Measured 2026-09-20: a 37 GB
         // phys_footprint on a 32 GB box, on a tree that has grown from 745 files
         // (when this was last benchmarked at 3 GB settled) to 2047.
         UI.fail (
-            "Check aborted: the daemon shut down before producing a verdict — nothing was verified. Re-run `fshw check` (the next command auto-restarts the daemon)."
+            $"Check aborted: the daemon shut down before producing a verdict — nothing was verified. Re-run `fshw check` (the next command auto-restarts the daemon). Cause: %s{cause}"
             + FsHotWatch.IdleExit.disconnectPressureNote (FsHotWatch.IdleExit.readMemoryPressure ())
         )
 

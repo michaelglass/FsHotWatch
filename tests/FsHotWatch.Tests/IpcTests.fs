@@ -31,6 +31,7 @@ let defaultRpcConfig (host: PluginHost) : DaemonRpcConfig =
     { Host = host
       RequestShutdown = ignore
       RequestStop = ignore
+      StopForMemory = ignore
       LiveRunClaims = fun () -> []
       Stopping = fun () -> None
       RequestScan = ignore
@@ -599,6 +600,7 @@ let ``GetStatus splices a WEDGED report when the watchdog has a stuck op`` () =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -639,6 +641,7 @@ let ``status replies carry the heap valve's report once it has fired, and not be
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> TimeSpan.Zero),
             resources = (fun () -> reading.Value),
@@ -676,6 +679,7 @@ let ``GetStatus omits the wedge entry when no op is stuck`` () =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> DateTime.UtcNow),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -696,6 +700,7 @@ let ``ScanStatus prefixes the wedge report when a stuck op is in flight`` () =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -728,6 +733,7 @@ let private scanWaitAnswer (quietFor: TimeSpan) =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -2054,7 +2060,8 @@ let private quietWatchdog () =
         TimeSpan.FromHours 1.0,
         heartbeatEvery = TimeSpan.FromHours 1.0,
         now = (fun () -> DateTime.UtcNow),
-        log = ignore
+        log = ignore,
+        stopForMemory = ignore
     )
 
 let private inFlightNames (watchdog: FsHotWatch.OperationWatchdog.Watchdog) =

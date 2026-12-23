@@ -4442,6 +4442,7 @@ type Daemon
                     { Host = host
                       RequestShutdown = fun () -> this.Stop(DaemonStop.InProcessCaller, cts)
                       RequestStop = fun request -> this.Stop(DaemonStop.RpcStop request, cts)
+                      StopForMemory = fun breach -> this.Stop(DaemonStop.MemoryCap breach, cts)
                       LiveRunClaims = fun () -> RunClaim.live repoRoot |> List.map RunClaim.describe
                       Stopping =
                         fun () ->
@@ -4526,7 +4527,7 @@ type Daemon
                 let rootPresent = rootMark.Force()
 
                 // Every way this daemon ends is `cts.Cancel()`: a stop request, a signal, a
-                // `.fshw.json` edit, idle exit, a vanished root, a wedged plugin. The work it
+                // `.fshw.json` edit, idle exit, a vanished root, a wedged plugin, the memory cap. The work it
                 // owns at that instant is killed where it stands, so name it on disk for
                 // whoever meets what it left (`Interruption`), with the cause `StopRecord`
                 // recorded before it cancelled (FSHW-128: without it a wedge self-stop read

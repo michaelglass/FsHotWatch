@@ -51,6 +51,8 @@ let path (repoRoot: string) : string =
 let private causeText (cause: RecordedCause) : string =
     match cause with
     | Stopped(DaemonStop.Wedged recovery) -> $"it stopped itself because a plugin wedged: %s{recovery}"
+    | Stopped(DaemonStop.MemoryCap breach) ->
+        $"it stopped itself for its memory: %s{OperationWatchdog.MemoryCapBreach.describe breach}"
     | Stopped stop -> $"what stopped it: %s{DaemonStop.describe stop}"
     | Unrecorded ->
         "the daemon did not record what stopped it (an fshw older than this one): `fshw stop`, \
@@ -103,6 +105,12 @@ let private causeNode (cause: DaemonStop.StopCause) : JsonObject =
     | DaemonStop.Wedged recovery ->
         kind "wedged"
         node["recovery"] <- JsonValue.Create recovery
+    | DaemonStop.MemoryCap breach ->
+        kind "memory-cap"
+        node["footprintBytes"] <- JsonValue.Create breach.Footprint
+        node["heapBytes"] <- JsonValue.Create breach.Heap
+        node["gcCommittedBytes"] <- JsonValue.Create breach.Committed
+        node["capBytes"] <- JsonValue.Create breach.MemoryCap
     | DaemonStop.InProcessCaller -> kind "in-process-caller"
     | DaemonStop.Cancelled -> kind "cancelled"
 
@@ -120,6 +128,11 @@ let private parseCause (root: JsonElement) : RecordedCause =
     let number (element: JsonElement) (name: string) =
         match element.TryGetProperty name with
         | true, value when value.ValueKind = JsonValueKind.Number -> Some(value.GetInt32())
+        | _ -> None
+
+    let bytes (element: JsonElement) (name: string) =
+        match element.TryGetProperty name with
+        | true, value when value.ValueKind = JsonValueKind.Number -> Some(value.GetInt64())
         | _ -> None
 
     let signalNamed (name: string) =
@@ -163,6 +176,22 @@ let private parseCause (root: JsonElement) : RecordedCause =
                 | _ -> None
             | Some "root-vanished" -> Some DaemonStop.RootVanished
             | Some "wedged" -> text cause "recovery" |> Option.map DaemonStop.Wedged
+            | Some "memory-cap" ->
+                match
+                    bytes cause "footprintBytes",
+                    bytes cause "heapBytes",
+                    bytes cause "gcCommittedBytes",
+                    bytes cause "capBytes"
+                with
+                | Some footprint, Some heap, Some committed, Some cap ->
+                    Some(
+                        DaemonStop.MemoryCap
+                            { Footprint = footprint
+                              Heap = heap
+                              Committed = committed
+                              MemoryCap = cap }
+                    )
+                | _ -> None
             | Some "in-process-caller" -> Some DaemonStop.InProcessCaller
             | Some "cancelled" -> Some DaemonStop.Cancelled
             | _ -> None

@@ -34,12 +34,15 @@ type StopReason =
     | Idle
     /// Asked to: `fshw stop --repository`, or a signal.
     | Requested
+    /// The process footprint stayed above the memory cap (FSHW-147).
+    | MemoryCap
 
 module StopReason =
     let describe (reason: StopReason) : string =
         match reason with
         | StopReason.Idle -> "idle"
         | StopReason.Requested -> "requested"
+        | StopReason.MemoryCap -> "memory-cap"
 
 /// One thing that happened to a host. Roots are the worktree's canonical root, or for a
 /// refusal the root the client claimed.

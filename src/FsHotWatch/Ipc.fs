@@ -333,6 +333,9 @@ type DaemonRpcConfig =
         /// Stop the daemon for a client's stop RPC; the request names which RPC and who sent
         /// it, and is what the daemon logs as its stop cause (`DaemonStop`).
         RequestStop: DaemonStop.RpcStopRequest -> unit
+        /// Stop the daemon because its footprint stayed above the memory cap: called by the
+        /// watchdog of the server that serves this configuration.
+        StopForMemory: OperationWatchdog.MemoryCapBreach -> unit
         /// Who else holds this repository's run claims, described for a person. Read inside
         /// `ReleaseIfSole`, so a claim taken between a client asking and the daemon answering
         /// is still seen.
@@ -1410,6 +1413,7 @@ module IpcServer =
                     heartbeatEvery = TimeSpan.FromSeconds(30.0),
                     now = (fun () -> DateTime.UtcNow),
                     log = Logging.info "watchdog",
+                    stopForMemory = config.StopForMemory,
                     awake = HostClock.system.AwakeNow
                 )
 

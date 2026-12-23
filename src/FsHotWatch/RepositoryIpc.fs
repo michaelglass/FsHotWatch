@@ -394,8 +394,14 @@ let internal openerWithin
 let internal opener (handlers: EndpointHandlers) (watchdog: OperationWatchdog.Watchdog) : IpcServer.ConnectionOpener =
     openerWithin PreambleBound handlers watchdog
 
-/// Serve the repository endpoint until `cts` is cancelled.
-let serve (endpoint: string) (handlers: EndpointHandlers) (cts: CancellationTokenSource) : Async<unit> =
+/// Serve the repository endpoint until `cts` is cancelled. `stopForMemory` stops the host when
+/// its footprint stays above the memory cap: one process, so one cap for all its sessions.
+let serve
+    (endpoint: string)
+    (handlers: EndpointHandlers)
+    (stopForMemory: OperationWatchdog.MemoryCapBreach -> unit)
+    (cts: CancellationTokenSource)
+    : Async<unit> =
     async {
         use watchdog =
             new OperationWatchdog.Watchdog(
@@ -403,6 +409,7 @@ let serve (endpoint: string) (handlers: EndpointHandlers) (cts: CancellationToke
                 heartbeatEvery = TimeSpan.FromSeconds(30.0),
                 now = (fun () -> DateTime.UtcNow),
                 log = Logging.info "watchdog",
+                stopForMemory = stopForMemory,
                 awake = HostClock.system.AwakeNow
             )
 

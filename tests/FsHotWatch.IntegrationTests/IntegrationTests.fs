@@ -2621,6 +2621,7 @@ let ``DaemonRpcTarget.GetStatus without IPC serializes all status variants`` () 
         { Host = host
           RequestShutdown = ignore
           RequestStop = ignore
+          StopForMemory = ignore
           LiveRunClaims = fun () -> []
           Stopping = fun () -> None
           RequestScan = ignore

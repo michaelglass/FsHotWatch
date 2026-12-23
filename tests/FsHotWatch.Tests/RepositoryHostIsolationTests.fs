@@ -147,7 +147,7 @@ let private withWorld (run: SessionRun) (body: World -> unit) =
         use cts = new CancellationTokenSource()
 
         let serving =
-            Async.StartImmediateAsTask(serve settings.Control.Endpoint host.Handlers cts)
+            Async.StartImmediateAsTask(serve settings.Control.Endpoint host.Handlers ignore cts)
 
         try
             test <@ isRunning settings.Control.Endpoint @>

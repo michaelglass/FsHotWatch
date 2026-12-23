@@ -81,8 +81,8 @@ that firing left. A later firing that reclaims real garbage restores the plain t
 `heap` in the heartbeat is the heap as the last collection left it. The process can be much
 larger: Server GC keeps the regions a collection empties, and gives one back only after about
 20 more collections, at about 170 MB/s. `footprint` (what the operating system charges the
-process) and `gc committed` show that memory. `footprint` well above `gc committed` would be
-memory outside the GC.
+process) and `gc committed` show that memory. The two GC figures date from the last collection, so
+`footprint` above `gc committed` is memory outside the GC, or memory allocated since.
 
 When the footprint passes half the memory the GC may use (16 GB on a 32 GB machine) while the
 heap is under half the footprint, the watchdog logs `FOOTPRINT VALVE FIRED`, runs one
@@ -91,6 +91,19 @@ Two minutes later it logs the result: `memory freed`; that the daemon allocated 
 again, in which case it fires again; or that the memory is outside the GC, where only
 `fshw stop` frees it, in which case it holds until the footprint grows by a quarter
 ([decision](decisions/2026-12-22-FSHW-132.md)).
+
+The `FIRED` line gives the figures twice: as they stood before the valve collected, and read
+together right after its first collection. In the second set, footprint less `gc committed` is the
+memory outside the GC.
+
+## Memory cap
+
+A footprint above all the memory the GC may use (32 GB on a 32 GB machine, a container's limit when
+that is lower) fires the footprint valve whatever the heap's share. If the footprint is still above
+that cap when the valve reads its result, the daemon logs `MEMORY CAP` with its footprint, heap,
+`gc committed` and the cap, and stops, busy or not. A `check` waiting on it ends with exit 2 and an
+`incomplete` verdict naming the cause, and the next `fshw` command starts a fresh daemon
+([decision](decisions/2026-12-23-FSHW-147.md)).
 
 ## Idle exit
 

@@ -83,6 +83,11 @@ let ``every stop cause is written with the record and read back`` () =
           )
           DaemonStop.RootVanished
           DaemonStop.Wedged wedgeMessage
+          DaemonStop.MemoryCap
+              { Footprint = 109521666048L
+                Heap = 21474836480L
+                Committed = 21474836480L
+                MemoryCap = 34359738368L }
           DaemonStop.InProcessCaller
           DaemonStop.Cancelled ]
 

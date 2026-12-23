@@ -224,6 +224,55 @@ let ``a session that asks to shut down ends itself, not its sibling`` () =
         test <@ not sb.Ended.IsCompleted @>
         test <@ registry.Sessions |> List.map (fun s -> s.Id) = [ sb.Id ] @>)
 
+let private overMemoryCap: OperationWatchdog.MemoryCapBreach =
+    { Footprint = 102L <<< 30
+      Heap = 20L <<< 30
+      Committed = 20L <<< 30
+      MemoryCap = 32L <<< 30 }
+
+let private memoryStops (logs: Logs) (name: string) =
+    logs.Of name
+    |> List.filter (fun line -> line.Contains "stop cause: memory cap reached: ")
+    |> List.length
+
+[<Fact(Timeout = 60000)>]
+let ``a daemon its watchdog stops for memory ends, and logs that cause`` () =
+    withTwoWorktrees (fun a _ ->
+        use registry = new SessionRegistry(daemonFactory (fun _ _ -> ()))
+        let logs = Logs()
+
+        let session =
+            Result.toOption (registry.Start(sessionIdFor a, specFor logs "a" a []))
+            |> Option.get
+
+        (serving session).StopForMemory overMemoryCap
+        test <@ session.Ended.Wait(HangWait) @>
+        test <@ memoryStops logs "a" = 1 @>)
+
+[<Fact(Timeout = 60000)>]
+let ``a host over the memory cap ends every session for that cause, then itself`` () =
+    withTwoWorktrees (fun a b ->
+        use registry = new SessionRegistry(daemonFactory (fun _ _ -> ()))
+        use cts = new CancellationTokenSource()
+        let logs = Logs()
+        let reason = ref HostLifecycle.StopReason.Requested
+
+        let sessions =
+            [ "a", a; "b", b ]
+            |> List.map (fun (name, worktree) ->
+                Result.toOption (registry.Start(sessionIdFor worktree, specFor logs name worktree []))
+                |> Option.get)
+
+        for session in sessions do
+            serving session |> ignore
+
+        RepositoryHost.stopForMemory registry reason cts overMemoryCap
+
+        test <@ sessions |> List.forall (fun session -> session.Ended.Wait(HangWait)) @>
+        test <@ [ "a"; "b" ] |> List.map (memoryStops logs) = [ 1; 1 ] @>
+        test <@ cts.IsCancellationRequested @>
+        test <@ HostLifecycle.StopReason.describe reason.Value = "memory-cap" @>)
+
 [<Fact(Timeout = 60000)>]
 let ``a session whose run faults is removed and releases what it owned; its sibling is untouched`` () =
     withTwoWorktrees (fun a b ->

@@ -152,6 +152,11 @@ let ``every stop cause has its own line`` () =
           )
           DaemonStop.RootVanished
           DaemonStop.Wedged "daemon was wedged on 'build'"
+          DaemonStop.MemoryCap
+              { Footprint = 109521666048L
+                Heap = 21474836480L
+                Committed = 21474836480L
+                MemoryCap = 34359738368L }
           DaemonStop.InProcessCaller
           DaemonStop.Cancelled ]
         |> List.map DaemonStop.line

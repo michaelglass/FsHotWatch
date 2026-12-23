@@ -333,7 +333,7 @@ let ``a reply that is not a preamble reply is an error, not an answer`` () =
 let private withEndpoint (handlers: EndpointHandlers) (body: string -> unit) =
     let endpoint = "fshw-test-" + Guid.NewGuid().ToString "N"
     use cts = new CancellationTokenSource()
-    let serving = Async.StartImmediateAsTask(serve endpoint handlers cts)
+    let serving = Async.StartImmediateAsTask(serve endpoint handlers ignore cts)
 
     try
         body endpoint
@@ -399,7 +399,8 @@ let private openOnceWith
                     FsHotWatch.OperationWatchdog.DefaultThreshold,
                     heartbeatEvery = TimeSpan.FromSeconds 30.0,
                     now = (fun () -> DateTime.UtcNow),
-                    log = ignore
+                    log = ignore,
+                    stopForMemory = ignore
                 )
 
             server.WaitForConnection()
