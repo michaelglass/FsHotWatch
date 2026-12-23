@@ -8,7 +8,8 @@ open Xunit
 open FsHotWatch.Tests.TestHelpers
 open FsHotWatch.Tests.ColdCheckFixture
 
-/// Three classes that each record that they ran. The attributes are declared here, since
+/// Three classes that each record that they ran, in a file of its own per run: the classes run
+/// in parallel, and appends to one shared file overwrote each other. The attributes are declared here, since
 /// TestPrune matches them by name.
 let private source =
     """namespace TestPrune
@@ -32,7 +33,7 @@ module Receipts =
     let record (name: string) =
         let directory = Path.GetFullPath(Path.Combine(__SOURCE_DIRECTORY__, "..", "..", "fixture-receipts"))
         Directory.CreateDirectory directory |> ignore
-        File.AppendAllText(Path.Combine(directory, "ran.txt"), name + "\n")
+        File.WriteAllText(Path.Combine(directory, $"{name}.{System.Guid.NewGuid()}"), "")
 
 module Paths =
     [<Literal>]
@@ -73,22 +74,28 @@ let ``an edit to a declared file outside the roots runs only its class, with no 
         write root "data/undeclared.json" "original"
         initialize clock root
 
-        let ran () =
-            File.ReadAllLines(Path.Combine(root, "fixture-receipts", "ran.txt"))
-            |> Array.toList
+        let receipts () =
+            Directory.GetFiles(Path.Combine(root, "fixture-receipts"))
+            |> Array.map Path.GetFileName
+            |> Set.ofArray
+
+        /// The classes that ran since `before`, once per run.
+        let ranSince (before: Set<string>) =
+            Set.difference (receipts ()) before
+            |> Set.toList
+            |> List.map (fun receipt -> receipt.Split('.')[0])
 
         withDaemon clock root (fun cli ->
             assertGreen (check clock root cli)
-            let first = ran ()
-            Assert.Equal<string list>([ "DataTests"; "GlobTests"; "OtherTests" ], List.sort first)
+            Assert.Equal<string list>([ "DataTests"; "GlobTests"; "OtherTests" ], ranSince Set.empty)
 
             /// The classes that run after an edit nothing but the watcher reports.
             let ranAfterEditing (rel: string) =
-                let before = (ran ()).Length
+                let before = receipts ()
                 write root rel "edited"
 
                 Assert.True(
-                    waitUntilTrue (fun () -> (ran ()).Length > before) (remaining clock 180000),
+                    waitUntilTrue (fun () -> not (List.isEmpty (ranSince before))) (remaining clock 180000),
                     $"no test ran after %s{rel} was edited"
                 )
 
@@ -96,13 +103,13 @@ let ``an edit to a declared file outside the roots runs only its class, with no 
                 let _, _, verdict as checkedTree = check clock root cli
                 assertGreen checkedTree
                 Assert.Equal("filtered", verdict.GetProperty("scope").GetProperty("kind").GetString())
-                ran () |> List.skip before
+                ranSince before
 
             Assert.Equal<string list>([ "DataTests" ], ranAfterEditing "data/x.json")
             Assert.Equal<string list>([ "GlobTests" ], ranAfterEditing "sql/a/q.sql")
 
             // Undeclared and outside the roots: unknown to fshw, so the green still applies.
-            let before = ran ()
+            let before = receipts ()
             write root "data/undeclared.json" "edited"
             assertGreen (check clock root cli)
-            Assert.Equal<string list>(before, ran ())))
+            Assert.Empty(ranSince before)))
