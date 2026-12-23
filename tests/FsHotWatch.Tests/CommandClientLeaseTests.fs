@@ -87,6 +87,7 @@ let private config (host: PluginHost) (invocationReleased: string -> Cancellatio
       RequestShutdown = ignore
       RequestStop = ignore
       LiveRunClaims = fun () -> []
+      Stopping = fun () -> None
       RequestScan = ignore
       InvocationReleased = invocationReleased
       GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle

@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- fix: a daemon call that ends cancelled now says which call it was and why, in the daemon log and in the error the
+  client gets: `WaitForScan was cancelled: daemon shutting down (the repository root vanished)`. The client used to get
+  only `TaskCanceledException: A task was canceled.`, and the log nothing. The client's exception is now a
+  `RemoteInvocationException` (FSHW-129).
+- fix: a client whose call ends cancelled with no reason from the daemon (an older daemon, or a cancellation outside the
+  call itself) names the call and keeps the original exception: `GetStatus was cancelled, and the daemon gave no
+  reason: A task was canceled.` (FSHW-129).
+- feat!: `DaemonRpcConfig` gains `Stopping: unit -> DaemonStop.StopCause option`, why the daemon is stopping once its run
+  has been cancelled (FSHW-129).
+
 ## 0.10.0-alpha.135 - 2026-12-22
 
 - fix: a daemon whose process grows past half the memory the GC may use (16 GB on a 32 GB machine) while its heap stays

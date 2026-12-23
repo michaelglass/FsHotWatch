@@ -520,7 +520,7 @@ let invoke
                 let handler = new HeaderDelimitedMessageHandler(pipe :> Stream)
                 use rpc = new JsonRpc(handler)
                 rpc.StartListening()
-                let! result = rpc.InvokeAsync<string>(methodName, args) |> Async.AwaitTask
+                let! result = rpc.InvokeAsync<string>(methodName, args) |> IpcClient.awaitAnswer methodName
                 return Ok result
     }
 
