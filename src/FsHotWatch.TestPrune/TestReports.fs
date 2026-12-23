@@ -300,22 +300,48 @@ let internal failedTestsOfReport (json: string) : (string * string) list option 
             let classes = Flakiness.parseCtrfDeclaredClasses json
             failed |> List.map (fun record -> splitTestName classes record.Name) |> Some
 
-/// Every failed row of a CTRF report, by fully-qualified name, whether or not the rows
-/// reconcile to the summary. Naming is not counting: a report that omitted a raw-throw
-/// row still names the assertions that failed, and each name is a red the console did
-/// not spell out.
-let internal failedRowsOfReport (json: string) : string list =
-    Flakiness.parseCtrfTests json
-    |> List.filter (fun record -> record.Outcome = Flakiness.Failed)
-    |> List.map (fun record -> record.Name)
+/// How many characters of a report row's failure message a finding carries. The head, because
+/// a cancelled test's time cap and a simulation's seed open the message.
+[<Literal>]
+let internal ReportMessageMaxChars = 1000
 
-/// What one project's CTRF report contributes to filing its reds: the failed rows it
-/// names, and the classes it declares. A red is split against those classes whether the
-/// console or the report named it, so it is filed under the class the report's passing
-/// rows later vindicate.
+/// The finding for a red only its CTRF report row names: the name, then the duration and the
+/// failure message the row holds. The run directory that holds the report may be gone by the time
+/// the finding is read, so what the row does not hold is said too. The message is one line,
+/// colour removed, cut to `ReportMessageMaxChars`.
+let private findingOfReportRow (row: Flakiness.FailedRow) : string =
+    let oneLine (text: string) =
+        (ConsoleText.stripAnsi text).Split(Array.empty<char>, StringSplitOptions.RemoveEmptyEntries)
+        |> String.concat " "
+
+    let shortened (text: string) =
+        if text.Length <= ReportMessageMaxChars then
+            text
+        else
+            $"%s{text.Substring(0, ReportMessageMaxChars)}… (+%d{text.Length - ReportMessageMaxChars} more characters)"
+
+    let duration =
+        match row.DurationMs with
+        | Some ms -> $"it ran %d{ms}ms"
+        | None -> "its report row holds no duration"
+
+    let message =
+        match row.Message |> Option.map oneLine with
+        | None
+        | Some "" -> "its report row holds no message"
+        | Some text -> $"its message: %s{shortened text}"
+
+    $"failed %s{row.Name} — named by the run's CTRF report; the console printed no line the parser recognised; %s{duration}; %s{message}"
+
+/// What one project's CTRF report contributes to filing its reds: its failed rows, and
+/// the classes it declares. A red is split against those classes whether the console or the
+/// report named it, so it is filed under the class the report's passing rows later vindicate.
 type internal ReportedFailures =
     {
-        Names: string list
+        /// Every failed row, whether or not the rows reconcile to the summary. Naming is
+        /// not counting: a report that omitted a raw-throw row still names the assertions
+        /// that failed, and each is a red the console may not have spelled out.
+        FailedRows: Flakiness.FailedRow list
         /// The rows reconcile to the summary: every failed test is named, so the report,
         /// not the console, says which tests failed.
         Complete: bool
@@ -325,12 +351,12 @@ type internal ReportedFailures =
 module internal ReportedFailures =
     /// No report: the console is all a red can be named from.
     let none =
-        { Names = []
+        { FailedRows = []
           Complete = false
           Classes = Set.empty }
 
     let ofReport (json: string) =
-        { Names = failedRowsOfReport json
+        { FailedRows = Flakiness.parseCtrfFailedRows json
           Complete = (failedTestsOfReport json).IsSome
           Classes = Flakiness.parseCtrfDeclaredClasses json }
 
@@ -520,8 +546,8 @@ let internal failuresOf
             let parsed =
                 let fromConsole = parseFailedTestsAgainst classes output
 
-                let ofReportRow (name: string) =
-                    let className, methodName = splitTestName classes name
+                let ofReportRow (row: Flakiness.FailedRow) =
+                    let className, methodName = splitTestName classes row.Name
 
                     let line =
                         fromConsole
@@ -530,8 +556,7 @@ let internal failuresOf
                                 Some consoleLine
                             else
                                 None)
-                        |> Option.defaultValue
-                            $"failed %s{name} — named by the run's CTRF report; the console printed no line the parser recognised"
+                        |> Option.defaultWith (fun () -> findingOfReportRow row)
 
                     className, methodName, line
 
@@ -540,10 +565,10 @@ let internal failuresOf
                 // like a result line is prose. A timeout's report is not complete by
                 // construction of the run, and its reds stay the console's.
                 if report.Complete && not isTimeout then
-                    report.Names |> List.map ofReportRow
+                    report.FailedRows |> List.map ofReportRow
                 else
                     match fromConsole with
-                    | [] -> report.Names |> List.map ofReportRow
+                    | [] -> report.FailedRows |> List.map ofReportRow
                     | named -> named
 
             if parsed.IsEmpty then

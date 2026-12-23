@@ -363,3 +363,89 @@ let ``a report that does not reconcile leaves the console naming the reds`` () =
         |> List.map (fun f -> f.Class)
 
     test <@ filed = [ Some realClass; Some otherClass ] @>
+
+// --- a red only the report names says why (FSHW-153) ---
+
+/// A complete report whose every row failed. `fields` are a row's JSON members after its name and status.
+let private failedRowsReport (rows: (string * string) list) =
+    let entries =
+        rows
+        |> List.map (fun (name, fields) -> $"""{{"name":"%s{name}","status":"failed"%s{fields}}}""")
+        |> String.concat ","
+
+    $"""{{"results":{{"summary":{{"tests":%d{rows.Length},"passed":0,"failed":%d{rows.Length},"pending":0,"skipped":0,"other":0}},"tests":[%s{entries}]}}}}"""
+
+let private messagesNamedByReport (report: string) (console: string list) (total: int) =
+    failuresOf
+        noRunLog
+        (fun _ -> ReportedFailures.ofReport report)
+        Map.empty
+        (results (failedRun (console @ summary total total)))
+    |> List.map _.Entry.Message
+
+let private namedByReport name =
+    $"failed %s{name} — named by the run's CTRF report; the console printed no line the parser recognised"
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a red only the report names carries the message and duration of its row`` () =
+    let cancelled = $"%s{realClass}.stuck"
+    let threw = $"%s{otherClass}.diverged"
+
+    let report =
+        failedRowsReport
+            [ cancelled,
+              ""","duration":120004,"message":"Test execution timed out after 120000 milliseconds","extra":{"exception":"Xunit.Sdk.TestTimeoutException"}"""
+              threw,
+              ""","duration":31,"message":"System.Exception : \u001b[31mseed 77, step 3\u001b[0m:\r\n  claim \"a\" lost","trace":"at X()" """ ]
+
+    let found = messagesNamedByReport report [] 2
+
+    test
+        <@
+            found = [ $"%s{namedByReport cancelled}; it ran 120004ms; its message: Test execution timed out after 120000 milliseconds"
+                      $"%s{namedByReport threw}; it ran 31ms; its message: System.Exception : seed 77, step 3: claim \"a\" lost" ]
+        @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a red whose report row has no message or no duration says so`` () =
+    let absent = $"%s{realClass}.absent"
+    let blank = $"%s{realClass}.blank"
+    let bare = $"%s{realClass}.bare"
+
+    let report =
+        failedRowsReport
+            [ absent, ""","duration":5"""
+              blank, ""","duration":6,"message":" \n " """
+              bare, "" ]
+
+    let found = messagesNamedByReport report [] 3
+
+    test
+        <@
+            found = [ $"%s{namedByReport absent}; it ran 5ms; its report row holds no message"
+                      $"%s{namedByReport blank}; it ran 6ms; its report row holds no message"
+                      $"%s{namedByReport bare}; its report row holds no duration; its report row holds no message" ]
+        @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a long report message is cut to the stated length and says how much was dropped`` () =
+    let name = $"%s{realClass}.long"
+    let kept = String('a', ReportMessageMaxChars)
+
+    let messageOf (text: string) =
+        failedRowsReport [ name, $""","duration":1,"message":"%s{text}" """ ]
+
+    let whole = messagesNamedByReport (messageOf kept) [] 1
+    let cut = messagesNamedByReport (messageOf (kept + "bcd")) [] 1
+
+    test <@ whole = [ $"%s{namedByReport name}; it ran 1ms; its message: %s{kept}" ] @>
+    test <@ cut = [ $"%s{namedByReport name}; it ran 1ms; its message: %s{kept}… (+3 more characters)" ] @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a red the console names reads as its console line, whatever its report row holds`` () =
+    let report =
+        failedRowsReport [ $"%s{realClass}.%s{realMethod}", ""","duration":27,"message":"boom" """ ]
+
+    let found = messagesNamedByReport report [ realFailureLine ] 1
+
+    test <@ found = [ realFailureLine ] @>

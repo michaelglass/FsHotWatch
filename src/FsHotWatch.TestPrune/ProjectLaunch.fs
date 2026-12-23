@@ -338,7 +338,9 @@ let internal projectResultOf (launched: FinishedLaunch) : TestResult * string op
     | TestsFailed _
     | TestsTimedOut _ ->
         let ctrfFailedRows =
-            reportJson |> Option.map failedRowsOfReport |> Option.defaultValue []
+            reportJson
+            |> Option.map (Flakiness.parseCtrfFailedRows >> List.map _.Name)
+            |> Option.defaultValue []
 
         for line in formatFailureReport (RedRunEnding.ofResult result) ctrfFailedRows config.Project runLog.Ref output do
             Logging.error "test-prune" line

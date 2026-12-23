@@ -107,11 +107,9 @@ let private rowOutcome (node: JsonNode) (status: string) : FsHotWatch.TestRows.O
     | "pending" -> FsHotWatch.TestRows.Outcome.Skipped
     | _ -> FsHotWatch.TestRows.Outcome.Other
 
-/// Each row of a CTRF report: its name, its outcome with a timeout and a cancellation kept apart
-/// from a failure (`rowOutcome`), and its duration (0 when it has none). The one CTRF row reader:
-/// `parseCtrfTests` folds it for the flakiness history, and the outcome store files it as a run's
-/// per-test rows (AUTOMATION-1744). The same tolerance as `parseCtrfTests`.
-let internal parseCtrfRows (json: string) : FsHotWatch.TestRows.Row list =
+/// What `pick` takes from each row of a CTRF report that has a name and a status, given the row,
+/// its name and its status. The one CTRF row traversal, with the tolerance `parseCtrfTests` states.
+let private chooseCtrfRows (pick: JsonNode -> string -> string -> 'row option) (json: string) : 'row list =
     try
         match FsHotWatch.Ctrf.parseReport json with
         | null -> []
@@ -125,18 +123,47 @@ let internal parseCtrfRows (json: string) : FsHotWatch.TestRows.Row list =
                         None
                     else
                         match tryGetString node "name", tryGetString node "status" with
-                        | Some name, Some status ->
-                            Some(
-                                { Name = name
-                                  Outcome = rowOutcome node status
-                                  DurationMs =
-                                    tryGetNumber node "duration" |> Option.map int64 |> Option.defaultValue 0L }
-                                : FsHotWatch.TestRows.Row
-                            )
+                        | Some name, Some status -> pick node name status
                         | _ -> None)
                 |> Seq.toList
     with _ ->
         []
+
+/// Each row of a CTRF report: its name, its outcome with a timeout and a cancellation kept apart
+/// from a failure (`rowOutcome`), and its duration (0 when it has none).
+/// `parseCtrfTests` folds it for the flakiness history, and the outcome store files it as a run's
+/// per-test rows (AUTOMATION-1744). The same tolerance as `parseCtrfTests`.
+let internal parseCtrfRows (json: string) : FsHotWatch.TestRows.Row list =
+    json
+    |> chooseCtrfRows (fun node name status ->
+        Some(
+            { Name = name
+              Outcome = rowOutcome node status
+              DurationMs = tryGetNumber node "duration" |> Option.map int64 |> Option.defaultValue 0L }
+            : FsHotWatch.TestRows.Row
+        ))
+
+/// A failed row of a CTRF report, with what it says about the failure. `None` is a field the row
+/// does not hold.
+type internal FailedRow =
+    { Name: string
+      Message: string option
+      DurationMs: int64 option }
+
+/// The failed rows of a CTRF report, a timed-out and a cancelled one included. The same tolerance
+/// as `parseCtrfTests`.
+let internal parseCtrfFailedRows (json: string) : FailedRow list =
+    json
+    |> chooseCtrfRows (fun node name status ->
+        match parseOutcome status with
+        | Failed ->
+            Some
+                { Name = name
+                  Message = tryGetString node "message"
+                  DurationMs = tryGetNumber node "duration" |> Option.map int64 }
+        | Passed
+        | Skipped
+        | Other -> None)
 
 /// Parse a CTRF (Common Test Report Format) JSON document and extract per-
 /// test records. Returns [] when the document has no `tests` array or is

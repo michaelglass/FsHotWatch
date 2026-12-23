@@ -3073,6 +3073,11 @@ let ``FailureCause.ofOutput on a blank output falls back to the pointer sentence
     test <@ not (String.IsNullOrWhiteSpace entry.Message) @>
     test <@ entry.Message.Contains("no cause captured") @>
 
+let private reportedRow (name: string) : FsHotWatch.TestPrune.Flakiness.FailedRow =
+    { Name = name
+      Message = Some "boom"
+      DurationMs = Some 1L }
+
 [<Fact(Timeout = 15000)>]
 let ``failuresOf: the CTRF report names the reds when the console named none`` () =
     // The report is written per run beside the output log; a console the parser could
@@ -3086,7 +3091,7 @@ let ``failuresOf: the CTRF report names the reds when the console named none`` (
     let fromReport (project: string) =
         if project = "P" then
             { ReportedFailures.none with
-                Names = [ "FsHotWatch.Tests.Foo.bar" ] }
+                FailedRows = [ reportedRow "FsHotWatch.Tests.Foo.bar" ] }
         else
             ReportedFailures.none
 
@@ -3113,7 +3118,7 @@ let ``failuresOf: the console's own failed lines are filed once, not again from 
             (fun _ -> savedLog)
             (fun _ ->
                 { ReportedFailures.none with
-                    Names = [ "A.b" ] })
+                    FailedRows = [ reportedRow "A.b" ] })
             Map.empty
             failed
 
@@ -3202,7 +3207,7 @@ let ``failuresOf: a killed host that printed failing test names says it timed ou
 let ``failuresOf: a killed host named only by its CTRF report says it timed out too`` () =
     let report =
         { ReportedFailures.none with
-            Names = [ "Some.Suite.first" ] }
+            FailedRows = [ reportedRow "Some.Suite.first" ] }
 
     let killed: TestResults =
         { Results = Map.ofList [ "P", TestsTimedOut("no failing line here", killedAt600s, false, killedAt600s) ]
