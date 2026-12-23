@@ -17,6 +17,12 @@
 /// happens at most once per tree, so an answer that stays suspect is reported, not retried
 /// forever.
 ///
+/// A file still red after that scan is checked once more, through a new checker that shares
+/// nothing with the daemon's (`Seams.AskFresh`): a new generation does not reach every state a
+/// checker holds, and one false type error survived it into a land gate (FSHW-149). The new
+/// checker's answer is the one the verdict reads and the one filed. Only survivors pay for the
+/// new checker, once per tree, and it is let go of afterwards.
+///
 /// The same re-check covers any other diagnostic-only red in a file the change did not
 /// touch (`diagnosticOnlyReds`), and each one files a `Receipt` in the outcome store.
 module FsHotWatch.SuspectRecheck
@@ -25,7 +31,7 @@ open System
 open System.IO
 open System.Text.Json.Nodes
 
-/// What one re-check did.
+/// What one re-check through the daemon's own checker did.
 [<RequireQualifiedAccess>]
 type Outcome =
     /// An exclusive run (a test run, a build) is in flight, held by `holders`. Nothing
@@ -35,6 +41,59 @@ type Outcome =
     /// Every file in `files` had its answer dropped and was checked again. `survivors`
     /// still hold a suspect answer after the re-check.
     | Rechecked of files: string list * survivors: string list
+
+/// What a fresh checker made of a file the daemon's own checker still held red.
+[<RequireQualifiedAccess>]
+type FreshAnswer =
+    /// Nothing is held against the file any more.
+    | Clean
+    /// It is red on the fresh answer too: what is held against it.
+    | Red of said: string list
+    /// The fresh checker did not answer (its check failed or was cancelled), so what the
+    /// daemon's own checker said still stands.
+    | NoAnswer
+
+/// Both checkers' answers about one file.
+type Compared =
+    { File: string
+      Own: string list
+      Fresh: FreshAnswer }
+
+/// How the automatic re-check of one tree ended.
+[<RequireQualifiedAccess>]
+type Settled =
+    /// Nothing was re-checked: `holders` never let go of an exclusive run.
+    | Refused of holders: string list
+    /// The daemon's own checker cleared every file it was asked about again.
+    | Cleared of files: string list
+    /// `files` were re-checked, and each one still red was asked of a fresh checker.
+    | AskedFresh of files: string list * survivors: Compared list * took: TimeSpan
+    /// `survivors` of `files` stayed red, and no fresh checker could be asked: `holders`
+    /// started an exclusive run after the re-check and never let go of it.
+    | FreshRefused of files: string list * survivors: string list * holders: string list
+
+module Settled =
+    /// The files that were re-checked.
+    let files =
+        function
+        | Settled.Refused _ -> []
+        | Settled.Cleared files
+        | Settled.AskedFresh(files, _, _)
+        | Settled.FreshRefused(files, _, _) -> files
+
+    /// The files still red after it.
+    let survivors =
+        function
+        | Settled.Refused _
+        | Settled.Cleared _ -> []
+        | Settled.FreshRefused(_, survivors, _) -> survivors
+        | Settled.AskedFresh(_, compared, _) ->
+            compared
+            |> List.choose (fun one ->
+                match one.Fresh with
+                | FreshAnswer.Clean -> None
+                | FreshAnswer.Red _
+                | FreshAnswer.NoAnswer -> Some one.File)
 
 /// Why a file was re-checked.
 [<RequireQualifiedAccess>]
@@ -89,6 +148,15 @@ let diagnosticOnlyReds
     else
         []
 
+/// What a fresh checker did when asked.
+type FreshPass =
+    {
+        /// The files it gave an answer for.
+        Answered: Set<string>
+        /// How long asking it took.
+        Took: TimeSpan
+    }
+
 /// The daemon operations a re-check is made of, injected so the order is testable.
 [<NoComparison; NoEquality>]
 type Seams =
@@ -98,15 +166,18 @@ type Seams =
         /// Files to re-check: those whose latest check left a failing `fcs-internal` entry,
         /// and diagnostic-only reds in files the change did not touch (`diagnosticOnlyReds`).
         SuspectFiles: unit -> string list
-        /// Files still holding a failing diagnostic. Read after a re-check, when the rule
+        /// Files still holding a failing diagnostic, and what each one holds. Read after a re-check, when the rule
         /// `SuspectFiles` selects by no longer applies: a file does not stop being red
         /// because some other kind of red has joined it.
-        StillSuspect: unit -> string list
+        StillSuspect: unit -> Map<string, string list>
         /// Drop one file's cached answer, distrust its saved `check` record and start a new
         /// checker generation for its project, so the next check of it asks the checker afresh.
         Drop: string -> unit
         /// Check the registered files and report their diagnostics.
         Recheck: unit -> Async<unit>
+        /// `Drop` these files, then `Recheck` with their checks going to a new checker that
+        /// shares no state with the daemon's own, and let go of that checker.
+        AskFresh: string list -> Async<FreshPass>
     }
 
 /// Refuse while an exclusive run is held; otherwise drop every suspect file's answer,
@@ -123,8 +194,8 @@ let run (seams: Seams) : Async<Outcome> =
             | files ->
                 files |> List.iter seams.Drop
                 do! seams.Recheck()
-                let still = seams.StillSuspect() |> Set.ofList
-                return Outcome.Rechecked(files, files |> List.filter still.Contains)
+                let still = seams.StillSuspect()
+                return Outcome.Rechecked(files, files |> List.filter still.ContainsKey)
     }
 
 /// The files this daemon's watcher has reported an edit to: what "the change touched" means
@@ -270,26 +341,45 @@ type SettleSeams =
     }
 
 /// The one line the automatic re-check logs.
-let logLine (outcome: Outcome) : string =
-    match outcome with
-    | Outcome.Refused holders ->
-        let who = String.concat ", " holders
-        $"suspect re-check skipped: %s{who} still held an exclusive run after %d{MaxExclusiveWaits} waits"
-    | Outcome.Rechecked(files, survivors) ->
-        let named paths = String.concat ", " paths
+let logLine (settled: Settled) : string =
+    let named (parts: string list) = String.concat ", " parts
 
-        let left =
-            match survivors with
-            | [] -> "no survivor"
-            | _ -> $"%d{survivors.Length} survivor(s), still suspect: %s{named survivors}"
+    let rechecked (files: string list) =
+        $"re-checked %d{files.Length} suspect file(s) once for this tree: %s{named files}"
 
-        $"re-checked %d{files.Length} suspect file(s) once for this tree: %s{named files}; %s{left}"
+    let left =
+        match Settled.survivors settled with
+        | [] -> "no survivor"
+        | survivors -> $"%d{survivors.Length} survivor(s), still suspect: %s{named survivors}"
+
+    match settled with
+    | Settled.Refused holders ->
+        $"suspect re-check skipped: %s{named holders} still held an exclusive run after %d{MaxExclusiveWaits} waits"
+    | Settled.Cleared files -> $"%s{rechecked files}; %s{left}"
+    | Settled.FreshRefused(files, _, holders) ->
+        $"%s{rechecked files}; %s{left}; no fresh checker was asked: %s{named holders} still held an exclusive run after %d{MaxExclusiveWaits} waits"
+    | Settled.AskedFresh(files, compared, took) ->
+        let said (messages: string list) = String.concat " | " messages
+
+        let answers =
+            compared
+            |> List.map (fun one ->
+                let fresh =
+                    match one.Fresh with
+                    | FreshAnswer.Clean -> "reported nothing"
+                    | FreshAnswer.Red messages -> $"reported [%s{said messages}]"
+                    | FreshAnswer.NoAnswer -> "gave no answer"
+
+                $"%s{one.File}: this daemon's checker still reported [%s{said one.Own}], a fresh checker (%.1f{took.TotalSeconds}s) %s{fresh}")
+
+        let answers = String.concat "; " answers
+        $"%s{rechecked files}; %s{answers}; %s{left}"
 
 /// Before a verdict is graded: when the settled check holds suspect entries and this tree
 /// has not been re-checked yet, re-check them once (waiting for exclusive runs to finish,
-/// never interrupting one), settle again, log the outcome and file its receipt. `None` when nothing was
-/// re-checked.
-let settle (retried: RetriedTrees) (seams: SettleSeams) : Async<Outcome option> =
+/// never interrupting one), settle again, ask a fresh checker about the files still red and
+/// settle once more, log the outcome and file its receipt. `None` when nothing was re-checked.
+let settle (retried: RetriedTrees) (seams: SettleSeams) : Async<Settled option> =
     async {
         match seams.Recheck.SuspectFiles() with
         | [] -> return None
@@ -304,41 +394,73 @@ let settle (retried: RetriedTrees) (seams: SettleSeams) : Async<Outcome option> 
 
                 // `run` refuses while an exclusive run is held; each refusal waits for the
                 // host to finish its work, so a test run is never interrupted.
-                let rec attempt waits =
+                let rec recheck waits =
                     async {
                         match! run seams.Recheck with
                         | Outcome.Refused _ when waits < MaxExclusiveWaits ->
                             do! seams.AwaitQuiet()
-                            return! attempt (waits + 1)
+                            return! recheck (waits + 1)
                         | outcome -> return outcome
                     }
 
-                let! outcome = attempt 0
-
-                // A plugin's ledger write can land after the scan the re-check waited for, so
-                // what survived is read only once the re-check has settled.
-                let! outcome =
+                // The same rule for the fresh checker's scan.
+                let rec askFresh survivors waits =
                     async {
-                        match outcome with
-                        | Outcome.Rechecked(files, _) ->
+                        match seams.Recheck.ExclusiveHolders() with
+                        | [] ->
+                            let! pass = seams.Recheck.AskFresh survivors
+                            return Ok pass
+                        | _ :: _ when waits < MaxExclusiveWaits ->
                             do! seams.AwaitQuiet()
-                            let still = seams.Recheck.StillSuspect() |> Set.ofList
-                            return Outcome.Rechecked(files, files |> List.filter still.Contains)
-                        | Outcome.Refused _ -> return outcome
+                            return! askFresh survivors (waits + 1)
+                        | holders -> return Error holders
                     }
 
-                seams.Log(logLine outcome)
+                let! settled =
+                    async {
+                        match! recheck 0 with
+                        | Outcome.Refused holders -> return Settled.Refused holders
+                        | Outcome.Rechecked(files, _) ->
+                            // A plugin's ledger write can land after the scan the re-check
+                            // waited for, so what survived is read only once it has settled.
+                            do! seams.AwaitQuiet()
+                            let own = seams.Recheck.StillSuspect()
 
-                match outcome with
-                | Outcome.Rechecked(files, survivors) when not files.IsEmpty ->
+                            match files |> List.filter own.ContainsKey with
+                            | [] -> return Settled.Cleared files
+                            | survivors ->
+                                match! askFresh survivors 0 with
+                                | Error holders -> return Settled.FreshRefused(files, survivors, holders)
+                                | Ok pass ->
+                                    do! seams.AwaitQuiet()
+                                    let still = seams.Recheck.StillSuspect()
+
+                                    let compared =
+                                        survivors
+                                        |> List.map (fun file ->
+                                            { File = file
+                                              Own = own[file]
+                                              Fresh =
+                                                match still.TryFind file with
+                                                | None -> FreshAnswer.Clean
+                                                | Some said when pass.Answered.Contains file -> FreshAnswer.Red said
+                                                | Some _ -> FreshAnswer.NoAnswer })
+
+                                    return Settled.AskedFresh(files, compared, pass.Took)
+                    }
+
+                seams.Log(logLine settled)
+
+                match Settled.files settled with
+                | [] -> ()
+                | files ->
                     seams.FileReceipt
                         { Tree = tree
                           Rechecked =
                             files
                             |> List.map (fun file ->
                                 file, reasons |> Map.tryFind file |> Option.defaultValue Reason.DiagnosticOnly)
-                          Survivors = survivors }
-                | _ -> ()
+                          Survivors = Settled.survivors settled }
 
-                return Some outcome
+                return Some settled
     }

@@ -423,6 +423,31 @@ let ``a second hosted session of a project that reads its location starts its ow
         test <@ afterB.Started > afterA.Started @>
         test <@ afterB.Projects = afterA.Projects + 1 @>)
 
+[<Fact(Timeout = 120000)>]
+let ``a fresh checker imports for itself, and shares no import between its projects`` () =
+    // FSHW-149: the checker that settles a suspect answer must hold nothing the first one
+    // does. The warm checker is the control: it hands two projects one unit.
+    withTempDir "import-sharing-fresh" (fun dir ->
+        let sizes =
+            Daemon.Daemon.checkerCacheSizes Daemon.Daemon.DefaultCheckerCacheSizeFactor
+
+        let warm = Daemon.Daemon.createCheckerWithCacheSizes sizes
+        let hasher = CheckCache.FileContentHasher()
+        let framework = frameworkOptions warm dir
+        let virtualRoot = Path.Combine(dir, "virtual")
+        let a = session framework virtualRoot (Path.Combine(dir, "a")) [ external ]
+        let b = session framework virtualRoot (Path.Combine(dir, "b")) [ external ]
+
+        let units checker =
+            unitIn false checker hasher a "Unquote", unitIn false checker hasher b "Unquote"
+
+        let warmA, warmB = units warm
+        let freshA, freshB = units (Daemon.Daemon.createUnsharedChecker sizes)
+
+        test <@ obj.ReferenceEquals(warmA, warmB) @>
+        test <@ not (obj.ReferenceEquals(freshA, freshB)) @>
+        test <@ not (obj.ReferenceEquals(warmA, freshA)) @>)
+
 [<Fact>]
 let ``a checker never attached, or none, counts no bootstraps`` () =
     let unattached = FSharpChecker.Create(useTransparentCompiler = true)
