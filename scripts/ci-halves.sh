@@ -47,6 +47,7 @@
 #
 #   ci: SIGHUP       sent by pid P: <its command>
 #   ci: SIGHUP       sent by pid P, which had already exited
+#   ci: SIGHUP       sent by the kernel, as when …; the process exiting was pid P: <its command>
 #   ci: SIGHUP       relayed by pid M: <mise's command> — signalled alone, by a process the gate cannot see
 #   ci: SIGHUP       sender not recorded: no process group the gate watches was signalled
 #
@@ -56,8 +57,8 @@
 # run's. The counts come from verdict.json, not from screen-scraping confirm's output.
 #
 # The SIGHUP line (FSHW-41): mise runs this script in a process group of its own and passes a
-# SIGHUP it receives on to that whole group, so the signal ends the integration half and this
-# script together. Two gates died so, after a finished confirm, and the log named no failing
+# SIGHUP it receives on to that whole group, and this script passes it on to the running half, so
+# the signal ends both. Two gates died so, after a finished confirm, and the log named no failing
 # step. The script therefore outlives a SIGHUP long enough to print its summary. One that comes
 # before the confirm half has ended starts no integration half, which nobody waits for: the
 # script names the sender and ends by SIGHUP. Later, a half that completes anyway keeps its own result, and so does one whose
@@ -71,6 +72,14 @@
 # whatever is sent to that group, so it sees the sender mise was signalled by. A SIGHUP sent to
 # mise's pid alone reaches only mise, which does not say who sent it: the line then names the
 # relay and says so.
+#
+# Each half runs in a session of its own (FSHW-144), because the kernel itself hung gates up. When
+# a process group's last member with a parent in another group of the same session goes, and a
+# member is stopped, the kernel sends SIGHUP to the whole group. A gate runs in launchd's session,
+# where macOS counts the exit of every orphan launchd adopted as such a loss, and .NET's
+# Kill(entireProcessTree) stops each process before it kills it. In a session of its own a half
+# starts with no such member to lose, and nothing it stops is in the gate's group. A signal sent
+# to the gate's group no longer reaches a half, so this script passes on HUP, INT and TERM.
 #
 # The SIGHUP line goes to stdout, with the rest of the summary, and to stderr (FSHW-98): the
 # factory's merge queue joins a gate's stdout and then its stderr and quotes the last 15 lines, so
@@ -98,16 +107,94 @@ recorders=
 trap 'kill $recorders 2>/dev/null; rm -rf "$scratch"' EXIT
 
 # A trapped signal is back at its default in the halves' own processes.
+half=
+launching=0
 hung_up=0
-trap 'hung_up=1' HUP
+stopped_by=
+interrupted=0
 
-# How long the gate waits for a recorder to say `ready`, and for the recorders to end once told to.
-recorder_seconds=5
+# Pass signal $1 on to the running half: to its process group, or to its pid when it has not made
+# the group yet. The file is for a half still starting: a shell just forked can lose the signal, so
+# the half looks there before it becomes its command.
+pass_on() {
+  echo "$1" >"$scratch/signalled"
+  [ -n "$half" ] || return 0
+  kill -"$1" -- "-$half" 2>/dev/null || kill -"$1" "$half" 2>/dev/null
+}
+
+end_by() {
+  trap - "$1"
+  kill -"$1" $$
+}
+
+on_hup() {
+  hung_up=1
+  interrupted=1
+  pass_on HUP
+}
+
+# INT or TERM ends this script by the same signal, once a running half has gone.
+on_stop() {
+  stopped_by=$1
+  interrupted=1
+  if [ -n "$half" ] || [ "$launching" -eq 1 ]; then pass_on "$1"; else end_by "$1"; fi
+}
+
+trap on_hup HUP
+
+# How long the gate waits for a recorder to say `ready`, and for its helpers to end once told to.
+helper_seconds=5
 
 # The recorders' stop pipe. A recorder inherits it as its stdin and never opens it, and this script
 # holds it open for reading too, so a stop written before a recorder looks is still there for it.
 mkfifo "$scratch/stop"
 exec 9<>"$scratch/stop"
+
+# The exit status of child $1. A trapped signal ends bash's `wait` early with a status of its own,
+# so an interrupted wait is repeated; 127 then means the first one had the child's status already.
+wait_for() {
+  local rc again
+  interrupted=0
+  wait "$1"
+  rc=$?
+  while [ "$interrupted" -eq 1 ]; do
+    interrupted=0
+    wait "$1" 2>/dev/null
+    again=$?
+    [ "$again" -eq 127 ] || rc=$again
+  done
+  return "$rc"
+}
+
+# Wait for helper processes that are about to end, and kill those still there after the bound, so
+# that none can keep the gate from ending.
+settle() {
+  local deadline=$((SECONDS + helper_seconds))
+  while kill -0 "$@" 2>/dev/null && [ "$SECONDS" -le "$deadline" ]; do sleep 0.02; done
+  kill -KILL "$@" 2>/dev/null
+  wait "$@" 2>/dev/null
+}
+
+# Run command $1 in a session of its own; its exit status is the function's. A shell without job
+# control starts a background job with INT and QUIT ignored, so perl restores them.
+run_half() {
+  local rc
+  launching=1
+  /usr/bin/perl -MPOSIX=setsid -e '
+    $SIG{INT} = $SIG{QUIT} = "DEFAULT";
+    setsid() != -1 or die "ci-halves: setsid: $!\n";
+    if (open(my $signalled, "<", $ARGV[1])) { chomp(my $name = <$signalled>); kill $name, $$; }
+    exec "bash", "-c", $ARGV[0] or die "ci-halves: bash: $!\n"' "$1" "$scratch/signalled" </dev/null 9>&- &
+  half=$!
+  launching=0
+  # A signal that came before the line above had no half to go to.
+  if [ -n "$stopped_by" ]; then pass_on "$stopped_by"; elif [ "$hung_up" -eq 1 ]; then pass_on HUP; fi
+  wait_for "$half"
+  rc=$?
+  half=
+  if [ -n "$stopped_by" ]; then end_by "$stopped_by"; fi
+  return "$rc"
+}
 
 # Start a recorder in process group $1, writing to $2, and wait until it is listening. The read
 # ends at once when the recorder could not start, and the gate runs without it. Each recorder has
@@ -123,7 +210,7 @@ record_sighup() {
   exec 8<>"$2.ready" 7<"$2.ready"
   perl "$(dirname "$0")/record-sighup.pl" "$1" "$2" <&9 >&8 2>/dev/null 7<&- 8>&- 9>&- &
   exec 8>&-
-  if read -r -t "$recorder_seconds" _ <&7; then
+  if read -r -t "$helper_seconds" _ <&7; then
     recorders="$recorders $!"
   else
     kill -KILL $! 2>/dev/null
@@ -143,16 +230,19 @@ if [ -n "$relay_group" ] && [ "$relay_group" != "$own_group" ]; then
   record_sighup "$relay_group" "$scratch/relay"
 fi
 
+# Only now, so that no recorder's shell inherits these traps. Until here an INT or TERM ends the
+# script at once, which leaves no half running.
+trap 'on_stop INT' INT
+trap 'on_stop TERM' TERM
+
 # End the recorders and wait for what they record, a lookup in progress included. Through a pipe,
 # never a signal (FSHW-143): macOS keeps one sender per process, so a SIGTERM sent while a recorder
 # still has the SIGHUP to handle makes this script the SIGHUP's sender. One line stops them all,
-# since none reads it. One still there after the bound is killed, so that the gate always ends.
+# since none reads it.
 stop_recorders() {
-  local deadline=$((SECONDS + recorder_seconds))
+  [ -n "$recorders" ] || return 0
   echo stop >&9
-  while kill -0 $recorders 2>/dev/null && [ "$SECONDS" -le "$deadline" ]; do sleep 0.02; done
-  kill -KILL $recorders 2>/dev/null
-  wait $recorders 2>/dev/null
+  settle $recorders
   recorders=
 }
 
@@ -177,17 +267,12 @@ report_sighup() {
   echo "$line" >&2
 }
 
-end_by_sighup() {
-  trap - HUP
-  kill -HUP $$
-}
-
 # Before the integration half: a hung-up gate names the sender and stops here.
 stop_if_hung_up() {
   if [ "$hung_up" -eq 1 ]; then
     echo
     report_sighup
-    end_by_sighup
+    end_by HUP
   fi
 }
 
@@ -217,17 +302,29 @@ fi
 
 stop_if_hung_up
 started=$(date -u +%s)
-bash -c "$confirm_cmd"
+run_half "$confirm_cmd"
 confirm_rc=$?
 stop_if_hung_up
 
 output=$scratch/integration
-# The status is read from $? under pipefail, never PIPESTATUS: bash restores $? after a trap runs
-# but leaves PIPESTATUS the trap's own, so a half the SIGHUP ended would read as exit 0.
-set -o pipefail
-bash -c "$integration_cmd" 2>&1 | tee "$output"
+# `tee` ignores the signals this script passes on, so the half's last lines reach the log.
+# Both ends are open before `tee` starts: opening one end waits for the other, and a signal that
+# interrupted this script's open would leave `tee` waiting in its own for ever.
+mkfifo "$scratch/integration.pipe"
+exec 6<>"$scratch/integration.pipe" 5<"$scratch/integration.pipe"
+# A bare `exec` closes the ends: on `exec tee` itself bash 3.2 would leave `tee` a saved copy of the
+# writing end, and it would never see the pipe close.
+(
+  trap '' HUP INT TERM
+  exec <&5 5<&- 6>&- 9>&-
+  exec tee "$output"
+) &
+tee_pid=$!
+exec 5<&-
+run_half "$integration_cmd" >&6 2>&1 6>&-
 integration_rc=$?
-set +o pipefail
+exec 6>&-
+settle "$tee_pid"
 
 failed_suffix() {
   if [ "$1" -ne 0 ]; then printf ' — FAILED (exit %s)' "$1"; fi
@@ -298,7 +395,7 @@ if [ "$hung_up" -eq 1 ]; then report_sighup; fi
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_ok" -eq 1 ]; then exit 0; fi
 if [ "$confirm_rc" -ne 0 ]; then exit "$confirm_rc"; fi
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_hung_up" -eq 1 ]; then
-  end_by_sighup
+  end_by HUP
 fi
 if [ "$integration_rc" -ne 0 ]; then exit "$integration_rc"; fi
 exit 1
