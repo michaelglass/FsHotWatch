@@ -155,14 +155,7 @@ let ``FileChecked analyzes its existing FCS payload without re-entering the chec
 
 [<Fact(Timeout = 15000)>]
 let ``hasFcsErrors returns false for ParseOnly`` () =
-    test
-        <@
-            not (
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    FsHotWatch.FcsSuppression.Suppression.none
-                    (fixtureParseOnly ())
-            )
-        @>
+    test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty (fixtureParseOnly ())) @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``hasFcsErrors returns true for source with type error`` () =
@@ -177,12 +170,7 @@ let x : int = "not an int"
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty result)
-                    result.CheckResults
-            @>)
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``hasFcsErrors returns false for clean source`` () =
@@ -197,14 +185,7 @@ let answer = 42
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty result)
-                        result.CheckResults
-                )
-            @>)
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``hasFcsErrors returns false for warning-only source`` () =
@@ -237,21 +218,13 @@ let f x =
                 |> Array.forall (fun d -> d.Severity <> FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error)
             @>
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty result)
-                        result.CheckResults
-                )
-            @>)
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults) @>)
 
 // =============================================================================
-// `hasFcsErrors` must apply the same suppression filter (`FcsSuppression`: per-file
-// #nowarn for promoted warnings, plus FcsSuppressedCodes) that `Daemon.reportFcsDiagnostics` applies to the user-visible
-// error stream. Without it the gate trips on codes the user has already silenced — e.g.
-// FS1182 promoted to Error by `<TreatWarningsAsErrors>` alongside `#nowarn` — killing
-// cache replay across daemon restarts on cold scans.
+// `hasFcsErrors` must apply the same suppression filter (`FcsSuppression`: the host's
+// FcsSuppressedCodes) that `Daemon.reportFcsDiagnostics` applies to the user-visible
+// error stream. Without it the gate trips on codes the operator has already silenced,
+// killing cache replay across daemon restarts on cold scans.
 // =============================================================================
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -270,7 +243,7 @@ let x : int = "not-an-int"
 
         // FCS reports FS0001 at Error severity whatever the #nowarn says, and so does the real
         // compiler: #nowarn silences warnings, and nothing promotes code 1 here. A promoted
-        // warning under #nowarn is the case the filter drops (`FcsSuppressionTests`).
+        // warning under #nowarn is one FCS leaves out itself (`FcsSuppressionTests`).
         let hasErrorDiagnostic =
             match result.CheckResults with
             | FullCheck(_, cr) ->
@@ -283,12 +256,7 @@ let x : int = "not-an-int"
 
         test <@ hasErrorDiagnostic @>
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty result)
-                    result.CheckResults
-            @>)
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``hasFcsErrors respects configured FcsSuppressedCodes`` () =
@@ -313,14 +281,7 @@ let x : int = "not-an-int"
 
         test <@ hasErrorDiagnostic @>
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression (Set.singleton 1) result)
-                        result.CheckResults
-                )
-            @>)
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors (Set.singleton 1) result.CheckResults) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``hasFcsErrors still trips on real error not covered by suppression`` () =
@@ -337,20 +298,10 @@ let x : int = "not-an-int"
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty result)
-                    result.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults @>
 
         // Suppressing an unrelated code must NOT mask the real FS0001.
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression (Set.singleton 9999) result)
-                    result.CheckResults
-            @>)
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors (Set.singleton 9999) result.CheckResults @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``FileChecked with FCS errors persists symbols to DB and stamps sidecar dirty`` () =
@@ -407,12 +358,7 @@ let badTypeUse : int = "not-an-int"
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
         // Sanity: the result really is poisoned.
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty result)
-                    result.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults @>
 
         host.EmitFileChecked(stampFixture result)
         waitForPluginTerminal host "test-prune" 10.0
@@ -464,12 +410,7 @@ let ``a changed file FCS reported errors for is named in test-scope as not selec
 
         let dirty = check "module Broken\nlet badTypeUse : int = \"not-an-int\"\n"
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty dirty)
-                    dirty.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty dirty.CheckResults @>
 
         // Nothing is withheld before the dirty check arrives, and the reply says so.
         test <@ notSelected () = Some [] @>
@@ -529,14 +470,7 @@ let cleanTest () = ()
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty result)
-                        result.CheckResults
-                )
-            @>
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults) @>
 
         emitBuildAndWaitTerminal host
 
@@ -721,12 +655,7 @@ let badTypeUse : int = "wrong-type"
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None (broken)")
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty brokenResult)
-                    brokenResult.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty brokenResult.CheckResults @>
 
         let host2 = createModelHost checker tmpDir
         let handler2 = create dbPath tmpDir (Some testConfigs) None None None None []
@@ -833,14 +762,7 @@ let phaseBTest () = ()
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
         // Sanity: this is a clean check.
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty result)
-                        result.CheckResults
-                )
-            @>
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults) @>
 
         emitBuildAndWaitTerminal host
 
@@ -938,14 +860,7 @@ let ``Item 3: pre-BuildCompleted clean FileChecked → sidecar stays dirty`` () 
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty result)
-                        result.CheckResults
-                )
-            @>
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty result.CheckResults) @>
 
         // Deliberately NOT emitBuildAndWaitTerminal first.
         host.EmitFileChecked(stampFixture result)
@@ -1051,12 +966,7 @@ let bad : int = "not-an-int"
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile None (dirty)")
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty dirtyResult)
-                    dirtyResult.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty dirtyResult.CheckResults @>
 
         emitFileAndQuiesce host dirtyResult
 
@@ -1075,14 +985,7 @@ let bad : int = "not-an-int"
             |> Async.RunSynchronously
             |> Option.defaultWith (fun () -> failwith "CheckFile None (clean)")
 
-        test
-            <@
-                not (
-                    FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                        (FileCheckResult.suppression Set.empty cleanResult)
-                        cleanResult.CheckResults
-                )
-            @>
+        test <@ not (FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty cleanResult.CheckResults) @>
 
         emitFileAndQuiesce host cleanResult
 
@@ -2442,12 +2345,7 @@ let ``a change made in a check FCS reported errors for is still selected once th
         // One edit changes `answer` AND breaks the file elsewhere.
         let dirty = check "module Lib\nlet answer () = 2\nlet bad : int = \"x\"\n"
 
-        test
-            <@
-                FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors
-                    (FileCheckResult.suppression Set.empty dirty)
-                    dirty.CheckResults
-            @>
+        test <@ FsHotWatch.TestPrune.IndexMaintenance.hasFcsErrors Set.empty dirty.CheckResults @>
 
         emitFileAndQuiesce host dirty
         emitBatchAndQuiesce host [ Path.Combine(tmpDir, "Lib.fsx") ]

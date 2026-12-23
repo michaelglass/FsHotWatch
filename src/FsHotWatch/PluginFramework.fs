@@ -347,10 +347,11 @@ type PluginCtx<'Msg> =
         /// the claim.
         SlotHolder: string -> SlotHolder
         /// Caller-configured FCS warning codes the host has been told to
-        /// treat as noise. Plugins must merge this with per-file `#nowarn`
-        /// directives (`FcsSuppression`) before any
+        /// treat as noise. Plugins must leave these codes out
+        /// (`FcsSuppression.blockingErrors`) before any
         /// gate or report decision so the user-visible error stream and any
-        /// cache-poisoning gates agree on what counts as an error.
+        /// cache-poisoning gates agree on what counts as an error. A file's own
+        /// `#nowarn` needs nothing here: FCS has already applied it.
         FcsSuppressedCodes: Set<int>
         /// Declare that this fold is entering ONE long unit of work that will finish no
         /// plugin event while it runs — a first-run impact attribution over a cold

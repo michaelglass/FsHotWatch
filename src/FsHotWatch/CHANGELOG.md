@@ -17,6 +17,15 @@
   reason: A task was canceled.` (FSHW-129).
 - feat!: `DaemonRpcConfig` gains `Stopping: unit -> DaemonStop.StopCause option`, why the daemon is stopping once its run
   has been cancelled (FSHW-129).
+- fix: fshw no longer reads a file's `#nowarn` itself; what FCS reports is held against the file (FSHW-2). Our FCS
+  applies the directives on a warm checker (dotnet/fsharp#20978), and fshw's own reading was wrong in three cases, each
+  of which can turn a green check red, as the real compiler does: a genuine error under `--warnaserror+` whose code the
+  file names in `#nowarn`, a code turned back on with `#warnon`, and a `#nowarn` quoted inside a string. The `FCS FAULT`
+  log lines and the second check on a fresh checker are gone. **One-time re-key:** `CheckRecordSchema` is now
+  `fshw-check-semantics-v8`, since an earlier record left such a code out.
+- feat!: `FcsSuppression.blockingErrors` takes the host's suppressed codes (`Set<int>`). `parseNowarnCodes`,
+  `promotedBy`, `Suppression`, `FcsDiagnosticFilter.nowarnFaultCodes`, `FileCheckResult.suppression`,
+  `ownSuppression` and `ownDiagnostics`, and `CheckPipeline`'s `freshChecker` argument are removed (FSHW-2).
 
 ## 0.10.0-alpha.135 - 2026-12-22
 

@@ -48,11 +48,11 @@ open FsHotWatch.TestPrune.PluginCommands
 /// Count of Error-severity diagnostics not suppressed (`FcsSuppression.blockingErrors`) —
 /// used only for the skip-log message so operators have a number to correlate against the
 /// FCS-error stream. `hasFcsErrors` is defined by it, so the count matches the gate.
-let internal fcsErrorCount (suppression: Suppression) (state: FileCheckState) : int =
+let internal fcsErrorCount (suppressedCodes: Set<int>) (state: FileCheckState) : int =
     match state with
-    | FullCheck(_, cr) -> (blockingErrors suppression cr.Diagnostics).Length
+    | FullCheck(_, cr) -> (blockingErrors suppressedCodes cr.Diagnostics).Length
     // The diagnostics the filed check reported (ADR-059 §17).
-    | Replayed outputs -> (blockingErrors suppression (FileCheckResult.diagnosticsOfOutputs outputs)).Length
+    | Replayed outputs -> (blockingErrors suppressedCodes (FileCheckResult.diagnosticsOfOutputs outputs)).Length
     | ParseOnly _ -> 0
 
 /// FCS cache-poisoning gate. A `FileChecked` whose FCS result reports any
@@ -63,14 +63,13 @@ let internal fcsErrorCount (suppression: Suppression) (state: FileCheckState) : 
 /// are handled identically — both hold the prior DB row. `ParseOnly` (check aborted)
 /// counts as "no observable errors".
 ///
-/// `suppression` (`FileCheckResult.suppression`) is applied by
+/// `suppressedCodes` (the host's `FcsSuppressedCodes`) is applied by
 /// `FcsSuppression.blockingErrors`, so the gate applies the same filter as the
-/// user-visible error stream in `Daemon.reportFcsDiagnostics` and the analysis evidence. Without that symmetry the
-/// gate trips on codes the user has already silenced (e.g. FS1182 promoted to Error by
-/// `<TreatWarningsAsErrors>` but suppressed via `#nowarn "1182"`), killing cache-replay
-/// across daemon restarts on every cold scan.
-let internal hasFcsErrors (suppression: Suppression) (state: FileCheckState) : bool =
-    fcsErrorCount suppression state > 0
+/// user-visible error stream in `Daemon.reportFcsDiagnostics` and the analysis evidence.
+/// Without that symmetry the gate trips on codes the operator has already silenced, killing
+/// cache-replay across daemon restarts on every cold scan.
+let internal hasFcsErrors (suppressedCodes: Set<int>) (state: FileCheckState) : bool =
+    fcsErrorCount suppressedCodes state > 0
 
 /// The label the test-impact DB write declares over itself: how much it writes and where,
 /// so a wait or wedge line names the database rather than the plugin alone.

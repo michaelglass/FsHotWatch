@@ -15,7 +15,6 @@ open FsHotWatch.CheckPipeline
 open FsHotWatch.ErrorLedger
 open FsHotWatch.Events
 open FsHotWatch.FcsDiagnosticFilter
-open FsHotWatch.FcsSuppression
 open FsHotWatch.Ipc
 open FsHotWatch.Logging
 open FsHotWatch.Plugin
@@ -44,17 +43,14 @@ let internal mapFcsSeverity =
 /// `FcsDiagnosticClass.SelfIncompatible` carries a `SelfIncompatibleDiagnostic`
 /// and there is no function anywhere that produces an `ErrorEntry` from one.
 let internal classifyFcsDiagnostics
-    (suppression: Suppression)
+    (suppressedCodes: Set<int>)
     (diagnostics: FSharp.Compiler.Diagnostics.FSharpDiagnostic[])
     : ErrorEntry list * FcsDiagnosticFilter.SelfIncompatibleDiagnostic list =
     let classified =
         diagnostics
         |> Array.map (fun d ->
             classifyDiagnostic
-                (Suppression.silences
-                    suppression
-                    (d.Severity = FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error)
-                    d.ErrorNumber)
+                (suppressedCodes.Contains d.ErrorNumber)
                 d.Message
                 (mapFcsSeverity d.Severity)
                 d.StartLine
@@ -97,12 +93,13 @@ type internal FcsLedgerWrites =
 /// `FcsDiagnosticFilter.suspectCheckEntries` for why at its own severity, and never
 /// as `Info`), so `Findings` is empty for it.
 let internal fcsLedgerWrites
-    (suppression: Suppression)
+    (suppressedCodes: Set<int>)
     (toReal: string -> string)
     (project: string)
     (diagnostics: FSharp.Compiler.Diagnostics.FSharpDiagnostic[])
     : FcsLedgerWrites =
-    let reportable, selfIncompatible = classifyFcsDiagnostics suppression diagnostics
+    let reportable, selfIncompatible =
+        classifyFcsDiagnostics suppressedCodes diagnostics
 
     // Checked under a virtual root, or against a reference read from the import store,
     // a diagnostic can name a path in its text: the reader gets the worktree's
@@ -152,12 +149,11 @@ let private reportFcsDiagnostics (suppressedCodes: Set<int>) (host: PluginHost) 
     match FileCheckResult.diagnostics checkResult with
     | None -> ()
     | Some diagnostics ->
-        // Merge global suppressed codes with per-file #nowarn directives.
-        // Workaround for https://github.com/dotnet/fsharp/issues/9796.
-        // Shared with TestPrunePlugin's `hasFcsErrors` cache-poisoning gate and
-        // the analysis evidence a receipt is graded from, through `FcsSuppression`,
-        // so the user-visible diagnostic stream, the gate and the receipt agree on
-        // which codes are noise.
+        // Only the host's configured codes are silenced here; the file's own `#nowarn` is
+        // the compiler's to apply. TestPrunePlugin's `hasFcsErrors` cache-poisoning gate and
+        // the analysis evidence a receipt is graded from (`FcsSuppression`) silence the same
+        // codes, so the user-visible diagnostic stream, the gate and the receipt agree on
+        // which are noise.
         //
         // The self-incompatible guard is deliberately NOT shared with that gate.
         // The gate's job is to REFUSE to trust a check that looks wrong, and a
@@ -168,12 +164,11 @@ let private reportFcsDiagnostics (suppressedCodes: Set<int>) (host: PluginHost) 
         // matters more now than when it was written — with the cause unknown,
         // this guard is the only thing between those diagnostics and a red gate,
         // so the conservative side must stay conservative.
-        let suppression = FileCheckResult.suppression suppressedCodes checkResult
         let fileName = AbsFilePath.value checkResult.File
         let project = Path.GetFileName checkResult.ProjectOptions.ProjectFileName
 
         let writes =
-            fcsLedgerWrites suppression (FileCheckResult.textToReal checkResult) project diagnostics
+            fcsLedgerWrites suppressedCodes (FileCheckResult.textToReal checkResult) project diagnostics
 
         // A self-incompatible diagnostic still here is a fault in THIS process. The
         // check that produced it may have been re-checked once in `CheckPipeline`, or
@@ -5931,18 +5926,6 @@ module Daemon =
     let internal optionsRecordsLoader (repoRoot: string) (portable: OptionsPortable.Mode) : IWorkspaceLoader =
         optionsRecordsLoaderOver id (OutcomeStore.openFor repoRoot (Logging.info "options-records")) repoRoot portable
 
-    /// A checker for one answer the warm checker faulted on: a code its file's own `#nowarn`
-    /// silences (AUTOMATION-1664, `CheckPipeline`'s `freshChecker`). Built per such answer
-    /// and dropped after it, so nothing the warm checker learned reaches it; with the
-    /// daemon's own settings that change what a check reports.
-    let internal freshCheckerForFault () =
-        FSharpChecker.Create(
-            keepAssemblyContents = true,
-            keepAllBackgroundResolutions = false,
-            parallelReferenceResolution = true,
-            useTransparentCompiler = true
-        )
-
     let private constructDaemon
         (processRegistry: ProcessRegistry.Registry)
         (checker: FSharpChecker)
@@ -6081,7 +6064,6 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        freshChecker = freshCheckerForFault,
                         ?checkRecords = checkRecordStore
                     )
                 | Some b, None ->
@@ -6093,7 +6075,6 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        freshChecker = freshCheckerForFault,
                         ?checkRecords = checkRecordStore
                     )
                 | _ ->
@@ -6104,7 +6085,6 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        freshChecker = freshCheckerForFault,
                         ?checkRecords = checkRecordStore
                     )
 

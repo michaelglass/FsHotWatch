@@ -522,18 +522,8 @@ let ``a signature change in a referenced project re-checks its dependents, and a
 let ``a #nowarn file a change batch re-checks leaves no refusal in the analysis receipt or the ledger`` () =
     // App is built with --warnaserror+ and Use.fs silences FS0057 with #nowarn. Before
     // dotnet/fsharp#20978 a warm checker reported the code anyway on a change batch's
-    // re-check, at Error severity. Our FCS carries that fix (docs/upstream-fcs.md), so the
-    // warm checker's own answer, read before `FcsSuppression` leaves anything out of it,
-    // must be clean.
-    // Installed before the daemon exists, so its workers log here too.
-    let lines = System.Collections.Concurrent.ConcurrentQueue<string>()
-
-    use _ =
-        Logging.installSink
-            { Write = lines.Enqueue
-              Level = Logging.LogLevel.Debug
-              File = None }
-
+    // re-check, at Error severity. Our FCS carries that fix (docs/upstream-fcs.md), and fshw
+    // filters no `#nowarn`ed code itself, so the warm checker's own answer must be clean.
     withFixtureOf (inMemoryCache ()) [ "--warnaserror+" ] "batch-nowarn-receipt" (fun fixture ->
         File.WriteAllText(fixture.Late, "module Late\n[<Experimental(\"try\")>]\nlet tripled = Middle.doubled * 3\n")
 
@@ -585,14 +575,19 @@ let ``a #nowarn file a change batch re-checks leaves no refusal in the analysis 
 
         Assert.True(batch.ContainsKey "Use.fs", $"the batch must re-check Use: %A{batch}")
 
-        // `batch` counts the errors FCS reported. The pipeline answers a code the file's
-        // #nowarn silences by logging a fault and checking again on a fresh checker
-        // (AUTOMATION-1664), so only with no fault logged is that count the warm checker's.
-        Assert.Empty(lines |> Seq.filter _.Contains("FCS FAULT"))
+        // `batch` counts the errors FCS reported.
         Assert.Equal(0, batch["Use.fs"])
 
         Assert.Empty(refusalsFor fixture.Use)
-        Assert.Empty(ledgerFor fixture.Use))
+        Assert.Empty(ledgerFor fixture.Use)
+
+        // Positive control: without the directive the same re-check reports FS0057, so the
+        // empty answers above are the directive's doing.
+        let unsilenced =
+            changeBatchAfter fixture "nowarn removed" fixture.Use "module Use\nlet total : int = Late.tripled + 1\n"
+
+        Assert.True(unsilenced["Use.fs"] > 0, $"FS0057 must be reported: %A{unsilenced}")
+        Assert.NotEmpty(ledgerFor fixture.Use))
 
 [<Fact(Timeout = 300000)>]
 let ``a rescan starts no check unless a file's own inputs moved`` () =

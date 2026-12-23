@@ -395,10 +395,6 @@ let private declarationsOf (results: FSharp.Compiler.CodeAnalysis.FSharpCheckFil
 
 /// The text `ofResult` hashes, or None when the file has no signature of its own.
 ///
-/// "With errors" means errors the file's own `#nowarn` leaves (`FileCheckResult.ownDiagnostics`):
-/// a warm checker reports a `#nowarn`ed code a cold one does not (AUTOMATION-1664), and the
-/// signature must not depend on which checker answered.
-///
 /// Rendered with the checkout root replaced by `PathToken.Token` wherever it stands as a whole
 /// path prefix (`PathToken.tokenize`, the rule portable records are named by), after
 /// any virtual path is made real (`FileCheckResult.textToReal`). An attribute whose
@@ -416,7 +412,7 @@ let signatureText (repoRoot: string option) (result: FileCheckResult) : string o
         // describe has no signature, so its content stands in.
         try
             let hasErrors =
-                FileCheckResult.ownDiagnostics result results.Diagnostics
+                results.Diagnostics
                 |> Array.exists (fun d -> d.Severity = FSharpDiagnosticSeverity.Error)
 
             if hasErrors then
