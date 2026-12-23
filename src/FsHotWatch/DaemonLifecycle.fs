@@ -40,6 +40,8 @@ type ExitReason =
     | Signalled of DaemonStop.DaemonSignal
     /// A plugin stopped making progress past its bound and the daemon restarted itself.
     | Wedged
+    /// Its footprint stayed above the memory cap and the daemon stopped itself (FSHW-147).
+    | MemoryCap
     /// The repository root it served was deleted.
     | RootVanished
     /// Its run was cancelled by something that named no cause: a repository host ending
@@ -57,6 +59,7 @@ module ExitReason =
         | DaemonStop.IdleExit window -> ExitReason.IdleExit window
         | DaemonStop.RootVanished -> ExitReason.RootVanished
         | DaemonStop.Wedged _ -> ExitReason.Wedged
+        | DaemonStop.MemoryCap _ -> ExitReason.MemoryCap
         | DaemonStop.Cancelled -> ExitReason.Cancelled
 
     /// The reason's token on the wire.
@@ -69,6 +72,7 @@ module ExitReason =
         | ExitReason.StopRequested -> "stop-requested"
         | ExitReason.Signalled _ -> "signal"
         | ExitReason.Wedged -> "wedged"
+        | ExitReason.MemoryCap -> "memory-cap"
         | ExitReason.RootVanished -> "root-vanished"
         | ExitReason.Cancelled -> "cancelled"
 
@@ -91,6 +95,7 @@ module ExitReason =
         | ExitReason.BinaryChanged
         | ExitReason.StopRequested
         | ExitReason.Wedged
+        | ExitReason.MemoryCap
         | ExitReason.RootVanished
         | ExitReason.Cancelled -> ()
 
@@ -118,6 +123,7 @@ module ExitReason =
             | null -> None
             | name -> signalOf (name.GetValue<string>()) |> Option.map ExitReason.Signalled
         | "wedged" -> Some ExitReason.Wedged
+        | "memory-cap" -> Some ExitReason.MemoryCap
         | "root-vanished" -> Some ExitReason.RootVanished
         | "cancelled" -> Some ExitReason.Cancelled
         | _ -> None

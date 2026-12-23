@@ -146,6 +146,7 @@ let ``Watchdog heartbeat carries the GC pause accrued since the previous heartbe
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> pause.Value),
             resources = (fun () -> steadyResources)
@@ -184,6 +185,7 @@ let ``Watchdog heartbeat carries load, heap and the collections since the previo
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> TimeSpan.Zero),
             resources = (fun () -> reading.Value)
@@ -270,6 +272,7 @@ let ``Watchdog tracks the in-flight op via Begin and clears via End`` () =
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -293,6 +296,7 @@ let ``Watchdog WedgeReport fires once the injected clock crosses threshold`` () 
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(50.0)
         )
 
@@ -319,6 +323,7 @@ let ``Watchdog timer emits the structured overrun record exactly once for a stuc
             heartbeatEvery = TimeSpan.FromHours(1.0), // suppress heartbeat noise here
             now = (fun () -> clock.Value),
             log = logged.Add,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0)
         )
 
@@ -352,6 +357,7 @@ let ``Watchdog re-arms the overrun record for a new op after End`` () =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = logged.Add,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0)
         )
 
@@ -385,6 +391,7 @@ let ``Watchdog does not emit overrun for an op that ends before threshold`` () =
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = logged.Add,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0)
         )
 
@@ -416,6 +423,7 @@ let ``a wedged op stays visible when a concurrent op begins and ends over it`` (
             heartbeatEvery = TimeSpan.FromHours(1.0),
             now = (fun () -> clock.Value),
             log = ignore,
+            stopForMemory = ignore,
             tick = TimeSpan.FromHours(1.0) // no timer noise; we drive the clock
         )
 
@@ -562,6 +570,7 @@ let ``Watchdog does not refire the heap valve on a live set its collection canno
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> TimeSpan.Zero),
             resources = (fun () -> reading.Value),
@@ -607,6 +616,7 @@ let ``Watchdog fires the heap valve once, logs it loudly and reports it for stat
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> TimeSpan.Zero),
             resources = (fun () -> reading.Value),
@@ -709,6 +719,7 @@ let ``Watchdog logs a host suspension once, when the wall clock outruns the awak
                     reads.AddOrUpdate(reading.Wall, 1, fun _ n -> n + 1) |> ignore
                     reading.Wall),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             awake = awakeFromPin
         )
@@ -791,6 +802,7 @@ let ``Watchdog logs a host suspension once when a tick that read the clocks befo
                     pinned.Value <- reading
                     reading.Wall),
             log = logged.Enqueue,
+            stopForMemory = ignore,
             tick = TimeSpan.FromMilliseconds(20.0),
             awake = awake
         )
@@ -830,6 +842,7 @@ let private waitWatchdog (clock: DateTime ref) (logged: ResizeArray<string>) =
         heartbeatEvery = TimeSpan.FromHours(1.0),
         now = (fun () -> clock.Value),
         log = logged.Add,
+        stopForMemory = ignore,
         tick = TimeSpan.FromMilliseconds(20.0)
     )
 
@@ -914,7 +927,11 @@ let ``an op that is not a wait is still wedged by its age alone`` () =
 
 let private footprintPolicy: FootprintValvePolicy =
     { Bound = gib 16.0
+      Cap = gib 64.0
       Drain = TimeSpan.FromMinutes 2.0 }
+
+/// The policy of a 32 GB machine.
+let private laptopPolicy = { footprintPolicy with Cap = gib 32.0 }
 
 /// The incident: a 33 GB process whose heap read 6.67 GB.
 let private incident =
@@ -960,14 +977,60 @@ let ``memory outside the GC is not collected for again until the footprint regro
     test <@ step (holding 39.0 7.0) = FootprintValveStep.Hold @>
     test <@ step (holding 41.0 7.0) = FootprintValveStep.Fire(gib 41.0) @>
 
-/// Drives a `Watchdog` whose process holds 33 GB over a 6.67 GB heap: `drained` is its
-/// reading after the valve's collection. Returns the valve's log lines and how many times it
-/// collected, once the drain time is over.
-let private runIncident (drained: ResourceReading) : string list * int =
+/// The incident of 2026-12-23: 102 GB of footprint, 20 GB of it the GC's, on a 32 GB machine.
+let private overCap =
+    { holding 102.0 20.0 with
+        HeapBytes = gib 20.0 }
+
+let private breach: MemoryCapBreach =
+    { Footprint = gib 102.0
+      Heap = gib 20.0
+      Committed = gib 20.0
+      MemoryCap = gib 32.0 }
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``after memory was found outside the GC, a footprint over the cap stops the daemon`` () =
+    let step reading =
+        footprintValveStep laptopPolicy (FootprintValveState.OutsideGc(gib 102.0)) (t0.AddHours 1.0) reading
+
+    test <@ step overCap = FootprintValveStep.Stop breach @>
+    test <@ step (holding 31.0 7.0) = FootprintValveStep.Hold @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``over the cap the footprint valve fires even when the heap explains the footprint`` () =
+    let step footprint heap =
+        footprintValveStep
+            laptopPolicy
+            FootprintValveState.Armed
+            t0
+            { holding footprint heap with
+                HeapBytes = gib heap }
+
+    test <@ step 40.0 36.0 = FootprintValveStep.Fire(gib 40.0) @>
+    test <@ step 31.0 28.0 = FootprintValveStep.Hold @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the default cap is the memory the runtime sees, above the valve's bound`` () =
+    let policy = defaultFootprintValvePolicy ()
+    test <@ policy.Cap = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes @>
+    test <@ policy.Bound < policy.Cap @>
+
+/// What a driven `Watchdog` did: its valve and cap lines, how many times it collected, and the
+/// breaches it stopped the daemon for.
+[<NoComparison>]
+type private Driven =
+    { Lines: string list
+      Collections: int
+      Stops: MemoryCapBreach list }
+
+/// Drives a `Watchdog` whose process reads `found`, then `drained` from the valve's first
+/// collection on, through a firing, its drain time and two more heartbeats.
+let private drive (policy: FootprintValvePolicy) (found: ResourceReading) (drained: ResourceReading) : Driven =
     let logged = System.Collections.Concurrent.ConcurrentQueue<string>()
     let clock = ref t0
-    let reading = ref incident
-    let releases = ref 0
+    let reading = ref found
+    let collections = ref 0
+    let stops = System.Collections.Concurrent.ConcurrentQueue<MemoryCapBreach>()
 
     use _w =
         new Watchdog(
@@ -975,48 +1038,112 @@ let private runIncident (drained: ResourceReading) : string list * int =
             heartbeatEvery = TimeSpan.FromSeconds(30.0),
             now = (fun () -> clock.Value),
             log = logged.Enqueue,
+            stopForMemory = stops.Enqueue,
             tick = TimeSpan.FromMilliseconds(20.0),
             gcPauseTotal = (fun () -> TimeSpan.Zero),
             resources = (fun () -> reading.Value),
+            // Never the heap valve: it shares `collect`.
             heapValve =
-                { Threshold = gib 8.0
+                { Threshold = Int64.MaxValue
                   Quiet = TimeSpan.FromMinutes 2.0 },
-            footprintValve = footprintPolicy,
-            release =
+            footprintValve = policy,
+            collect =
                 (fun () ->
-                    Interlocked.Increment releases |> ignore
-                    reading.Value <- drained)
+                    Interlocked.Increment collections |> ignore
+                    reading.Value <- drained),
+            age = ignore
         )
 
-    let valveLines () =
-        logged |> Seq.filter (fun l -> l.StartsWith "FOOTPRINT VALVE") |> List.ofSeq
+    let count (prefix: string) =
+        logged |> Seq.filter (fun l -> l.StartsWith prefix) |> Seq.length
 
     clock.Value <- t0.AddSeconds 30.0
-    waitUntil (fun () -> (valveLines ()).Length = 1) 5000
+    waitUntil (fun () -> count "FOOTPRINT VALVE" = 1) 5000
     clock.Value <- t0.AddSeconds 150.0
-    waitUntil (fun () -> (valveLines ()).Length = 2) 5000
-    valveLines (), releases.Value
+    waitUntil (fun () -> count "FOOTPRINT VALVE" = 2) 5000
+
+    let lines () =
+        logged
+        |> Seq.filter (fun l -> l.StartsWith "FOOTPRINT VALVE" || l.StartsWith "MEMORY CAP")
+        |> List.ofSeq
+
+    // Ticks never overlap, so the second heartbeat from here shows the first one's step done.
+    let beats = count "heartbeat"
+    clock.Value <- t0.AddSeconds 180.0
+    waitUntil (fun () -> count "heartbeat" > beats) 5000
+    clock.Value <- t0.AddSeconds 210.0
+    waitUntil (fun () -> count "heartbeat" > beats + 1) 5000
+
+    { Lines = lines ()
+      Collections = collections.Value
+      Stops = List.ofSeq stops }
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a daemon with a small heap in a huge process says so and frees the memory`` () =
-    let lines, releases = runIncident (holding 7.0 6.8)
+    let driven = drive footprintPolicy incident (holding 7.0 6.8)
 
-    test <@ lines[0].Contains "holds 33.00 GB, above 16.00 GB, while its heap is 6.67 GB" @>
-    test <@ lines[1].Contains "33.00 GB -> 7.00 GB, memory freed" @>
-    test <@ releases = 1 @>
+    test <@ driven.Lines[0].Contains "holds 33.00 GB, above 16.00 GB, while its heap is 6.67 GB" @>
+    test <@ driven.Lines[1].Contains "33.00 GB -> 7.00 GB, memory freed" @>
+    test <@ driven.Collections = 1 @>
+    test <@ List.isEmpty driven.Stops @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a daemon whose memory cannot be freed says where it is`` () =
-    let outside, _ = runIncident (holding 32.0 7.0)
-    test <@ outside[1].Contains "outside the GC" && outside[1].Contains "passes 40.00 GB" @>
+    let outside = drive footprintPolicy incident (holding 32.0 7.0)
 
-    let reused, _ = runIncident (holding 32.0 31.0)
-    test <@ reused[1].Contains "allocating as fast as the memory is freed" @>
+    test
+        <@
+            outside.Lines[1].Contains "outside the GC"
+            && outside.Lines[1].Contains "passes 40.00 GB"
+        @>
+
+    let reused = drive footprintPolicy incident (holding 32.0 31.0)
+    test <@ reused.Lines[1].Contains "allocating as fast as the memory is freed" @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
-let ``releasingCollect collects often enough to age free regions out`` () =
-    let gen1, gen2 = GC.CollectionCount 1, GC.CollectionCount 2
-    releasingCollect ()
-    test <@ GC.CollectionCount 2 > gen2 @>
-    // The runtime keeps a free region for 20 collections; every gen2 counts as a gen1 too.
+let ``the valve logs the GC's figures from right after its first collection beside those from before`` () =
+    // Memory grew since the last collection: the footprint has it, the GC's figures do not.
+    let grown =
+        (drive footprintPolicy (holding 24.72 9.96) (holding 24.5 23.9)).Lines[0]
+
+    test <@ grown.Contains "holds 24.72 GB" && grown.Contains "(gc committed 9.96 GB)" @>
+    test <@ grown.Contains "read together: footprint 24.50 GB; heap 6.67 GB; gc committed 23.90 GB" @>
+
+    // Nothing allocated since: the figures from before the collection stand.
+    let steady = (drive footprintPolicy incident incident).Lines[0]
+    test <@ steady.Contains "holds 33.00 GB" && steady.Contains "(gc committed 32.50 GB)" @>
+    test <@ steady.Contains "read together: footprint 33.00 GB; heap 6.67 GB; gc committed 32.50 GB" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon still over the cap once the valve has settled is stopped, once`` () =
+    let outside = drive laptopPolicy overCap overCap
+    test <@ outside.Stops = [ breach ] @>
+    test <@ outside.Collections = 1 @>
+    test <@ outside.Lines.Length = 3 @>
+
+    test
+        <@
+            outside.Lines[1].Contains "outside the GC"
+            && outside.Lines[1].EndsWith "still above the memory cap"
+        @>
+
+    test <@ outside.Lines[2].StartsWith "MEMORY CAP: " @>
+
+    for figure in [ "102.00 GB"; "cap of 32.00 GB"; "heap 20.00 GB"; "gc committed 20.00 GB" ] do
+        test <@ outside.Lines[2].Contains figure @>
+
+    // A tenth was freed, and it is still over the cap.
+    let freed = drive laptopPolicy overCap (holding 60.0 20.0)
+    test <@ freed.Stops |> List.map _.Footprint = [ gib 60.0 ] @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon the valve brings under the cap is not stopped`` () =
+    let driven = drive laptopPolicy (holding 40.0 38.0) (holding 20.0 19.0)
+    test <@ List.isEmpty driven.Stops @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``ageFreeRegions collects often enough to age free regions out`` () =
+    let gen1 = GC.CollectionCount 1
+    ageFreeRegions ()
+    // The runtime keeps a free region for 20 collections.
     test <@ GC.CollectionCount 1 - gen1 > 20 @>

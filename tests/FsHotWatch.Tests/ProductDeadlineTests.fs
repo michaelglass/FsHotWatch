@@ -246,6 +246,7 @@ let ``an operation in flight across a sleep has not overrun`` () =
             heartbeatEvery = aDay,
             now = clock.WallNow,
             log = ignore,
+            stopForMemory = ignore,
             tick = aDay,
             awake = clock.AwakeNow
         )

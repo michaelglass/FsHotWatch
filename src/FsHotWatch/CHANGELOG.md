@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- fix: a daemon whose process footprint is above the memory the machine has (32 GB on a 32 GB machine), and still is once
+  the footprint valve has settled, stops itself, busy or not, and logs `MEMORY CAP` with its footprint, heap, `gc
+  committed` and the cap. One had grown to 102 GB: the valve only waited for it to grow by another quarter. A repository
+  host does the same for all its sessions (FSHW-147).
+- fix: `FOOTPRINT VALVE FIRED` also gives footprint, heap and `gc committed` read together right after the valve's first
+  collection. The figures it gave were from the collection before, so memory allocated since was in the footprint and in
+  neither GC figure (FSHW-147).
+- feat!: `Watchdog` takes `stopForMemory`, and `age` in place of `release`; `releasingCollect` is now `ageFreeRegions`,
+  without the full collection; `FootprintValvePolicy` gains `Cap`; `FootprintValveState.Stopping`,
+  `FootprintValveStep.Stop` and `MemoryCapBreach` are new. `DaemonRpcConfig` gains `StopForMemory`, `RepositoryIpc.serve`
+  a `stopForMemory` argument, `WorktreeSession` a `StopFor`, and `DaemonStop.StopCause`, `DaemonLifecycle.ExitReason` and
+  `HostLifecycle.StopReason` a `MemoryCap` case (FSHW-147).
 - fix: the one re-check of a suspect file asks the compiler, not the file's saved check record, and what the compiler
   answers replaces that record. The re-check used to drop the in-memory answer and then read the same record back, so
   one false type error reddened every later check of that tree, in this workspace and in its siblings (FSHW-142).

@@ -440,6 +440,21 @@ type HostRun =
     /// Something exists at the repository's virtual root, which must never exist.
     | VirtualRootExists of path: string
 
+/// Stop a host whose footprint stayed above the memory cap: its sessions first, each for that
+/// cause, so that every one of them tells its waiting clients; then the host itself.
+let internal stopForMemory
+    (registry: SessionRegistry)
+    (reason: StopReason ref)
+    (cts: CancellationTokenSource)
+    (breach: OperationWatchdog.MemoryCapBreach)
+    : unit =
+    reason.Value <- StopReason.MemoryCap
+
+    for session in registry.Sessions do
+        session.StopFor(DaemonStop.MemoryCap breach)
+
+    cts.Cancel()
+
 /// `runObserved`, reading the idle watch's time from `now`: a test moves it to cross the
 /// grace when it says, not when a loaded box gets there.
 let internal runObservedOn
@@ -492,7 +507,13 @@ let internal runObservedOn
                         // Started on this thread, so the endpoint accepts attaches before the host
                         // goes on (see `Daemon.RunWith`).
                         let serving =
-                            Async.StartImmediateAsTask(RepositoryIpc.serve settings.Control.Endpoint host.Handlers cts)
+                            Async.StartImmediateAsTask(
+                                RepositoryIpc.serve
+                                    settings.Control.Endpoint
+                                    host.Handlers
+                                    (stopForMemory registry reason cts)
+                                    cts
+                            )
 
                         // Idle exit: no session attached for the whole grace period.
                         let mutable idleSince = now ()

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a `check` whose daemon stops during its wait gives what stopped it, in its message and as the verdict's reason: a
+  daemon that stopped itself for its memory says so. The verdict used to say only `coverage could not be confirmed`
+  (FSHW-147).
 - fix: a `check` whose daemon stops during its wait recognises the stop from the daemon's reply, which now carries the
   stop's cause. That reply used to arrive as a bare `A task was canceled.` (FSHW-129).
 

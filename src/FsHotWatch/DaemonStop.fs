@@ -111,6 +111,9 @@ type StopCause =
     /// recovery message: the plugin, the wedge sentence and what it waited on
     /// (`PluginWedge.wedgeRecoveryMessage`), so the stop's record can name the wedge.
     | Wedged of recovery: string
+    /// The process footprint was above the memory cap after the footprint valve had settled
+    /// (`OperationWatchdog`).
+    | MemoryCap of OperationWatchdog.MemoryCapBreach
     /// A caller in this process stopped the daemon through `DaemonRpcConfig.RequestShutdown`,
     /// which names no client.
     | InProcessCaller
@@ -138,6 +141,7 @@ let describe (cause: StopCause) : string =
         $"idle exit, memory pressure shortened the %d{PressureShortening.fullMin shortening}min window to %d{PressureShortening.windowMin shortening}min"
     | RootVanished -> "the repository root vanished"
     | Wedged recovery -> $"a plugin wedged: %s{recovery}"
+    | MemoryCap breach -> $"memory cap reached: %s{OperationWatchdog.MemoryCapBreach.describe breach}"
     | InProcessCaller -> "an in-process caller (DaemonRpcConfig.RequestShutdown)"
     | Cancelled -> "run cancelled without a recorded cause"
 

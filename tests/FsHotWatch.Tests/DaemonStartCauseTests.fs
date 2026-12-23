@@ -185,6 +185,20 @@ let ``after a SIGTERM the next cold start names the signal`` () =
         test <@ cause = StartCause.After(ExitReason.Signalled DaemonStop.SigTerm) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``after a stop for memory a fresh daemon starts, and its cold start names the cap`` () =
+    withTempDir "start-after-memory-cap" (fun root ->
+        let breach: OperationWatchdog.MemoryCapBreach =
+            { Footprint = 102L <<< 30
+              Heap = 20L <<< 30
+              Committed = 20L <<< 30
+              MemoryCap = 32L <<< 30 }
+
+        let cause =
+            causeAfter root (fun served -> served.Daemon.Stop(DaemonStop.MemoryCap breach, served.Cts))
+
+        test <@ cause = StartCause.After ExitReason.MemoryCap @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a daemon killed while serving leaves no reason, and the next cold start names a crash or kill`` () =
     withTempDir "start-after-kill" (fun root ->
         let live = Path.Combine(root, "live")
@@ -245,6 +259,12 @@ let ``every stop cause leaves its own reason`` () =
           DaemonStop.IdleExit pressureShortened, ExitReason.IdleExit pressureShortened
           DaemonStop.RootVanished, ExitReason.RootVanished
           DaemonStop.Wedged "daemon was wedged on 'build'", ExitReason.Wedged
+          DaemonStop.MemoryCap
+              { Footprint = 109521666048L
+                Heap = 21474836480L
+                Committed = 21474836480L
+                MemoryCap = 34359738368L },
+          ExitReason.MemoryCap
           DaemonStop.Cancelled, ExitReason.Cancelled ]
 
     for cause, reason in pairs do
@@ -268,6 +288,7 @@ let ``every start cause reads back from its record`` () =
           StartCause.After ExitReason.StopRequested
           StartCause.After(ExitReason.Signalled DaemonStop.SigInt)
           StartCause.After ExitReason.Wedged
+          StartCause.After ExitReason.MemoryCap
           StartCause.After ExitReason.RootVanished
           StartCause.After ExitReason.Cancelled ]
 

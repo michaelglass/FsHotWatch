@@ -95,6 +95,9 @@ type WorktreeSession
     /// is a no-op rather than a fault.
     member _.Stop() = cts.Cancel()
 
+    /// `Stop`, for `cause`: what the session's daemon logs, records and tells its clients.
+    member _.StopFor(cause: DaemonStop.StopCause) = daemon.Stop(cause, cts)
+
 /// Release each of `owned`, logging (never raising) a release that fails.
 let private release (owned: IDisposable list) =
     for d in owned do

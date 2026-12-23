@@ -195,6 +195,11 @@ let readResources () : ResourceReading =
       Threads = threadCount ()
       PendingWorkItems = Threading.ThreadPool.PendingWorkItemCount }
 
+let private footprintText (reading: ResourceReading) : string =
+    match reading.FootprintBytes with
+    | Some bytes -> $"footprint %.2f{gb bytes} GB"
+    | None -> "footprint n/a"
+
 /// The heartbeat's resource suffix: load average, process footprint, GC heap and committed
 /// size, and how many gen0/1/2 collections ran since the previous heartbeat. The footprint
 /// stands beside the heap because the heap alone hid a 39 GB process behind "6.28 GB"
@@ -206,12 +211,7 @@ let resourceSuffix (previous: ResourceReading) (current: ResourceReading) : stri
         | Some value -> $"load %.2f{value}"
         | None -> "load n/a"
 
-    let footprint =
-        match current.FootprintBytes with
-        | Some bytes -> $"footprint %.2f{gb bytes} GB"
-        | None -> "footprint n/a"
-
-    $"; %s{load}; %s{footprint}; heap %.2f{gb current.HeapBytes} GB; gc committed %.2f{gb current.CommittedBytes} GB; collections gen0 +%d{current.Gen0 - previous.Gen0}, gen1 +%d{current.Gen1 - previous.Gen1}, gen2 +%d{current.Gen2 - previous.Gen2}; threads %d{current.Threads}; pool queue %d{current.PendingWorkItems}"
+    $"; %s{load}; %s{footprintText current}; heap %.2f{gb current.HeapBytes} GB; gc committed %.2f{gb current.CommittedBytes} GB; collections gen0 +%d{current.Gen0 - previous.Gen0}, gen1 +%d{current.Gen1 - previous.Gen1}, gen2 +%d{current.Gen2 - previous.Gen2}; threads %d{current.Threads}; pool queue %d{current.PendingWorkItems}"
 
 /// When the heap valve (see `Watchdog`) forces a collection: the heap is above
 /// `Threshold` and no gen2 collection has run for `Quiet`.
@@ -315,14 +315,49 @@ let compactingCollect () : unit =
 /// last collection left it, and the memory is free regions the GC keeps beyond that heap.
 /// `Drain` is how long a firing is given before its result is read: the runtime returns
 /// free regions over time (about 170 MB/s measured), not during the collection.
+///
+/// `Cap` is the footprint no daemon may keep. Above it the valve fires whatever the heap's
+/// share, and a footprint still above it once the valve has settled stops the daemon
+/// (FSHW-147).
 [<NoComparison>]
-type FootprintValvePolicy = { Bound: int64; Drain: TimeSpan }
+type FootprintValvePolicy =
+    { Bound: int64
+      Cap: int64
+      Drain: TimeSpan }
 
 /// The default bound: half the memory the GC may use, so 16 GB on a 32 GB machine. Two
-/// minutes drain about 20 GB.
+/// minutes drain about 20 GB. The cap is all of that memory: the machine's physical memory,
+/// or a container's or the runtime's own limit when that is lower.
 let defaultFootprintValvePolicy () : FootprintValvePolicy =
-    { Bound = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / 2L
+    let available = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes
+
+    { Bound = available / 2L
+      Cap = available
       Drain = TimeSpan.FromMinutes 2.0 }
+
+/// A process footprint above the memory cap, and the GC's figures read beside it: how much
+/// of the memory the GC accounts for.
+type MemoryCapBreach =
+    { Footprint: int64
+      Heap: int64
+      Committed: int64
+      MemoryCap: int64 }
+
+module MemoryCapBreach =
+    /// The breach as a clause.
+    let describe (breach: MemoryCapBreach) : string =
+        $"the daemon's footprint is %.2f{gb breach.Footprint} GB, above its memory cap of %.2f{gb breach.MemoryCap} GB (heap %.2f{gb breach.Heap} GB, gc committed %.2f{gb breach.Committed} GB)"
+
+/// The breach `reading` shows, if its footprint is above the cap.
+let memoryCapBreach (policy: FootprintValvePolicy) (reading: ResourceReading) : MemoryCapBreach option =
+    match reading.FootprintBytes with
+    | Some footprint when footprint > policy.Cap ->
+        Some
+            { Footprint = footprint
+              Heap = reading.HeapBytes
+              Committed = reading.CommittedBytes
+              MemoryCap = policy.Cap }
+    | _ -> None
 
 /// What the footprint valve is waiting for.
 [<NoComparison; RequireQualifiedAccess>]
@@ -332,8 +367,10 @@ type FootprintValveState =
     /// The memory its firing at `firedAt`, on a footprint of `before`, set free.
     | Draining of firedAt: DateTime * before: int64
     /// A footprint above `regrown floor`: the memory was outside the GC, where a collection
-    /// frees nothing.
+    /// frees nothing. Above the cap it stops the daemon instead.
     | OutsideGc of floor: int64
+    /// Nothing: the daemon was told to stop.
+    | Stopping
 
 /// What a firing achieved, read once its drain time is over.
 [<NoComparison; RequireQualifiedAccess>]
@@ -351,6 +388,8 @@ type FootprintValveStep =
     | Hold
     | Fire of footprint: int64
     | Settle of before: int64 * footprint: int64 * FootprintValveResult
+    /// Stop the daemon: it is over the cap and a collection is known to free nothing.
+    | Stop of MemoryCapBreach
 
 /// The step on `reading` at `now`. Pure.
 let footprintValveStep
@@ -360,15 +399,22 @@ let footprintValveStep
     (reading: ResourceReading)
     : FootprintValveStep =
     let fireAbove (limit: int64) (footprint: int64) =
-        if footprint > limit && reading.HeapBytes < footprint / 2L then
+        if
+            footprint > policy.Cap
+            || (footprint > limit && reading.HeapBytes < footprint / 2L)
+        then
             FootprintValveStep.Fire footprint
         else
             FootprintValveStep.Hold
 
     match reading.FootprintBytes, state with
-    | None, _ -> FootprintValveStep.Hold
+    | None, _
+    | _, FootprintValveState.Stopping -> FootprintValveStep.Hold
     | Some footprint, FootprintValveState.Armed -> fireAbove policy.Bound footprint
-    | Some footprint, FootprintValveState.OutsideGc floor -> fireAbove (max policy.Bound (regrown floor)) footprint
+    | Some footprint, FootprintValveState.OutsideGc floor ->
+        match memoryCapBreach policy reading with
+        | Some breach -> FootprintValveStep.Stop breach
+        | None -> fireAbove (max policy.Bound (regrown floor)) footprint
     | Some _, FootprintValveState.Draining(firedAt, _) when now - firedAt < policy.Drain -> FootprintValveStep.Hold
     | Some footprint, FootprintValveState.Draining(_, before) ->
         let result =
@@ -381,34 +427,58 @@ let footprintValveStep
 
         FootprintValveStep.Settle(before, footprint, result)
 
-/// The loud line the footprint valve logs when it fires.
-let footprintValveFiredLine (policy: FootprintValvePolicy) (footprint: int64) (reading: ResourceReading) : string =
-    $"FOOTPRINT VALVE FIRED: the process holds %.2f{gb footprint} GB, above %.2f{gb policy.Bound} GB, while its heap is %.2f{gb reading.HeapBytes} GB (gc committed %.2f{gb reading.CommittedBytes} GB); collected, and the memory the GC holds unused now drains back to the system"
+/// The loud line the footprint valve logs when it fires. `before` is the reading it fired on,
+/// whose GC figures date from the last collection: what was allocated since is in its
+/// footprint and in neither GC figure. `after` was read right after the valve's first
+/// collection, so its three figures describe one moment, and its footprint less its
+/// committed memory is what lies outside the GC (FSHW-147).
+let footprintValveFiredLine
+    (policy: FootprintValvePolicy)
+    (footprint: int64)
+    (before: ResourceReading)
+    (after: ResourceReading)
+    : string =
+    $"FOOTPRINT VALVE FIRED: the process holds %.2f{gb footprint} GB, above %.2f{gb policy.Bound} GB, while its heap is %.2f{gb before.HeapBytes} GB (gc committed %.2f{gb before.CommittedBytes} GB), the GC figures as the last collection before the valve left them. Right after the valve's first collection, read together: %s{footprintText after}; heap %.2f{gb after.HeapBytes} GB; gc committed %.2f{gb after.CommittedBytes} GB. The memory the GC holds unused now drains back to the system"
 
 /// The line it logs once the drain time is over.
-let footprintValveSettledLine (before: int64) (footprint: int64) (result: FootprintValveResult) : string =
+let footprintValveSettledLine
+    (policy: FootprintValvePolicy)
+    (before: int64)
+    (footprint: int64)
+    (result: FootprintValveResult)
+    : string =
     let moved =
         $"FOOTPRINT VALVE: footprint %.2f{gb before} GB -> %.2f{gb footprint} GB"
 
-    match result with
-    | FootprintValveResult.Freed -> $"%s{moved}, memory freed"
-    | FootprintValveResult.Reused ->
-        $"%s{moved}: the daemon is allocating as fast as the memory is freed; the valve fires again while the footprint stays above its bound"
-    | FootprintValveResult.OutsideGc ->
-        $"%s{moved}: the memory is outside the GC, so collecting cannot free it; `fshw stop` does. The valve holds until the footprint passes %.2f{gb (regrown footprint)} GB"
+    let found, next =
+        match result with
+        | FootprintValveResult.Freed -> ", memory freed", ""
+        | FootprintValveResult.Reused ->
+            ": the daemon is allocating as fast as the memory is freed",
+            "; the valve fires again while the footprint stays above its bound"
+        | FootprintValveResult.OutsideGc ->
+            ": the memory is outside the GC, so collecting cannot free it",
+            $"; `fshw stop` does. The valve holds until the footprint passes %.2f{gb (regrown footprint)} GB"
+
+    if footprint > policy.Cap then
+        $"%s{moved}%s{found}; it is still above the memory cap"
+    else
+        $"%s{moved}%s{found}%s{next}"
+
+/// The loud line the watchdog logs as it stops the daemon for its memory.
+let memoryCapLine (breach: MemoryCapBreach) : string =
+    $"MEMORY CAP: %s{MemoryCapBreach.describe breach}, and the footprint valve did not bring it under; stopping the daemon. The next fshw command starts a fresh one"
 
 /// How many collections a free region must sit through before the runtime gives it back:
 /// `AGE_IN_FREE_TO_DECOMMIT_BASIC` in .NET 10's `gcpriv.h` is 20 (or the heap count, if
 /// larger), and two more cover the regions the full collection itself frees.
 let private agingCollections = max 20 Environment.ProcessorCount + 2
 
-/// Free what the GC holds unused: one compacting collection, then enough gen1 collections
-/// (36 ms for 22 of them, measured) to age the free regions past the runtime's threshold.
-/// The full collection alone returned almost nothing under Server GC, in
+/// After a compacting collection, run enough gen1 collections (36 ms for 22 of them,
+/// measured) to age the regions it freed past the runtime's threshold, so the runtime gives
+/// them back. The full collection alone returned almost nothing under Server GC, in
 /// `GCCollectionMode.Aggressive` as well (FSHW-132: 3.38 GB before, and 25 s after).
-let releasingCollect () : unit =
-    compactingCollect ()
-
+let ageFreeRegions () : unit =
     for _ in 1..agingCollections do
         GC.Collect(1, GCCollectionMode.Forced, true)
 
@@ -428,6 +498,9 @@ let releasingCollect () : unit =
 /// previous tick and logs `host was suspended ~Ns` when the host slept in between
 /// (`HostClock.suspensionLine`), so a log gap or an overrun that spans a sleep says so.
 ///
+/// `stopForMemory` stops the daemon: called once, when its footprint is above the memory cap
+/// after the footprint valve has settled, whatever the daemon is doing.
+///
 /// Injected deps keep it testable: `now` (clock), `log` (sink), `gcPauseTotal`
 /// (the process's cumulative GC pause) and `awake` (time the host has been awake).
 /// Production passes `DateTime.UtcNow`, `Logging.info "watchdog"` and the defaults,
@@ -438,13 +511,14 @@ type Watchdog
         heartbeatEvery: TimeSpan,
         now: unit -> DateTime,
         log: string -> unit,
+        stopForMemory: MemoryCapBreach -> unit,
         ?tick: TimeSpan,
         ?gcPauseTotal: unit -> TimeSpan,
         ?resources: unit -> ResourceReading,
         ?heapValve: HeapValvePolicy,
         ?collect: unit -> unit,
         ?footprintValve: FootprintValvePolicy,
-        ?release: unit -> unit,
+        ?age: unit -> unit,
         ?awake: unit -> TimeSpan
     ) =
     let gcPauseTotal = defaultArg gcPauseTotal GC.GetTotalPauseDuration
@@ -454,7 +528,7 @@ type Watchdog
 
     let footprintValve = defaultArg footprintValve (defaultFootprintValvePolicy ())
 
-    let release = defaultArg release releasingCollect
+    let age = defaultArg age ageFreeRegions
     // Without an awake clock, `now` is the only clock: no suspension can be seen, and the
     // durations below are read on it. Production passes `HostClock.system.AwakeNow`.
     let awake =
@@ -509,23 +583,34 @@ type Watchdog
     // Read and written by ticks only, which never overlap.
     let mutable footprintValveState = FootprintValveState.Armed
 
+    let stopOverCap (breach: MemoryCapBreach) =
+        footprintValveState <- FootprintValveState.Stopping
+        log (memoryCapLine breach)
+        stopForMemory breach
+
     /// Step the footprint valve on a heartbeat's `reading`, taken at `at`. Called outside the
     /// lock, like the heap valve's collection: a firing blocks for seconds.
     let stepFootprintValve (at: DateTime) (reading: ResourceReading) =
         match footprintValveStep footprintValve footprintValveState at reading with
         | FootprintValveStep.Hold -> ()
         | FootprintValveStep.Fire footprint ->
-            release ()
+            collect ()
+            let collected = resources ()
+            age ()
             footprintValveState <- FootprintValveState.Draining(at, footprint)
-            log (footprintValveFiredLine footprintValve footprint reading)
+            log (footprintValveFiredLine footprintValve footprint reading collected)
         | FootprintValveStep.Settle(before, footprint, result) ->
-            footprintValveState <-
-                match result with
-                | FootprintValveResult.Freed
-                | FootprintValveResult.Reused -> FootprintValveState.Armed
-                | FootprintValveResult.OutsideGc -> FootprintValveState.OutsideGc footprint
+            log (footprintValveSettledLine footprintValve before footprint result)
 
-            log (footprintValveSettledLine before footprint result)
+            match memoryCapBreach footprintValve reading with
+            | Some breach -> stopOverCap breach
+            | None ->
+                footprintValveState <-
+                    match result with
+                    | FootprintValveResult.Freed
+                    | FootprintValveResult.Reused -> FootprintValveState.Armed
+                    | FootprintValveResult.OutsideGc -> FootprintValveState.OutsideGc footprint
+        | FootprintValveStep.Stop breach -> stopOverCap breach
 
     let snapshotOps () = inFlight.Values |> List.ofSeq
 

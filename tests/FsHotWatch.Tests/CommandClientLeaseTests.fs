@@ -86,6 +86,7 @@ let private config (host: PluginHost) (invocationReleased: string -> Cancellatio
     { Host = host
       RequestShutdown = ignore
       RequestStop = ignore
+      StopForMemory = ignore
       LiveRunClaims = fun () -> []
       Stopping = fun () -> None
       RequestScan = ignore

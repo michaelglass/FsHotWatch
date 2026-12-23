@@ -1272,6 +1272,7 @@ let private scanStatusAnswered (state: ScanState) : string * string list =
                 { Host = daemon.Host
                   RequestShutdown = ignore
                   RequestStop = ignore
+                  StopForMemory = ignore
                   LiveRunClaims = fun () -> []
                   Stopping = fun () -> None
                   RequestScan = ignore

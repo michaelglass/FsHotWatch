@@ -19,6 +19,7 @@ let private rpcConfigWithUnchecked (unchecked: int) (host: PluginHost) : DaemonR
     { Host = host
       RequestShutdown = ignore
       RequestStop = ignore
+      StopForMemory = ignore
       LiveRunClaims = fun () -> []
       Stopping = fun () -> None
       RequestScan = ignore
