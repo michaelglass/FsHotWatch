@@ -15,7 +15,15 @@
 - fix: the scan after an interrupted shutdown re-stamps only the repository's own sources. It used to change the write
   time of package sources in the NuGet cache, which every checkout on the machine shares (FSHW-131).
 - feat!: `Interruption.repair` takes the record it repairs and `RepoFiles.RepoFile`s, and returns nothing (FSHW-131).
-
+- fix: a daemon call that ends cancelled now says which call it was and why, in the daemon log and in the error the
+  client gets: `WaitForScan was cancelled: daemon shutting down (the repository root vanished)`. The client used to get
+  only `TaskCanceledException: A task was canceled.`, and the log nothing. The client's exception is now a
+  `RemoteInvocationException` (FSHW-129).
+- fix: a client whose call ends cancelled with no reason from the daemon (an older daemon, or a cancellation outside the
+  call itself) names the call and keeps the original exception: `GetStatus was cancelled, and the daemon gave no
+  reason: A task was canceled.` (FSHW-129).
+- feat!: `DaemonRpcConfig` gains `Stopping: unit -> DaemonStop.StopCause option`, why the daemon is stopping once its run
+  has been cancelled (FSHW-129).
 - fix: fshw no longer reads a file's `#nowarn` itself; what FCS reports is held against the file (FSHW-2). Our FCS
   applies the directives on a warm checker (dotnet/fsharp#20978), and fshw's own reading was wrong in three cases, each
   of which can turn a green check red, as the real compiler does: a genuine error under `--warnaserror+` whose code the

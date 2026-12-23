@@ -32,6 +32,7 @@ let defaultRpcConfig (host: PluginHost) : DaemonRpcConfig =
       RequestShutdown = ignore
       RequestStop = ignore
       LiveRunClaims = fun () -> []
+      Stopping = fun () -> None
       RequestScan = ignore
       InvocationReleased = fun _ -> System.Threading.CancellationToken.None
       GetScanStatus = fun () -> FsHotWatch.ScanProgress.Progress.Idle

@@ -4478,6 +4478,12 @@ type Daemon
                       RequestShutdown = fun () -> this.Stop(DaemonStop.InProcessCaller, cts)
                       RequestStop = fun request -> this.Stop(DaemonStop.RpcStop request, cts)
                       LiveRunClaims = fun () -> RunClaim.live repoRoot |> List.map RunClaim.describe
+                      Stopping =
+                        fun () ->
+                            if cts.IsCancellationRequested then
+                                Some stopRecord.Cause
+                            else
+                                None
                       RequestScan = onScan
                       InvocationReleased = RunClaim.releasedFor repoRoot
                       GetScanStatus = this.ScanProgress
