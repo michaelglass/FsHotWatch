@@ -8200,6 +8200,152 @@ let ``the settle re-check waits for a held test run and never interrupts it`` ()
         finally
             workerGo.Set())
 
+/// Two source files of one project, checked by daemons that file and read check records.
+/// `body` receives a function that starts a new daemon (a new checker, no in-memory
+/// answer) over the same tree and store, the project's options and the file to suspect.
+let private withRecordedProject
+    (name: string)
+    (suspectBody: string)
+    (body: (unit -> Daemon) -> FSharp.Compiler.CodeAnalysis.FSharpProjectOptions -> string -> unit)
+    =
+    withTempDir name (fun tmpDir ->
+        let srcDir = Path.Combine(tmpDir, "src")
+        Directory.CreateDirectory(Path.Combine(srcDir, "obj")) |> ignore
+        let projectPath = Path.Combine(srcDir, "Recorded.fsproj")
+        File.WriteAllText(projectPath, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+        // Newer than the project, or the deps guard restores it.
+        File.WriteAllText(Path.Combine(srcDir, "obj", "project.assets.json"), "{}")
+        let suspect = Path.Combine(srcDir, "Suspect.fs")
+        let after = Path.Combine(srcDir, "After.fs")
+        File.WriteAllText(suspect, $"module Suspect\n%s{suspectBody}\n")
+        File.WriteAllText(after, "module After\nlet other = 2\n")
+
+        let loaded =
+            { minimalLoadedProject projectPath with
+                SourceFiles = [ suspect; after ] }
+
+        let fcsOptions =
+            let options, _ =
+                scriptProjectOptions (
+                    sharedChecker.Value,
+                    suspect,
+                    FSharp.Compiler.Text.SourceText.ofString (File.ReadAllText suspect)
+                )
+                |> Async.RunSynchronously
+
+            { options with
+                ProjectFileName = projectPath
+                SourceFiles = [| suspect; after |] }
+
+        let daemonOver () =
+            let loader = SequencedWorkspaceLoader([ [ loaded ] ])
+            loader.Resume(0)
+
+            Daemon.createWithWorkspaceLoaderAndWatcher
+                (Daemon.createChecker ())
+                tmpDir
+                { oneShotDaemonOptions with
+                    RunMode = Daemon.RunMode.OneShot
+                    CheckRecords = true }
+                loader
+                (fun projects -> projects |> List.map (fun _ -> fcsOptions))
+                (fun _ _ _ _ _ -> failwith "this test drives every scan itself")
+
+        body daemonOver fcsOptions suspect)
+
+/// The record on file for `file`: its key and outputs.
+let private recordOf (daemon: Daemon) (options: FSharp.Compiler.CodeAnalysis.FSharpProjectOptions) (file: string) =
+    daemon.Pipeline.ReplayProject options
+    |> List.pick (fun record ->
+        if record.File = file then
+            record.Outputs |> Option.map (fun outputs -> record.Key, outputs)
+        else
+            None)
+
+[<Fact(Timeout = 120000)>]
+let ``a false error on file as a check record is re-checked by the compiler, and the clean answer replaces it`` () =
+    // FSHW-142: the re-check dropped the in-memory answer and then read the same record back.
+    withRecordedProject "daemon-suspect-record" "let value = 1" (fun daemonOver options suspect ->
+        let falseError =
+            "The type 'Ionide.ProjInfo.Types.ProjectOptions list' is not compatible with the type 'Ionide.ProjInfo.Types.ProjectOptions seq'"
+
+        // A daemon files clean records; then the suspect file's says what FCS once claimed.
+        do
+            use first = daemonOver ()
+            first.ScanAll() |> Async.RunSynchronously
+            test <@ first.Host.FailingReasons false |> Map.isEmpty @>
+            let key, clean = recordOf first options suspect
+            let store = OutcomeStore.openFor first.RepoRoot ignore
+
+            let filed =
+                CheckRecords.file
+                    store
+                    (CheckRecords.LastKeys.at store)
+                    (Some first.RepoRoot)
+                    "an earlier daemon"
+                    options.ProjectFileName
+                    suspect
+                    key
+                    { clean with
+                        Diagnostics =
+                            [ { FileName = suspect
+                                StartLine = 2
+                                StartColumn = 4
+                                EndLine = 2
+                                EndColumn = 9
+                                ErrorNumber = 1
+                                Severity = FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error
+                                Subcategory = "typecheck"
+                                Message = falseError } ]
+                        ApiSignature = None }
+
+            test <@ filed @>
+
+        do
+            use second = daemonOver ()
+            second.ScanAll() |> Async.RunSynchronously
+            // Precondition: the false error is replayed, so the re-check has work to do.
+            test <@ holds second suspect falseError @>
+            let startsBefore = second.Pipeline.CheckStarts
+
+            let outcome =
+                second.RecheckSuspectOnce(fun () -> second.Settle()) |> Async.RunSynchronously
+
+            test <@ outcome = Some(SuspectRecheck.Outcome.Rechecked([ suspect ], [])) @>
+            let logged = outcome |> Option.map SuspectRecheck.logLine
+
+            test <@ logged = Some $"re-checked 1 suspect file(s) once for this tree: %s{suspect}; no survivor" @>
+
+            test <@ second.Host.FailingReasons false |> Map.isEmpty @>
+            // The compiler was asked about the suspect file and no other.
+            test <@ second.Pipeline.CheckStarts = startsBefore + 1L @>
+
+        use third = daemonOver ()
+        test <@ (recordOf third options suspect |> snd).Diagnostics |> List.isEmpty @>
+        third.ScanAll() |> Async.RunSynchronously
+        test <@ third.Host.FailingReasons false |> Map.isEmpty @>)
+
+[<Fact(Timeout = 120000)>]
+let ``a type error the compiler still reports on the re-check stays red`` () =
+    withRecordedProject "daemon-suspect-real" "let value: int = \"text\"" (fun daemonOver options suspect ->
+        do
+            use first = daemonOver ()
+            first.ScanAll() |> Async.RunSynchronously
+            test <@ (recordOf first options suspect |> snd).Diagnostics |> List.isEmpty |> not @>
+
+        use second = daemonOver ()
+        second.ScanAll() |> Async.RunSynchronously
+        test <@ (fcsEntries second).ContainsKey suspect @>
+        let startsBefore = second.Pipeline.CheckStarts
+
+        let outcome =
+            second.RecheckSuspectOnce(fun () -> second.Settle()) |> Async.RunSynchronously
+
+        test <@ outcome = Some(SuspectRecheck.Outcome.Rechecked([ suspect ], [ suspect ])) @>
+        test <@ (fcsEntries second).ContainsKey suspect @>
+        // Red on a fresh answer, not on the saved one.
+        test <@ second.Pipeline.CheckStarts = startsBefore + 1L @>)
+
 [<Fact>]
 let ``fshw format names each file the formatter could not process instead of counting it as formatted`` () =
     let run: PluginHost.PreprocessorsRun =

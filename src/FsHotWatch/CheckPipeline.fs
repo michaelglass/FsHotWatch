@@ -820,6 +820,11 @@ type CheckPipeline
     /// `PersistCheckRecords`, which is what makes their keys canonical.
     let pendingRecords = ConcurrentDictionary<struct (string * string), PendingRecord>()
 
+    /// The files, by (file, project), whose last answer was dropped as suspect
+    /// (`DropAnswer`) and whose `check` record may hold that answer. Until a check made since
+    /// is filed in the record's place, FCS is asked and the record is never replayed for them.
+    let suspectRecords = ConcurrentDictionary<struct (string * string), unit>()
+
     /// Whether a pending check still describes the disk: the same bytes, the same
     /// content upstream (`contentTableOf`, one table per project) and options, and every
     /// project output it read unchanged.
@@ -1097,9 +1102,10 @@ type CheckPipeline
 
             let filer: CheckRecords.Filer =
                 fun options file key ->
-                    reached.Add(struct (file, options.ProjectFileName)) |> ignore
+                    let slot = struct (file, options.ProjectFileName)
+                    reached.Add slot |> ignore
 
-                    match pendingRecords.TryGetValue(struct (file, options.ProjectFileName)) with
+                    match pendingRecords.TryGetValue slot with
                     | true, pending when pendingHolds contentTableOf options file pending ->
                         if
                             CheckRecords.file
@@ -1113,12 +1119,25 @@ type CheckPipeline
                                 pending.Outputs
                         then
                             filed <- filed + 1
+                            suspectRecords.TryRemove slot |> ignore
                             Some pending.Outputs
                         else
                             None
                     | _ -> None
 
-            let walk = CheckRecords.Walk(store, checkToolchain, repoRoot, hashFile, filer)
+            // A suspect file's record is replaced by the check made since. The newest record
+            // under a key answers, so the replaced one stays on file as history. With no such
+            // check to file, the record still names the file for the files after it.
+            let superseded (options: FSharpProjectOptions) (file: string) =
+                let slot = struct (file, options.ProjectFileName)
+
+                suspectRecords.ContainsKey slot
+                && (match pendingRecords.TryGetValue slot with
+                    | true, pending -> pendingHolds contentTableOf options file pending
+                    | false, _ -> false)
+
+            let walk =
+                CheckRecords.Walk(store, checkToolchain, repoRoot, hashFile, filer, superseded = superseded)
 
             for KeyValue(struct (file, projectFile), pending) in snapshot do
                 for record in walk.Project pending.Options do
@@ -1419,16 +1438,24 @@ type CheckPipeline
             | _ -> ()
         | None -> ()
 
-    /// Drop what this process holds for `filePath`'s last answer: its cached result, and
-    /// the checker state its project was type-checked under (a new generation, as
-    /// `ProjectSnapshots.invalidateShared` starts). The next check of the file asks the
-    /// checker afresh instead of replaying an answer that declared a type incompatible
-    /// with itself.
+    /// Distrust `filePath`'s last answer: drop its cached result, its check not yet filed,
+    /// and the checker state its project was type-checked under (a new generation, as
+    /// `ProjectSnapshots.invalidateShared` starts), and stop replaying its `check` record
+    /// until a new check replaces it (`suspectRecords`). The next check of the file asks the
+    /// checker afresh instead of replaying the answer that was dropped.
     member this.DropAnswer(filePath: AbsFilePath) =
         this.InvalidateFile filePath
 
         match projectOptionsByFile.TryGetValue(filePath) with
-        | true, optionsList -> optionsList |> List.iter (ProjectSnapshots.invalidateShared checker)
+        | true, optionsList ->
+            for options in optionsList do
+                let slot = struct (AbsFilePath.value filePath, options.ProjectFileName)
+                pendingRecords.TryRemove slot |> ignore
+
+                if checkRecords.IsSome then
+                    suspectRecords[slot] <- ()
+
+                ProjectSnapshots.invalidateShared checker options
         | false, _ -> ()
 
     /// Register project options for a project. Maps each of its checkable source files
@@ -2065,10 +2092,12 @@ type CheckPipeline
                     | _ -> None
 
                 // Missed in memory: a filed `check` record for exactly these inputs answers
-                // without FCS (ADR-059 §17), unless the caller demands a live check.
+                // without FCS (ADR-059 §17), unless the caller demands a live check or the
+                // record may hold an answer dropped as suspect (`DropAnswer`).
                 let! cached =
                     match cached with
-                    | None when replay -> replayAwaiting absPath options contentHash ct
+                    | None when replay && not (suspectRecords.ContainsKey slot) ->
+                        replayAwaiting absPath options contentHash ct
                     | other -> async.Return other
 
                 // A replay is not a miss: no FCS check runs for it (AUTOMATION-1520).

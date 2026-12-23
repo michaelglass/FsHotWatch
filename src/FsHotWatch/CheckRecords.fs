@@ -200,6 +200,9 @@ type Filer = FSharpProjectOptions -> string -> ActionKey.ActionKey -> CheckOutpu
 /// taken again and again over the same records (a restart's early cutoff, AUTOMATION-1507).
 /// A record is immutable, so a remembered hit stays true; a remembered miss can only cost
 /// a check, and whoever files a record clears the memo.
+///
+/// `superseded`, when given, names the files of a project whose record `filer` replaces:
+/// the store is not read for them, so `filer` is asked although a record is on file.
 type Walk
     (
         store: OutcomeRecords.IOutcomeStore,
@@ -207,8 +210,10 @@ type Walk
         repoRoot: string option,
         hashFile: string -> string,
         filer: Filer,
-        ?reads: Collections.Concurrent.ConcurrentDictionary<string, CheckOutputs option>
+        ?reads: Collections.Concurrent.ConcurrentDictionary<string, CheckOutputs option>,
+        ?superseded: FSharpProjectOptions -> string -> bool
     ) =
+    let superseded = defaultArg superseded (fun _ _ -> false)
     let relativize = relativizeOption repoRoot
     let outputIdentity = OutputIdentity.identity repoRoot hashFile
     /// Each project's records, its chain, and the first file of it, or of a project it
@@ -328,6 +333,8 @@ type Walk
                             let outputs =
                                 if unknownAt.IsSome then
                                     None
+                                elif superseded opts source then
+                                    filer opts source key
                                 else
                                     match lookup key with
                                     | Some outputs -> Some outputs

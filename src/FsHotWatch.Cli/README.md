@@ -336,8 +336,9 @@ no verdict: **exit 3**, not exit 1. The gate still refuses; it just stops claimi
 code is broken when it has no evidence that it is.
 
 The daemon clears most of these itself. When a check settles holding `checker-fault`
-entries, it drops each such file's cached answer and its project's checker state, checks
-those files again, and settles once more before the verdict is graded. That happens once
+entries, it drops each such file's cached answer and its project's checker state, asks
+the compiler about those files again (never their saved check records, which the new
+answers replace), and settles once more before the verdict is graded. That happens once
 per tree, waits for a running test run to finish rather than interrupting it, and logs
 one line naming the files and what survived. Everything else the daemon holds is kept,
 including the test evidence a completed run earned for this tree, so a check whose
