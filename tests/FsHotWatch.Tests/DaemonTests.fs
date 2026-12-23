@@ -17,7 +17,6 @@ open FsHotWatch.ProjectModel
 open FsHotWatch.Build
 open FsHotWatch.Daemon
 open FsHotWatch.FcsDiagnosticFilter
-open FsHotWatch.FcsSuppression
 open FsHotWatch.Events
 open FsHotWatch.PluginFramework
 open FsHotWatch.Tests.TestHelpers
@@ -142,69 +141,6 @@ let private minimalLoadedProject (projectPath: string) : Types.ProjectOptions =
       AllProperties = Map.empty
       AllItems = Map.empty
       Analyzers = [] }
-
-// ============================================================================
-// parseNowarnCodes tests
-// Workaround for https://github.com/dotnet/fsharp/issues/9796 —
-// FCS TransparentCompiler ignores #nowarn directives for warnaserror codes.
-// When that issue is resolved, parseNowarnCodes and these tests can be removed.
-// ============================================================================
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes extracts single nowarn code`` () =
-    let source =
-        """#nowarn "3536"
-module Foo
-let x = 1"""
-
-    test <@ parseNowarnCodes source = Set.ofList [ 3536 ] @>
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes extracts multiple nowarn directives`` () =
-    let source =
-        """#nowarn "1182"
-#nowarn "3536"
-module Foo"""
-
-    test <@ parseNowarnCodes source = Set.ofList [ 1182; 3536 ] @>
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes returns empty set when no directives`` () =
-    let source =
-        """module Foo
-let x = 1"""
-
-    test <@ parseNowarnCodes source = Set.empty @>
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes ignores non-numeric nowarn`` () =
-    let source =
-        """#nowarn "notanumber"
-module Foo"""
-
-    test <@ parseNowarnCodes source = Set.empty @>
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes handles multiple codes on one line`` () =
-    let source =
-        """#nowarn "1182" "3536"
-module Foo"""
-
-    test <@ parseNowarnCodes source = Set.ofList [ 1182; 3536 ] @>
-
-[<Fact(Timeout = 15000)>]
-let ``parseNowarnCodes reads every form F# accepts: bare, FS-prefixed, quoted or not`` () =
-    // F# 9 accepts `#nowarn 57`, `#nowarn FS0057` and `#nowarn "FS0057"` as well as
-    // `#nowarn "57"`. A form missed here leaves its code promoted by --warnaserror.
-    let source =
-        """#nowarn 57
-#nowarn "FS0064"
-#nowarn FS1182 3370 // a trailing comment: 9999
-#nowarnings "42"
-#nowarn
-module Foo"""
-
-    test <@ parseNowarnCodes source = Set.ofList [ 57; 64; 1182; 3370 ] @>
 
 // Two `waitForPluginTerminalIfRunning` tests with Task.Delay-based timing and
 // elapsed-bound assertions (300ms release scenarios, 3.5s elapsed upper bound)
@@ -6700,7 +6636,7 @@ let ``a self-incompatible type diagnostic never becomes a ledger entry`` () =
         )
 
     let reportable, selfIncompatible =
-        Daemon.classifyFcsDiagnostics Suppression.none [| diagnostic |]
+        Daemon.classifyFcsDiagnostics Set.empty [| diagnostic |]
 
     test <@ List.isEmpty reportable @>
     test <@ selfIncompatible |> List.map _.RenderedType = [ "Intelligence.Domain.BriefEntryEditV3.Edit" ] @>
@@ -6710,7 +6646,7 @@ let ``NEGATIVE CONTROL - a genuine int-vs-string mismatch still reddens`` () =
     let diagnostic = fcsError (expectedButHasMessage "int" "string")
 
     let reportable, selfIncompatible =
-        Daemon.classifyFcsDiagnostics Suppression.none [| diagnostic |]
+        Daemon.classifyFcsDiagnostics Set.empty [| diagnostic |]
 
     test <@ List.isEmpty selfIncompatible @>
     test <@ reportable |> List.map _.Severity = [ ErrorLedger.DiagnosticSeverity.Error ] @>
@@ -6730,7 +6666,7 @@ let ``NEGATIVE CONTROL - two same-named types from different assemblies still re
         )
 
     let reportable, selfIncompatible =
-        Daemon.classifyFcsDiagnostics Suppression.none [| diagnostic |]
+        Daemon.classifyFcsDiagnostics Set.empty [| diagnostic |]
 
     test <@ List.isEmpty selfIncompatible @>
     test <@ reportable |> List.length = 1 @>
@@ -6741,7 +6677,7 @@ let ``a self-incompatible diagnostic is dropped without taking real errors with 
     let real = fcsError (expectedButHasMessage "int" "string")
 
     let reportable, selfIncompatible =
-        Daemon.classifyFcsDiagnostics Suppression.none [| phantom; real; phantom |]
+        Daemon.classifyFcsDiagnostics Set.empty [| phantom; real; phantom |]
 
     test <@ reportable |> List.length = 1 @>
     test <@ selfIncompatible |> List.length = 2 @>
@@ -6754,10 +6690,7 @@ let ``suppression wins over the self-incompatible classification`` () =
     let diagnostic = fcsError (expectedButHasMessage "Foo.Bar" "Foo.Bar")
 
     let reportable, selfIncompatible =
-        Daemon.classifyFcsDiagnostics
-            { Suppression.none with
-                Configured = Set.ofList [ 1 ] }
-            [| diagnostic |]
+        Daemon.classifyFcsDiagnostics (Set.singleton 1) [| diagnostic |]
 
     test <@ List.isEmpty reportable @>
     test <@ List.isEmpty selfIncompatible @>

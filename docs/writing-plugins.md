@@ -322,7 +322,7 @@ let testVerdictPlugin: PluginHandler<unit, unit> =
 **The warm compiler**
 - `ctx.Checker` — the shared, warm `FSharpChecker`. Reuse it for your own analysis instead of starting a new one.
 - `ctx.RepoRoot` — absolute path to the repository root.
-- `ctx.FcsSuppressedCodes` — FCS warning codes the host treats as noise; merge with per-file `#nowarn` before any gate decision.
+- `ctx.FcsSuppressedCodes` — FCS warning codes the host treats as noise; leave them out before any gate decision. A file's own `#nowarn` is already applied by FCS.
 
 **Emitting events to other plugins**
 - `ctx.EmitBuildCompleted(result)`, `ctx.EmitTestRunStarted/Progress/RunCompleted(...)`, `ctx.EmitCommandCompleted(result)`.

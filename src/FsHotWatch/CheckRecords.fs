@@ -75,12 +75,9 @@ module CheckOutputs =
         | FullCheck(_, results) ->
             let toReal = FileCheckResult.textToReal result
 
-            // What the file's own `#nowarn` leaves, never the raw set: a warm checker reports a
-            // `#nowarn`ed code a cold one does not (AUTOMATION-1664), and a record must not
-            // depend on which answered. The outcome and both signatures follow from it.
             Some
                 { Diagnostics =
-                    [ for d in FileCheckResult.ownDiagnostics result results.Diagnostics ->
+                    [ for d in results.Diagnostics ->
                           { FileName = toReal d.FileName
                             StartLine = d.StartLine
                             StartColumn = d.StartColumn
