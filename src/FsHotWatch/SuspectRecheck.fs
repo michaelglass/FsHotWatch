@@ -11,9 +11,11 @@
 ///
 /// When a check settles holding such entries, the daemon drops only the suspect answers
 /// (each file's cached result and its project's checker generation), scans once, and
-/// settles again before the verdict is read. Test evidence is not touched, and the scan
-/// re-earns nothing on an unchanged tree. It happens at most once per tree, so an answer
-/// that stays suspect is reported, not retried forever.
+/// settles again before the verdict is read. The scan asks the checker about those files,
+/// never their saved `check` records, and its answers replace the records (FSHW-142). Test
+/// evidence is not touched, and the scan re-earns nothing on an unchanged tree. The re-check
+/// happens at most once per tree, so an answer that stays suspect is reported, not retried
+/// forever.
 ///
 /// The same re-check covers any other diagnostic-only red in a file the change did not
 /// touch (`diagnosticOnlyReds`), and each one files a `Receipt` in the outcome store.
@@ -100,8 +102,8 @@ type Seams =
         /// `SuspectFiles` selects by no longer applies: a file does not stop being red
         /// because some other kind of red has joined it.
         StillSuspect: unit -> string list
-        /// Drop one file's cached answer and start a new checker generation for its
-        /// project, so the next check of it asks the checker afresh.
+        /// Drop one file's cached answer, distrust its saved `check` record and start a new
+        /// checker generation for its project, so the next check of it asks the checker afresh.
         Drop: string -> unit
         /// Check the registered files and report their diagnostics.
         Recheck: unit -> Async<unit>
