@@ -15,6 +15,10 @@ open FsHotWatch.PluginFramework
 open FsHotWatch.SuspectRecheck
 open FsHotWatch.Tests.TestHelpers
 
+/// What the ledger holds against each of `files`.
+let private heldAgainst (files: string list) =
+    files |> List.map (fun file -> file, [ "the daemon's own error" ]) |> Map.ofList
+
 /// Seams that record every call, in order, into `calls`. `suspectBefore` answers the
 /// first read of the suspect files and `suspectAfter` every later one.
 let private recording
@@ -35,14 +39,15 @@ let private recording
             calls.Add "holders"
             holders
       SuspectFiles = suspects
-      StillSuspect = suspects
+      StillSuspect = suspects >> heldAgainst
       Drop = fun file -> calls.Add $"drop %s{file}"
       Recheck =
         fun () ->
             async {
                 calls.Add "recheck"
                 return ()
-            } }
+            }
+      AskFresh = fun _ -> failwith "`run` asks only the daemon's own checker" }
 
 [<Fact>]
 let ``every suspect file is dropped before the one re-check, and a clean re-check leaves no survivor`` () =
@@ -174,9 +179,13 @@ let ``the host names a plugin holding an exclusive run until its result fold com
 
 // --- the automatic re-check a settling check makes -------------------------------
 
-/// Settle seams over a recording `run`: `holders` answers each exclusive-holder read in
-/// turn (the last answer repeats), `suspectsAfter` is what a re-check leaves suspect.
-let private settleSeams
+/// How long the scripted fresh checker takes.
+let private freshTook = TimeSpan.FromSeconds 2.5
+
+/// `settleSeams`, with what the fresh checker does: the files it answers for, and what the
+/// ledger holds after it. `None`: it answers for every file and changes nothing.
+let private settleSeamsWithFresh
+    (freshSays: (Set<string> * Map<string, string list>) option)
     (calls: ResizeArray<string>)
     (tree: string option)
     (holders: string list list)
@@ -185,6 +194,7 @@ let private settleSeams
     =
     let holderReads = ref holders
     let rechecked = ref false
+    let askedFresh = ref false
 
     { Recheck =
         { ExclusiveHolders =
@@ -196,19 +206,49 @@ let private settleSeams
                     next
                 | [] -> []
           SuspectFiles = fun () -> if rechecked.Value then suspectAfter else suspectBefore
-          StillSuspect = fun () -> if rechecked.Value then suspectAfter else suspectBefore
+          StillSuspect =
+            fun () ->
+                match freshSays with
+                | Some(_, held) when askedFresh.Value -> held
+                | _ -> heldAgainst (if rechecked.Value then suspectAfter else suspectBefore)
           Drop = fun file -> calls.Add $"drop %s{file}"
           Recheck =
             fun () ->
                 async {
                     calls.Add "recheck"
                     rechecked.Value <- true
+                }
+          AskFresh =
+            fun files ->
+                async {
+                    let named = String.concat ", " files
+                    calls.Add $"ask fresh %s{named}"
+                    askedFresh.Value <- true
+
+                    return
+                        { Answered = freshSays |> Option.map fst |> Option.defaultValue (Set.ofList files)
+                          Took = freshTook }
                 } }
       TreeHash = fun () -> tree
       AwaitQuiet = fun () -> async { calls.Add "await quiet" }
       Log = fun line -> calls.Add $"log %s{line}"
       Reasons = fun () -> Map.empty
       FileReceipt = fun receipt -> calls.Add $"receipt %A{receipt.Rechecked} %A{receipt.Survivors}" }
+
+/// Settle seams over a recording `run`: `holders` answers each exclusive-holder read in
+/// turn (the last answer repeats), `suspectsAfter` is what a re-check leaves suspect. The
+/// fresh checker agrees with the daemon's own.
+let private settleSeams = settleSeamsWithFresh None
+
+/// The outcome when a fresh checker repeats the error the daemon's own checker gave `file`.
+let private confirmedRed (files: string list) (file: string) =
+    Settled.AskedFresh(
+        files,
+        [ { File = file
+            Own = [ "the daemon's own error" ]
+            Fresh = FreshAnswer.Red [ "the daemon's own error" ] } ],
+        freshTook
+    )
 
 [<Fact>]
 let ``a settling check holding suspect entries re-checks them once, settles again, and logs the outcome`` () =
@@ -219,7 +259,7 @@ let ``a settling check holding suspect entries re-checks them once, settles agai
         settle retried (settleSeams calls (Some "tree-1") [ [] ] [ "/r/A.fs" ] [])
         |> Async.RunSynchronously
 
-    let cleared = Outcome.Rechecked([ "/r/A.fs" ], [])
+    let cleared = Settled.Cleared [ "/r/A.fs" ]
     let logged = "log " + logLine cleared
     test <@ outcome = Some cleared @>
     let receipted = calls |> Seq.filter (fun c -> c.StartsWith "receipt") |> Seq.length
@@ -236,9 +276,11 @@ let ``a tree gets one automatic re-check, so an answer that stays suspect is not
     let first = settle retried seams |> Async.RunSynchronously
     let second = settle retried seams |> Async.RunSynchronously
 
-    test <@ first = Some(Outcome.Rechecked([ "/r/A.fs" ], [ "/r/A.fs" ])) @>
+    test <@ first = Some(confirmedRed [ "/r/A.fs" ] "/r/A.fs") @>
     test <@ second = None @>
     test <@ calls |> Seq.filter ((=) "recheck") |> Seq.length = 1 @>
+    // One fresh checker per tree, too.
+    test <@ calls |> Seq.filter ((=) "ask fresh /r/A.fs") |> Seq.length = 1 @>
 
 [<Fact>]
 let ``a different tree gets its own re-check`` () =
@@ -253,7 +295,7 @@ let ``a different tree gets its own re-check`` () =
         settle retried (settleSeams calls (Some "tree-2") [ [] ] [ "/r/A.fs" ] [])
         |> Async.RunSynchronously
 
-    test <@ other = Some(Outcome.Rechecked([ "/r/A.fs" ], [])) @>
+    test <@ other = Some(Settled.Cleared [ "/r/A.fs" ]) @>
     test <@ calls |> Seq.filter ((=) "recheck") |> Seq.length = 2 @>
 
 [<Fact>]
@@ -289,7 +331,7 @@ let ``a held exclusive run is waited for, never interrupted, and the re-check ru
         settle (RetriedTrees()) (settleSeams calls (Some "tree-1") [ [ "test-prune" ]; [] ] [ "/r/A.fs" ] [])
         |> Async.RunSynchronously
 
-    test <@ outcome = Some(Outcome.Rechecked([ "/r/A.fs" ], [])) @>
+    test <@ outcome = Some(Settled.Cleared [ "/r/A.fs" ]) @>
     // The wait comes first; nothing is dropped while the run holds its key.
     test <@ List.ofSeq calls |> List.take 3 = [ "await quiet"; "drop /r/A.fs"; "recheck" ] @>
 
@@ -301,13 +343,102 @@ let ``a host that never releases its exclusive runs is waited for a bounded numb
         settle (RetriedTrees()) (settleSeams calls (Some "tree-1") [ [ "test-prune" ] ] [ "/r/A.fs" ] [])
         |> Async.RunSynchronously
 
-    test <@ outcome = Some(Outcome.Refused [ "test-prune" ]) @>
+    test <@ outcome = Some(Settled.Refused [ "test-prune" ]) @>
     test <@ calls |> Seq.filter ((=) "await quiet") |> Seq.length = MaxExclusiveWaits @>
     test <@ not (calls.Contains "recheck") @>
 
 [<Fact>]
-let ``the log line names every file re-checked and every survivor`` () =
-    let clean = logLine (Outcome.Rechecked([ "/r/A.fs"; "/r/B.fs" ], []))
+let ``a survivor is asked of a fresh checker, and its clean answer leaves no survivor`` () =
+    let calls = ResizeArray()
+    let files = [ "/r/A.fs"; "/r/B.fs" ]
+
+    let outcome =
+        settle
+            (RetriedTrees())
+            (settleSeamsWithFresh
+                (Some(Set.singleton "/r/B.fs", Map.empty))
+                calls
+                (Some "tree-1")
+                [ [] ]
+                files
+                [ "/r/B.fs" ])
+        |> Async.RunSynchronously
+
+    test
+        <@
+            outcome = Some(
+                Settled.AskedFresh(
+                    files,
+                    [ { File = "/r/B.fs"
+                        Own = [ "the daemon's own error" ]
+                        Fresh = FreshAnswer.Clean } ],
+                    freshTook
+                )
+            )
+        @>
+
+    test <@ outcome |> Option.map Settled.survivors = Some [] @>
+    // Only the survivor is asked again, once the re-check has settled, and what it left is
+    // read once that has settled too.
+    test
+        <@
+            List.ofSeq calls |> List.take 6 = [ "drop /r/A.fs"
+                                                "drop /r/B.fs"
+                                                "recheck"
+                                                "await quiet"
+                                                "ask fresh /r/B.fs"
+                                                "await quiet" ]
+        @>
+
+[<Fact>]
+let ``a file the re-check cleared is not asked of a fresh checker`` () =
+    let calls = ResizeArray()
+
+    settle (RetriedTrees()) (settleSeams calls (Some "tree-1") [ [] ] [ "/r/A.fs" ] [])
+    |> Async.RunSynchronously
+    |> ignore
+
+    test <@ calls |> Seq.exists (fun call -> call.StartsWith "ask fresh") |> not @>
+
+[<Fact>]
+let ``a survivor the fresh checker gave no answer for stays a survivor, and is not said to be confirmed`` () =
+    let calls = ResizeArray()
+
+    let outcome =
+        settle
+            (RetriedTrees())
+            (settleSeamsWithFresh
+                (Some(Set.empty, heldAgainst [ "/r/A.fs" ]))
+                calls
+                (Some "tree-1")
+                [ [] ]
+                [ "/r/A.fs" ]
+                [ "/r/A.fs" ])
+        |> Async.RunSynchronously
+
+    test <@ outcome |> Option.map Settled.survivors = Some [ "/r/A.fs" ] @>
+
+    test
+        <@
+            match outcome with
+            | Some(Settled.AskedFresh(_, [ compared ], _)) -> compared.Fresh = FreshAnswer.NoAnswer
+            | _ -> false
+        @>
+
+[<Fact>]
+let ``a run that starts after the re-check and never ends leaves the survivor standing, unasked`` () =
+    let calls = ResizeArray()
+
+    let outcome =
+        settle (RetriedTrees()) (settleSeams calls (Some "tree-1") [ []; [ "test-prune" ] ] [ "/r/A.fs" ] [ "/r/A.fs" ])
+        |> Async.RunSynchronously
+
+    test <@ outcome = Some(Settled.FreshRefused([ "/r/A.fs" ], [ "/r/A.fs" ], [ "test-prune" ])) @>
+    test <@ calls |> Seq.exists (fun call -> call.StartsWith "ask fresh") |> not @>
+
+[<Fact>]
+let ``the log line names every file re-checked, and both checkers' answers for every survivor`` () =
+    let clean = logLine (Settled.Cleared [ "/r/A.fs"; "/r/B.fs" ])
 
     test
         <@
@@ -316,11 +447,39 @@ let ``the log line names every file re-checked and every survivor`` () =
             && clean.Contains "no survivor"
         @>
 
-    let survived = logLine (Outcome.Rechecked([ "/r/A.fs"; "/r/B.fs" ], [ "/r/B.fs" ]))
-    test <@ survived.Contains "survivor" && survived.Contains "/r/B.fs" @>
+    let compared fresh =
+        { File = "/r/B.fs"
+          Own = [ "fcs line 121: list is not seq" ]
+          Fresh = fresh }
 
-    let refused = logLine (Outcome.Refused [ "test-prune" ])
+    let line fresh =
+        logLine (Settled.AskedFresh([ "/r/A.fs"; "/r/B.fs" ], [ compared fresh ], freshTook))
+
+    let cleared = line FreshAnswer.Clean
+    test <@ cleared.Contains "/r/A.fs" && cleared.Contains "/r/B.fs" @>
+    test <@ cleared.Contains "fcs line 121: list is not seq" @>
+    test <@ cleared.Contains "a fresh checker (2.5s) reported nothing" @>
+    test <@ cleared.Contains "no survivor" @>
+
+    let red = line (FreshAnswer.Red [ "fcs line 7: another error" ])
+
+    test
+        <@
+            red.Contains "fcs line 121: list is not seq"
+            && red.Contains "fcs line 7: another error"
+        @>
+
+    test <@ red.Contains "1 survivor(s), still suspect: /r/B.fs" @>
+
+    test <@ (line FreshAnswer.NoAnswer).Contains "gave no answer" @>
+
+    let refused = logLine (Settled.Refused [ "test-prune" ])
     test <@ refused.Contains "test-prune" @>
+
+    let freshRefused =
+        logLine (Settled.FreshRefused([ "/r/A.fs" ], [ "/r/A.fs" ], [ "test-prune" ]))
+
+    test <@ freshRefused.Contains "/r/A.fs" && freshRefused.Contains "test-prune" @>
 
 // --- a diagnostic-only red in a file the change did not touch ------------------------
 

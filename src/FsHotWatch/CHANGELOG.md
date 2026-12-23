@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: a file still red after the one re-check is checked by a new checker that shares no state with the daemon's before
+  the verdict is graded. A false type error could survive the re-check, because the bad state was in the checker itself,
+  and redden a land gate over a file that compiles. If the new checker reports nothing, the run is green and its record
+  replaces the false one; if it reports an error, the file stays red. The log line gives both answers and the time the
+  new checker took (FSHW-149).
+- feat!: `SuspectRecheck.settle` returns `Settled`, and `Seams` gains `AskFresh`; `StillSuspect` says what each file
+  holds (FSHW-149).
 - fix: the one re-check of a suspect file asks the compiler, not the file's saved check record, and what the compiler
   answers replaces that record. The re-check used to drop the in-memory answer and then read the same record back, so
   one false type error reddened every later check of that tree, in this workspace and in its siblings (FSHW-142).

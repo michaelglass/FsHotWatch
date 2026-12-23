@@ -3933,7 +3933,10 @@ type Daemon
         displacement: TaskCache.DisplacementCapture,
         // Why this daemon started (FSHW-1), shared with the scans that record it: set by
         // `RunWith` from the lifecycle file before its cold scan starts.
-        startCause: DaemonLifecycle.StartCause ref
+        startCause: DaemonLifecycle.StartCause ref,
+        // Builds the checker a file is asked of when its error survived the re-check
+        // (`SuspectRecheck`): one that shares no state with `checker`.
+        freshChecker: unit -> FSharpChecker
     ) =
 
     // 0 until the first Dispose claims it. `Run`, `RunWithIpc` and the owner's `use` all
@@ -4167,10 +4170,10 @@ type Daemon
 
     /// Once per tree, before a verdict is graded: re-check every file whose latest check
     /// left an `fcs-internal` entry, and every diagnostic-only red in a file no edit touched
-    /// (`SuspectRecheck.settle`). `awaitQuiet` waits until the
-    /// host owns no work; it is what a held test run is waited for with, and what the
-    /// re-check's own scan is settled with.
-    member internal this.RecheckSuspectOnce(awaitQuiet: unit -> Async<unit>) : Async<SuspectRecheck.Outcome option> =
+    /// (`SuspectRecheck.settle`), and ask a fresh checker about each one still red.
+    /// `awaitQuiet` waits until the host owns no work; it is what a held test run is waited
+    /// for with, and what the re-check's own scans are settled with.
+    member internal this.RecheckSuspectOnce(awaitQuiet: unit -> Async<unit>) : Async<SuspectRecheck.Settled option> =
         let internalSuspects () =
             host.GetErrorsByPlugin(PluginActivity.FcsInternalPluginName)
             |> Map.toList
@@ -4188,10 +4191,42 @@ type Daemon
                         |> List.distinct
                   StillSuspect =
                     fun () ->
-                        internalSuspects () @ (host.FailingReasons false |> Map.keys |> List.ofSeq)
+                        let failing = host.FailingReasons false
+
+                        // At any severity: an entry under this key is a fault of the check.
+                        let faults =
+                            host.GetErrorsByPlugin(PluginActivity.FcsInternalPluginName)
+                            |> Map.map (fun _ entries ->
+                                entries |> List.map (fun entry -> PluginActivity.FcsInternalPluginName, entry))
+
+                        internalSuspects () @ List.ofSeq failing.Keys
                         |> List.distinct
+                        |> List.map (fun file ->
+                            file,
+                            [ failing; faults ]
+                            |> List.collect (Map.tryFind file >> Option.defaultValue [])
+                            |> List.distinct
+                            |> List.map (fun (plugin, entry) ->
+                                $"%s{plugin} line %d{entry.Line}: %s{entry.Message.ReplaceLineEndings(string ' ')}"))
+                        |> Map.ofList
                   Drop = fun file -> pipeline.DropAnswer(AbsFilePath.create file)
-                  Recheck = this.ScanAll }
+                  Recheck = this.ScanAll
+                  AskFresh =
+                    fun files ->
+                        async {
+                            let took = Diagnostics.Stopwatch.StartNew()
+
+                            let! answered =
+                                pipeline.AskAfresh(
+                                    freshChecker (),
+                                    files |> List.map AbsFilePath.create,
+                                    this.ScanAll()
+                                )
+
+                            return
+                                { Answered = answered |> Set.map AbsFilePath.value
+                                  Took = took.Elapsed }
+                        } }
               TreeHash =
                 fun () ->
                     try
@@ -5920,6 +5955,102 @@ module Daemon =
     let internal optionsRecordsLoader (repoRoot: string) (portable: OptionsPortable.Mode) : IWorkspaceLoader =
         optionsRecordsLoaderOver id (OutcomeStore.openFor repoRoot (Logging.info "options-records")) repoRoot portable
 
+    /// The warm checker a daemon runs on.
+    ///
+    /// `keepAssemblyContents = true` is what lets an analyzer walk a TYPED TREE:
+    /// `AnalyzersPlugin` reads `ImplementationFile` off the check results and hands
+    /// it to the SDK as `CliContext.TypedTree`. An analyzer that needs typed
+    /// information and receives `None` returns no findings rather than failing, so
+    /// dropping this flag would not surface as an error — it would silently weaken
+    /// every typed-tree rule. The retention is therefore a capability, and its cost
+    /// is the thing to measure, not the thing to assume.
+    ///
+    /// Named rather than inlined into `create` so that capability has a test: a test
+    /// checks a file through this checker and asserts implementation contents came
+    /// back.
+    /// `keepAllBackgroundResolutions = false` because nothing reads them.
+    ///
+    /// That flag retains every symbol-use resolution for a project so that
+    /// `GetAllUsesOfAllSymbolsInFile`, `GetUsesOfSymbolInFile` and the semantic
+    /// classification APIs can be answered later, for files other than the one just
+    /// checked. This daemon asks only about the file just checked: the analyzers key
+    /// reads `GetAllUsesOfAllSymbolsInFile` off that file's own foreground result
+    /// (`CacheInputs.usedShapes`), which answers with the flag off. Otherwise the
+    /// daemon reads `checkResults.Diagnostics` and `.ImplementationFile`, and the
+    /// second is fed by `keepAssemblyContents`, not by this.
+    ///
+    /// Retained resolutions are held for the whole project graph, so on a 2000-file
+    /// tree this is retention proportional to the repository for a capability with
+    /// no consumer. Scans on that tree were recorded at a 9.4 GB median RSS and a
+    /// 26.6 GB managed peak.
+    ///
+    /// If a future feature needs symbol uses — a rename, a find-references, a
+    /// semantic highlight — turn this back on WITH that feature, and measure it
+    /// then. It is cheap to restore and expensive to leave on speculatively.
+    ///
+    /// `cacheSizes` bounds the TransparentCompiler's caches; see
+    /// `DefaultCheckerCacheSizeFactor`.
+    ///
+    /// Its project bootstraps are counted from the start (`FcsBootstraps`), so each
+    /// scan's record says how many import graphs the checker has computed.
+    ///
+    /// Projects whose `TcGlobals` options differ from the first project's check through
+    /// siblings of the same configuration (`CheckerPartitions.adopt`, AUTOMATION-1656).
+    ///
+    /// `shareImports` is FCS's `shareImportedAssemblies`, its default for a warm checker; see
+    /// `createUnsharedChecker`.
+    let private buildChecker (shareImports: bool) (cacheSizes: TransparentCompiler.CacheSizes) =
+        let create () =
+            let checker =
+                FSharpChecker.Create(
+                    keepAssemblyContents = true,
+                    keepAllBackgroundResolutions = false,
+                    parallelReferenceResolution = true,
+                    useTransparentCompiler = true,
+                    transparentCompilerCacheSizes = cacheSizes,
+                    shareImportedAssemblies = shareImports
+                )
+
+            FcsBootstraps.attach checker
+            checker
+
+        let checker = create ()
+        CheckerPartitions.adopt checker create
+        checker
+
+    /// The checker a daemon runs on, with FCS sharing imported assemblies between projects.
+    let createCheckerWithCacheSizes (cacheSizes: TransparentCompiler.CacheSizes) = buildChecker true cacheSizes
+
+    /// A checker with the settings of the daemon's own that shares no imported assembly, with
+    /// another checker or between its own projects: what a suspect answer is checked against
+    /// (`SuspectRecheck`, FSHW-149). It costs a cold check of the file's project and of every
+    /// project that one references, so build it only for that and let go of it.
+    let internal createUnsharedChecker (cacheSizes: TransparentCompiler.CacheSizes) = buildChecker false cacheSizes
+
+    /// The checker's cache sizes at `factor`: FCS's own, except that the per-file
+    /// type-checks (`TcIntermediate`) are never released while they are current.
+    ///
+    /// Before dotnet/fsharp#20643 FCS keyed a file's type-check by the content of the file
+    /// and of the files before it, not by the type-check results it was computed from, so a
+    /// cached file held the types of one particular computation of each file above it. When
+    /// an upstream file's entry was released and a downstream one kept, the next check
+    /// computed the upstream file again and folded the kept entry, which named the first
+    /// declaration of its types, into an environment holding the second: the compiler
+    /// reported a type as incompatible with itself. Our FCS carries the fix
+    /// (docs/upstream-fcs.md, `CheckerEvictionTests`); a release now costs a recomputation
+    /// of every file below it instead. Entries go in least-recently-used order and a check
+    /// reaches a project's files in dependency order, so once the checked files outnumber
+    /// the entries kept strongly (20 × factor), the top of the largest project goes first
+    /// and the next collection frees it.
+    ///
+    /// Unbounded is still bounded: the cache keeps one version of each (file, project)
+    /// strongly and demotes the others when a new one is computed, so it holds one
+    /// type-check per file the daemon checks — what a full check computes anyway. The
+    /// factor keeps bounding every other cache, including the superseded versions.
+    let checkerCacheSizes (factor: int) : TransparentCompiler.CacheSizes =
+        { TransparentCompiler.CacheSizes.Create factor with
+            TcIntermediateKeepStrongly = Int32.MaxValue }
+
     let private constructDaemon
         (processRegistry: ProcessRegistry.Registry)
         (checker: FSharpChecker)
@@ -6544,7 +6675,8 @@ module Daemon =
                 snapshots,
                 beforeScanPublication,
                 displacement,
-                startCause
+                startCause,
+                (fun () -> createUnsharedChecker (checkerCacheSizes opts.CheckerCacheSizeFactor))
             )
         with _ ->
             lifetime.Dispose()
@@ -6646,89 +6778,6 @@ module Daemon =
         (watcherFactory: WatcherFactory)
         =
         createWithCore checker repoRoot opts (Some loader) mapProjectOptions None watcherFactory
-
-    /// The warm checker a daemon runs on.
-    ///
-    /// `keepAssemblyContents = true` is what lets an analyzer walk a TYPED TREE:
-    /// `AnalyzersPlugin` reads `ImplementationFile` off the check results and hands
-    /// it to the SDK as `CliContext.TypedTree`. An analyzer that needs typed
-    /// information and receives `None` returns no findings rather than failing, so
-    /// dropping this flag would not surface as an error — it would silently weaken
-    /// every typed-tree rule. The retention is therefore a capability, and its cost
-    /// is the thing to measure, not the thing to assume.
-    ///
-    /// Named rather than inlined into `create` so that capability has a test: a test
-    /// checks a file through this checker and asserts implementation contents came
-    /// back.
-    /// `keepAllBackgroundResolutions = false` because nothing reads them.
-    ///
-    /// That flag retains every symbol-use resolution for a project so that
-    /// `GetAllUsesOfAllSymbolsInFile`, `GetUsesOfSymbolInFile` and the semantic
-    /// classification APIs can be answered later, for files other than the one just
-    /// checked. This daemon asks only about the file just checked: the analyzers key
-    /// reads `GetAllUsesOfAllSymbolsInFile` off that file's own foreground result
-    /// (`CacheInputs.usedShapes`), which answers with the flag off. Otherwise the
-    /// daemon reads `checkResults.Diagnostics` and `.ImplementationFile`, and the
-    /// second is fed by `keepAssemblyContents`, not by this.
-    ///
-    /// Retained resolutions are held for the whole project graph, so on a 2000-file
-    /// tree this is retention proportional to the repository for a capability with
-    /// no consumer. Scans on that tree were recorded at a 9.4 GB median RSS and a
-    /// 26.6 GB managed peak.
-    ///
-    /// If a future feature needs symbol uses — a rename, a find-references, a
-    /// semantic highlight — turn this back on WITH that feature, and measure it
-    /// then. It is cheap to restore and expensive to leave on speculatively.
-    ///
-    /// `cacheSizes` bounds the TransparentCompiler's caches; see
-    /// `DefaultCheckerCacheSizeFactor`.
-    ///
-    /// Its project bootstraps are counted from the start (`FcsBootstraps`), so each
-    /// scan's record says how many import graphs the checker has computed.
-    ///
-    /// Projects whose `TcGlobals` options differ from the first project's check through
-    /// siblings of the same configuration (`CheckerPartitions.adopt`, AUTOMATION-1656).
-    let createCheckerWithCacheSizes (cacheSizes: TransparentCompiler.CacheSizes) =
-        let create () =
-            let checker =
-                FSharpChecker.Create(
-                    keepAssemblyContents = true,
-                    keepAllBackgroundResolutions = false,
-                    parallelReferenceResolution = true,
-                    useTransparentCompiler = true,
-                    transparentCompilerCacheSizes = cacheSizes
-                )
-
-            FcsBootstraps.attach checker
-            checker
-
-        let checker = create ()
-        CheckerPartitions.adopt checker create
-        checker
-
-    /// The checker's cache sizes at `factor`: FCS's own, except that the per-file
-    /// type-checks (`TcIntermediate`) are never released while they are current.
-    ///
-    /// Before dotnet/fsharp#20643 FCS keyed a file's type-check by the content of the file
-    /// and of the files before it, not by the type-check results it was computed from, so a
-    /// cached file held the types of one particular computation of each file above it. When
-    /// an upstream file's entry was released and a downstream one kept, the next check
-    /// computed the upstream file again and folded the kept entry, which named the first
-    /// declaration of its types, into an environment holding the second: the compiler
-    /// reported a type as incompatible with itself. Our FCS carries the fix
-    /// (docs/upstream-fcs.md, `CheckerEvictionTests`); a release now costs a recomputation
-    /// of every file below it instead. Entries go in least-recently-used order and a check
-    /// reaches a project's files in dependency order, so once the checked files outnumber
-    /// the entries kept strongly (20 × factor), the top of the largest project goes first
-    /// and the next collection frees it.
-    ///
-    /// Unbounded is still bounded: the cache keeps one version of each (file, project)
-    /// strongly and demotes the others when a new one is computed, so it holds one
-    /// type-check per file the daemon checks — what a full check computes anyway. The
-    /// factor keeps bounding every other cache, including the superseded versions.
-    let checkerCacheSizes (factor: int) : TransparentCompiler.CacheSizes =
-        { TransparentCompiler.CacheSizes.Create factor with
-            TcIntermediateKeepStrongly = Int32.MaxValue }
 
     /// `createCheckerWithCacheSizes` at `DefaultCheckerCacheSizeFactor`.
     let createChecker () =
