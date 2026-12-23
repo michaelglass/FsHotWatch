@@ -355,6 +355,15 @@ type internal AfterMiss =
     /// Wait for an earlier file's dispatched check, then walk again.
     | WaitFor of Tasks.Task
 
+/// A checker asked about files whose answer from the pipeline's own checker is not trusted
+/// (`CheckPipeline.AskAfresh`), and the files it has answered for.
+type internal SecondOpinion(checker: FSharpChecker) =
+    let answered = ConcurrentDictionary<CheckSlot, unit>()
+
+    member _.Checker = checker
+    member _.NoteAnswered(slot: CheckSlot) = answered[slot] <- ()
+    member _.HasAnswered(slot: CheckSlot) : bool = answered.ContainsKey slot
+
 /// Manages project options and performs incremental file checking with the warm FSharpChecker.
 type CheckPipeline
     (
@@ -496,8 +505,13 @@ type CheckPipeline
     /// first, so one checker reported one project's `--reflectionfree` against another
     /// (AUTOMATION-1656; `CheckerPartitions.globalsOptions`). Only the FCS call goes to
     /// it; generations and frames are kept under `checker` alone.
-    let checkerFor (options: FSharpProjectOptions) =
-        CheckerPartitions.forOptions checker options.OtherOptions
+    let checkerFor (family: FSharpChecker) (options: FSharpProjectOptions) =
+        CheckerPartitions.forOptions family options.OtherOptions
+
+    /// The files being checked through another checker than `checker` (`AskAfresh`).
+    let secondOpinions = ConcurrentDictionary<CheckSlot, SecondOpinion>()
+
+    let mutable parseAndCheck = ProjectSnapshots.parseAndCheck
 
     let mutable nextVersion = 0L
     // ADR-047: the read sequence `CheckedAgainst.ReadAt` is drawn from.
@@ -1450,6 +1464,54 @@ type CheckPipeline
                 ProjectSnapshots.invalidateShared checker options
         | false, _ -> ()
 
+    /// `DropAnswer` for each of `files`, then run `scan` with their checks going to `fresh`
+    /// instead of this pipeline's checker, and return the files `fresh` answered for (in every
+    /// project that compiles them). Every other file's check, and every check once `scan` has
+    /// ended, goes to the pipeline's own checker, so `fresh` can be collected then. Its answers
+    /// are cached and filed like any other, which is what keeps the pipeline's own checker
+    /// from being asked again about an unchanged file.
+    member internal this.AskAfresh
+        (fresh: FSharpChecker, files: AbsFilePath list, scan: Async<unit>)
+        : Async<Set<AbsFilePath>> =
+        async {
+            let opinion = SecondOpinion fresh
+
+            let slotsOf (file: AbsFilePath) : CheckSlot list =
+                match projectOptionsByFile.TryGetValue file with
+                | true, optionsList ->
+                    [ for options in optionsList ->
+                          { File = file
+                            Project = options.ProjectFileName } ]
+                | false, _ -> []
+
+            let asked = [ for file in files -> file, slotsOf file ]
+
+            try
+                // Before the drop: a check in the generation it starts is `fresh`'s.
+                for _, slots in asked do
+                    for slot in slots do
+                        secondOpinions[slot] <- opinion
+
+                files |> List.iter this.DropAnswer
+                do! scan
+            finally
+                for _, slots in asked do
+                    for slot in slots do
+                        secondOpinions.TryRemove slot |> ignore
+
+            return
+                asked
+                |> List.filter (fun (_, slots) -> not slots.IsEmpty && slots |> List.forall opinion.HasAnswered)
+                |> List.map fst
+                |> Set.ofList
+        }
+
+    /// Test seam: put each question for FCS to `ask`, given the checker it was meant for.
+    member internal _.AskThrough
+        (ask: FSharpChecker -> string -> FSharpProjectSnapshot -> Async<FSharpParseFileResults * FSharpCheckFileAnswer>)
+        =
+        parseAndCheck <- ask
+
     /// Register project options for a project. Maps each of its checkable source files
     /// to these options; the generated files in obj/ and bin/ are compiled but never
     /// checked on their own, so they are not mapped.
@@ -1587,10 +1649,6 @@ type CheckPipeline
             cts: CancellationTokenSource
         ) : Async<(FileCheckResult * (string * string) list) option> =
         async {
-            // FCS checks through the checker of this project's `TcGlobals` options
-            // (AUTOMATION-1656). Generations and frames stay `checker`'s, the family's
-            // one bookkeeping: they name snapshot versions, not checker state.
-            let fcs = checkerFor options
             let absPath = openFile.Path
             let source = openFile.Text
             let version = this.NextVersion()
@@ -1601,6 +1659,17 @@ type CheckPipeline
             let slot: CheckSlot =
                 { File = checkedFile
                   Project = project }
+
+            let secondOpinion =
+                match secondOpinions.TryGetValue slot with
+                | true, opinion -> Some opinion
+                | false, _ -> None
+
+            // FCS checks through the checker of this project's `TcGlobals` options
+            // (AUTOMATION-1656). Generations and frames stay `checker`'s, the family's
+            // one bookkeeping: they name snapshot versions, not checker state.
+            let fcs =
+                checkerFor (secondOpinion |> Option.map _.Checker |> Option.defaultValue checker) options
 
             let projectName = Path.GetFileName project
 
@@ -1632,7 +1701,7 @@ type CheckPipeline
                         PathFrame.toVirtual frame absPath
                     | None -> absPath
 
-                let! firstParse, firstAnswer = ProjectSnapshots.parseAndCheck fcs checkedPath framed.Snapshot
+                let! firstParse, firstAnswer = parseAndCheck fcs checkedPath framed.Snapshot
 
                 // A diagnostic that declares a type incompatible with ITSELF is not
                 // code feedback — the compiler renders two types so they can be told
@@ -1654,7 +1723,7 @@ type CheckPipeline
                         answeredFrom.Value <- origin
                         inFlight[slot] <- (project, origin)
                         started.Value <- Some(project, origin)
-                        return! ProjectSnapshots.parseAndCheck fcs checkedPath framed.Snapshot
+                        return! parseAndCheck fcs checkedPath framed.Snapshot
                     }
 
                 let! (parseResults, checkAnswer), _ =
@@ -1683,6 +1752,8 @@ type CheckPipeline
                     let checkResults =
                         match checkAnswer with
                         | FSharpCheckFileAnswer.Succeeded checkResults ->
+                            secondOpinion |> Option.iter _.NoteAnswered(slot)
+
                             activity.Log(
                                 checkedLine
                                     fileName

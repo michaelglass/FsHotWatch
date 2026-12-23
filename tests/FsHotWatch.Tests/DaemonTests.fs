@@ -8142,7 +8142,7 @@ let ``the settle re-check waits for a held test run and never interrupts it`` ()
 
             let outcome = daemon.RecheckSuspectOnce awaitQuiet |> Async.RunSynchronously
 
-            test <@ outcome = Some(SuspectRecheck.Outcome.Rechecked([ sourcePath ], [])) @>
+            test <@ outcome = Some(SuspectRecheck.Settled.Cleared [ sourcePath ]) @>
             // First wait: the entry had not been dropped, and the run was still going.
             test <@ seenWhileHeld[0] = (true, false) @>
             // The run finished on its own, and the entry was then re-checked away.
@@ -8262,7 +8262,7 @@ let ``a false error on file as a check record is re-checked by the compiler, and
             let outcome =
                 second.RecheckSuspectOnce(fun () -> second.Settle()) |> Async.RunSynchronously
 
-            test <@ outcome = Some(SuspectRecheck.Outcome.Rechecked([ suspect ], [])) @>
+            test <@ outcome = Some(SuspectRecheck.Settled.Cleared [ suspect ]) @>
             let logged = outcome |> Option.map SuspectRecheck.logLine
 
             test <@ logged = Some $"re-checked 1 suspect file(s) once for this tree: %s{suspect}; no survivor" @>
@@ -8292,10 +8292,84 @@ let ``a type error the compiler still reports on the re-check stays red`` () =
         let outcome =
             second.RecheckSuspectOnce(fun () -> second.Settle()) |> Async.RunSynchronously
 
-        test <@ outcome = Some(SuspectRecheck.Outcome.Rechecked([ suspect ], [ suspect ])) @>
+        test <@ outcome |> Option.map SuspectRecheck.Settled.survivors = Some [ suspect ] @>
         test <@ (fcsEntries second).ContainsKey suspect @>
-        // Red on a fresh answer, not on the saved one.
-        test <@ second.Pipeline.CheckStarts = startsBefore + 1L @>)
+        // Red on two answers made now, the daemon's checker's and a fresh one's, not on the
+        // saved one.
+        test <@ second.Pipeline.CheckStarts = startsBefore + 2L @>
+
+        test
+            <@
+                match outcome with
+                | Some(SuspectRecheck.Settled.AskedFresh(_, [ compared ], _)) ->
+                    not compared.Own.IsEmpty
+                    && compared.Fresh = SuspectRecheck.FreshAnswer.Red compared.Own
+                | _ -> false
+            @>
+
+        // The record on file still says so to the next daemon.
+        use third = daemonOver ()
+        test <@ (recordOf third options suspect |> snd).Diagnostics |> List.isEmpty |> not @>)
+
+/// What a checker answers when it is asked to check one file.
+type private CheckAnswer =
+    FSharp.Compiler.CodeAnalysis.FSharpParseFileResults * FSharp.Compiler.CodeAnalysis.FSharpCheckFileAnswer
+
+/// Make `daemon`'s own checker answer `falseAnswer` whenever it is asked about `suspect`,
+/// however often and in whatever generation. Every other checker answers truly.
+let private keepLying (daemon: Daemon) (suspect: string) (falseAnswer: CheckAnswer) =
+    daemon.Pipeline.AskThrough(fun checker path snapshot ->
+        if obj.ReferenceEquals(checker, daemon.Checker) && path = suspect then
+            async.Return falseAnswer
+        else
+            ProjectSnapshots.parseAndCheck checker path snapshot)
+
+[<Fact(Timeout = 120000)>]
+let ``a false error the daemon's checker keeps giving is cleared by a fresh checker, whose record replaces it`` () =
+    // FSHW-149: FSHW-129's land gate went red on a file that compiles. The error survived the
+    // re-check, because the bad state was the checker's own.
+    withRecordedProject "daemon-suspect-lying" "let value = 1" (fun daemonOver options suspect ->
+        // What a checker says about the file when it holds other text for it.
+        let falseAnswer =
+            sharedChecker.Value.ParseAndCheckFileInProject(
+                suspect,
+                0,
+                FSharp.Compiler.Text.SourceText.ofString "module Suspect\nlet value: int = \"text\"\n",
+                options
+            )
+            |> Async.RunSynchronously
+
+        do
+            use first = daemonOver ()
+            keepLying first suspect falseAnswer
+            first.ScanAll() |> Async.RunSynchronously
+            // Preconditions: the daemon is red, and so is the record it filed.
+            test <@ (fcsEntries first).ContainsKey suspect @>
+            test <@ (recordOf first options suspect |> snd).Diagnostics |> List.isEmpty |> not @>
+
+            let outcome =
+                first.RecheckSuspectOnce(fun () -> first.Settle()) |> Async.RunSynchronously
+
+            test <@ first.Host.FailingReasons false |> Map.isEmpty @>
+
+            match outcome with
+            | Some(SuspectRecheck.Settled.AskedFresh(files, [ compared ], _) as settled) ->
+                test <@ files = [ suspect ] && compared.File = suspect @>
+                test <@ compared.Fresh = SuspectRecheck.FreshAnswer.Clean @>
+                // The line the daemon logs holds both answers.
+                let line = SuspectRecheck.logLine settled
+                test <@ line.Contains "still reported [fcs line 2: " @>
+                test <@ line.Contains "reported nothing" @>
+            | other -> failwith $"expected a fresh checker's answer, got %A{other}"
+
+            // The fresh checker is let go of, and its answer still stands on the next scan.
+            first.ScanAll() |> Async.RunSynchronously
+            test <@ first.Host.FailingReasons false |> Map.isEmpty @>
+
+        use later = daemonOver ()
+        test <@ (recordOf later options suspect |> snd).Diagnostics |> List.isEmpty @>
+        later.ScanAll() |> Async.RunSynchronously
+        test <@ later.Host.FailingReasons false |> Map.isEmpty @>)
 
 [<Fact>]
 let ``fshw format names each file the formatter could not process instead of counting it as formatted`` () =
