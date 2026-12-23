@@ -297,7 +297,7 @@ let ``the index seal carries over a data edit and not over a source edit`` () =
 
         let carry (state: PluginState.TestPruneState) =
             CheckHandlers.carrySeal
-                (fun rel -> rel.EndsWith ".fs")
+                (fun () rel -> rel.EndsWith ".fs")
                 (fun () -> disk.Value)
                 (fun seal -> disk.Value <- seal)
                 (ReceiptInputTree.readTree root)
@@ -320,3 +320,26 @@ let ``the index seal carries over a data edit and not over a source edit`` () =
         write root "tests/P1/data.json" "third"
         disk.Value <- None
         test <@ (carry carried).SealedTree = carried.SealedTree @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``with no seal to carry the index is not read`` () =
+    // Reading it throws on an index that was never created, and the build that asked then
+    // launched nothing.
+    withTempDir "tp-no-seal" (fun root ->
+        write root "src/Lib.fs" "module Lib\n"
+        let tree = ReceiptInputTree.readTree root
+
+        let carry (state: PluginState.TestPruneState) =
+            CheckHandlers.carrySeal
+                (fun () -> failwith "the index was read")
+                (fun () -> None)
+                (fun _ -> failwith "a seal was written")
+                tree
+                state
+
+        let unsealed =
+            (create (Path.Combine(root, "tp.db")) root None None None None None []).Init
+
+        test <@ (carry unsealed).SealedTree.IsNone @>
+        // Sealed at this very tree already.
+        test <@ (carry { unsealed with SealedTree = tree }).SealedTree = tree @>)

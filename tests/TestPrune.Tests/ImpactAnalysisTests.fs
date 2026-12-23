@@ -467,6 +467,21 @@ module ``File-dependency attributes`` =
         | RunAll r -> failwith $"Expected RunSubset, got %s{SelectionReason.describe r}"
 
     [<Fact>]
+    let ``DependsOnGlob ending in a double star matches every file below`` () =
+        let attrs =
+            Map.ofList [ "Tests.testA", [ ("DependsOnGlobAttribute", """["data/**"]""") ] ]
+
+        let result, _events =
+            selectTests
+                (fromAnalysisResults [ standardGraph ] |> withAttributes attrs)
+                [ "data/deep/case.yaml" ]
+                Map.empty
+
+        match result with
+        | RunSubset tests -> test <@ tests |> List.map _.TestMethod = [ "testA" ] @>
+        | RunAll r -> failwith $"Expected RunSubset, got %s{SelectionReason.describe r}"
+
+    [<Fact>]
     let ``DependsOnGlob does not fire for unrelated changes`` () =
         let store = fromAnalysisResults [ standardGraph ]
 
@@ -583,6 +598,24 @@ module ``File-dependency attributes`` =
         match matched with
         | RunSubset ts -> test <@ ts |> List.exists (fun t -> t.TestMethod = "testA") @>
         | RunAll r -> failwith $"Expected RunSubset, got %s{SelectionReason.describe r}"
+
+    [<Fact>]
+    let ``two changed files with their own declarations name both declaring symbols`` () =
+        let store = fromAnalysisResults [ standardGraph ]
+
+        let attrs =
+            Map.ofList
+                [ "Tests.testA", [ ("DependsOnFileAttribute", """["data/x.json"]""") ]
+                  "Lib.funcB", [ ("DependsOnGlobAttribute", """["config/?.toml"]""") ] ]
+
+        let _result, events =
+            selectTests (store |> withAttributes attrs) [ "data/x.json"; "config/a.toml" ] Map.empty
+
+        test
+            <@
+                events
+                |> List.contains (TestSelectedEvent("Tests.testA", MultipleChanges [ "Tests.testA"; "Lib.funcB" ]))
+            @>
 
     [<Fact>]
     let ``hash-derived change and file-dep change both fire; hash reason wins`` () =

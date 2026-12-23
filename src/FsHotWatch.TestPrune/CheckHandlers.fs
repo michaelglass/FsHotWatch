@@ -324,9 +324,10 @@ type internal BuildCompletedEnv =
 /// so no `BatchChecked` would seal the new tree. A build's launch would wait out `DiffWait.bound`
 /// for one, and the declared-file selection would refuse an index that describes this tree
 /// (AUTOMATION-1597). Not when a flush has written rows since the seal: the seal on disk is then
-/// cleared, and names no tree.
+/// cleared, and names no tree. `indexInputs` reads the index, so it is asked for only once
+/// there is a seal to carry.
 let internal carrySeal
-    (indexInputs: string -> bool)
+    (indexInputs: unit -> string -> bool)
     (loadSeal: unit -> string option)
     (saveSeal: string option -> unit)
     (current: ReceiptTree option)
@@ -334,7 +335,7 @@ let internal carrySeal
     : TestPruneState =
     match state.SealedTree, current with
     | Some sealedAt, Some current when sealedAt.Identity <> current.Identity && loadSeal () = Some sealedAt.Identity ->
-        match ReceiptInputTree.sealCarriesTo indexInputs sealedAt current with
+        match ReceiptInputTree.sealCarriesTo (indexInputs ()) sealedAt current with
         | Ok moved ->
             saveSeal (Some current.Identity)
 
@@ -516,7 +517,7 @@ let internal onBuildCompletedWith
                         let stateWithAffected =
                             if hasCachedResults then
                                 carrySeal
-                                    (env.IndexInputs ctx)
+                                    (fun () -> env.IndexInputs ctx)
                                     env.LoadSeal
                                     env.SaveSeal
                                     currentReceiptTree

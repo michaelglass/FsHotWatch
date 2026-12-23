@@ -42,7 +42,7 @@ let private declaredBy (sources: string list) =
 let ``a file declaration is read however it is spelled`` (attribute: string) =
     let declared = declaredBy [ testsDeclaring attribute ]
     test <@ declared.Declarations = [ Declaration.File "data/x.json" ] @>
-    test <@ declared.Unreadable = [] @>
+    test <@ List.isEmpty declared.Unreadable @>
 
 [<Fact>]
 let ``a literal defined in another file is resolved`` () =
@@ -52,7 +52,7 @@ let ``a literal defined in another file is resolved`` () =
               testsDeclaring "DependsOnGlob(Paths.All)" ]
 
     test <@ declared.Declarations = [ Declaration.Glob "data/*.json" ] @>
-    test <@ declared.Unreadable = [] @>
+    test <@ List.isEmpty declared.Unreadable @>
 
 [<Fact>]
 let ``text that only mentions a declaration declares nothing`` () =
@@ -62,13 +62,72 @@ let ``text that only mentions a declaration declares nothing`` () =
 
     test <@ declared = { Declarations = []; Unreadable = [] } @>
 
+/// A watcher reads sources mid-edit, so half a token must neither throw nor hide the rest.
 [<Theory>]
+[<InlineData("let s = \"open")>]
+[<InlineData("let s = @\"open")>]
+[<InlineData("let s = \"\"\"open")>]
+[<InlineData("(* open")>]
+[<InlineData("let ``open")>]
+[<InlineData("// no newline")>]
+[<InlineData("let c = '\\")>]
+[<InlineData("let c = '")>]
+[<InlineData("let i = $")>]
+[<InlineData("let name")>]
+[<InlineData("[<")>]
+[<InlineData("[<Literal")>]
+[<InlineData("[<Literal>]")>]
+[<InlineData("[<Literal>]\nlet Port = 80")>]
+let ``a half-typed source declares what comes before the break`` (broken: string) =
+    let declared =
+        declaredBy [ testsDeclaring """DependsOnFile("data/x.json")""" + broken ]
+
+    test <@ declared.Declarations = [ Declaration.File "data/x.json" ] @>
+
+[<Fact>]
+let ``strings, characters and type variables around a declaration are read past`` () =
+    let before =
+        "let a = \"q\\\" [< \\n\\t\\r\\\\ \\u0041\"\nlet b = @\"say \"\"[<\"\"\"\nlet c = '\\''\nlet d = '['\nlet id (x: 'a) = x\nlet ``a [< name`` = 1\nlet e = $\"{d}\"\nlet f = (*)\n"
+
+    let declared =
+        declaredBy [ before + testsDeclaring """DependsOnFile("data/x.json")""" ]
+
+    test <@ declared.Declarations = [ Declaration.File "data/x.json" ] @>
+
+[<Fact>]
+let ``a glob's question mark matches one character of a segment`` () =
+    let isMatch = matcher (Declaration.Glob "data/?.json")
+    test <@ isMatch "data/x.json" @>
+    test <@ not (isMatch "data/xy.json") @>
+    test <@ not (isMatch "data//.json") @>
+
+[<Fact>]
+let ``a glob ending in a double star matches every file below`` () =
+    let isMatch = matcher (Declaration.Glob "data/**")
+    test <@ isMatch "data/x.json" @>
+    test <@ isMatch "data/deep/x.json" @>
+    test <@ not (isMatch "other/x.json") @>
+
+[<Fact>]
+let ``literals defined through each other are reported, not followed for ever`` () =
+    let declared =
+        declaredBy
+            [ "[<Literal>]\nlet A = B\n[<Literal>]\nlet B = A\n"
+              testsDeclaring "DependsOnFile(A)" ]
+
+    test <@ List.isEmpty declared.Declarations @>
+    test <@ declared.Unreadable.Length = 1 @>
+
+[<Theory>]
+[<InlineData("DependsOnFile($\"data/x.json\")")>]
+[<InlineData("DependsOnFile()")>]
+[<InlineData("DependsOnFile(f \"x\")")>]
 [<InlineData("DependsOnFile(Elsewhere.Path)")>]
 [<InlineData("DependsOnFile(\"../outside.json\")")>]
 [<InlineData("DependsOnFile(\"/etc/hosts\")")>]
 let ``a declaration that names no file of the repository is reported, not dropped`` (attribute: string) =
     let declared = declaredBy [ testsDeclaring attribute ]
-    test <@ declared.Declarations = [] @>
+    test <@ List.isEmpty declared.Declarations @>
     test <@ declared.Unreadable.Length = 1 @>
 
 [<Fact>]
@@ -234,7 +293,7 @@ let private checkNative (start: string -> (FileChangeKind -> unit) -> (string ->
         let other = write root "data/other.json" "third"
         test <@ reportedAfter "data/other.json" (fun () -> onFile other) @>)
 
-[<Fact(Timeout = 30000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``the native watcher reports an edit to a declared file and to no other data file`` () =
     checkNative (fun root onChange ->
         let handlers = ref None
@@ -249,7 +308,7 @@ let ``the native watcher reports an edit to a declared file and to no other data
 
         handlers.Value.Value)
 
-[<Fact(Timeout = 30000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a pooled session reports an edit to a declared file and to no other data file`` () =
     checkNative (fun root onChange ->
         let handlers = ref None
@@ -265,7 +324,7 @@ let ``a pooled session reports an edit to a declared file and to no other data f
         pool.Subscribe(root, root, [], 0.05, onChange) |> ignore
         handlers.Value.Value)
 
-[<Fact(Timeout = 30000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``the polling watcher reports an edit to a declared file and to no other data file`` () =
     withWatchedRepo (fun root ->
         let seen = ResizeArray<FileChangeKind>()
@@ -277,7 +336,7 @@ let ``the polling watcher reports an edit to a declared file and to no other dat
             watcher.Poll()
             test <@ (seen |> Seq.contains (SourceChanged [ path ])) = expected @>)
 
-[<Fact(Timeout = 30000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``the portable watcher opens a system watcher where each declared file lives`` () =
     withWatchedRepo (fun root ->
         let opened = ResizeArray<FileWatcher.SystemWatcherSpec * (string -> unit)>()

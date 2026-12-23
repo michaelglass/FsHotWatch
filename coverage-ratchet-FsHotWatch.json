@@ -1,5 +1,20 @@
 {
   "overrides": {
+    "DeclaredTestInputs.fs": {
+      "line": 99,
+      "branch": 87,
+      "reason": "new file (AUTOMATION-1597). Measured 2026-12-23 on macOS from the classes that exercise it (a full run can only cover more): line 99.6% (274/275), branch 90.2% (220/244). Uncovered, inspected: the fallback for a source that vanishes between listing and stat, compiler-generated branches of the list comprehensions, and token shapes the pattern matches rule out one at a time. Branch floor 3 points under the macOS value for Linux denominator drift; line is the guard."
+    },
+    "DeclaredFiles.fs": {
+      "line": 100,
+      "branch": 96,
+      "reason": "new file (AUTOMATION-1597). Measured 2026-12-23 on macOS from the classes that exercise it (a full run can only cover more): line 100% (61/61), branch 100% (18/18). Branch floor set under the macOS value for Linux denominator drift; line is the guard."
+    },
+    "FileDependencyPattern.fs": {
+      "line": 100,
+      "branch": 100,
+      "reason": "new file (AUTOMATION-1597): the glob dialect moved out of ImpactAnalysis.fs, compiled into both TestPrune.Core and FsHotWatch.Core. Every line and branch is driven by the tests of each. Explicit so that a report which drops the file fails coverage-check."
+    },
     "Lookup.fs": [
       {
         "line": 90,
