@@ -219,41 +219,6 @@ type ReplayedResultException(consumer: string, file: string) =
     member _.File = file
 
 module FileCheckResult =
-    /// What suppresses `result`'s diagnostics: `configured` codes, the file's `#nowarn`,
-    /// read against the compiler flags it was checked under (`FcsSuppression`).
-    let suppression (configured: Set<int>) (result: FileCheckResult) : FcsSuppression.Suppression =
-        FcsSuppression.Suppression.forFile configured result.ProjectOptions.OtherOptions result.Source
-
-    /// What the file alone silences: its own `#nowarn`, read against the compiler flags it
-    /// was checked under, and never the host's configured codes. A function of the file's
-    /// content and its options only, both of which a `check` record's key names.
-    let ownSuppression (result: FileCheckResult) : FcsSuppression.Suppression = suppression Set.empty result
-
-    /// `diagnostics` of a live check of `result`'s file, less what the file's own `#nowarn`
-    /// silences (`ownSuppression`): what a `check` record files, and what the check's
-    /// signatures (`CheckCache.fcsCheckSignature`, `ApiSignature.ofResult`) are computed
-    /// from (AUTOMATION-1664).
-    ///
-    /// The raw set is not a function of the key. A long-lived TransparentCompiler checker
-    /// that has seen a referenced assembly's stamp move reports, from then on, a warning the
-    /// file `#nowarn`s (made an error by `--warnaserror`); a cold checker of the same
-    /// inputs does not. Filed raw, one such check put a FAIL under a key whose clean
-    /// recompute passes.
-    let ownDiagnostics
-        (result: FileCheckResult)
-        (diagnostics: FSharp.Compiler.Diagnostics.FSharpDiagnostic[])
-        : FSharp.Compiler.Diagnostics.FSharpDiagnostic[] =
-        let own = ownSuppression result
-
-        diagnostics
-        |> Array.filter (fun d ->
-            not (
-                FcsSuppression.Suppression.silences
-                    own
-                    (d.Severity = FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error)
-                    d.ErrorNumber
-            ))
-
     /// `text` from `result`'s check (a diagnostic's message) as the worktree reads it:
     /// its virtual paths made real, and each store path of a placed reference replaced
     /// by the worktree path that reference was given as.
@@ -1195,26 +1160,15 @@ type AnalysisFileEvidence =
 module internal AnalysisFileEvidence =
     /// A result plus what the analysis of it concluded. Compiler errors and a failed
     /// symbol analysis are refusals; warnings are not, and neither is an error that
-    /// `suppressedCodes` or the file's own `#nowarn` silences (`FcsSuppression.Suppression.silences`).
-    let fromResultWith
-        (suppressionOf: unit -> FcsSuppression.Suppression)
-        (result: FileCheckResult)
-        (symbolAnalysis: Result<unit, string>)
-        =
+    /// `suppressedCodes` names (`FcsSuppression.blockingErrors`).
+    let fromResult (suppressedCodes: Set<int>) (result: FileCheckResult) (symbolAnalysis: Result<unit, string>) =
         let refusals =
             // Live or replayed (ADR-059 §17): the same blocking errors either way.
             [ match FileCheckResult.diagnostics result with
               | None -> yield "type checking did not complete"
-              // A suppression only silences errors, and building one reads the file's
-              // `#nowarn` lines and every compiler flag: about 0.1 ms, for every file a
-              // restart replays, most of which have no error to judge (AUTOMATION-1441).
-              | Some diagnostics when
-                  diagnostics
-                  |> Array.exists (fun d -> d.Severity = FSharp.Compiler.Diagnostics.FSharpDiagnosticSeverity.Error)
-                  ->
-                  for diagnostic in FcsSuppression.blockingErrors (suppressionOf ()) diagnostics do
+              | Some diagnostics ->
+                  for diagnostic in FcsSuppression.blockingErrors suppressedCodes diagnostics do
                       yield diagnostic.Message
-              | Some _ -> ()
 
               match symbolAnalysis with
               | Ok() -> ()
@@ -1223,11 +1177,6 @@ module internal AnalysisFileEvidence =
         { File = result.File
           ModelGeneration = result.ModelGeneration
           Refusals = List.distinct refusals }
-
-    /// `fromResultWith` the suppression `suppressedCodes` and the file's own `#nowarn`
-    /// lines and flags give.
-    let fromResult (suppressedCodes: Set<int>) (result: FileCheckResult) (symbolAnalysis: Result<unit, string>) =
-        fromResultWith (fun () -> FileCheckResult.suppression suppressedCodes result) result symbolAnalysis
 
     /// The outcomes produced under `modelGeneration`. Retiring a replaced model's analysis
     /// keeps these: a replayed `FileChecked` records its outcome for the current model

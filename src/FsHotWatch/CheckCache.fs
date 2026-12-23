@@ -314,7 +314,7 @@ let assemblyIdentity (assembly: System.Reflection.Assembly) : string =
 /// change nothing a check computes. `CheckCacheTests`' golden key fails on any change to how
 /// the key is computed and says to bump this.
 [<Literal>]
-let CheckRecordSchema = "fshw-check-semantics-v7"
+let CheckRecordSchema = "fshw-check-semantics-v8"
 
 /// A checker build: the components a check's answer depends on beyond the code it checks.
 type CheckerBuild =
@@ -1041,9 +1041,7 @@ let hashDiagnosticsOrFailure (extract: unit -> DiagnosticSignature seq) : string
 /// Returns "parse-only" for ParseOnly results (FCS aborted before type
 /// checking, so no useful signature is available).
 ///
-/// Hashes what the file's own `#nowarn` leaves (`FileCheckResult.ownDiagnostics`), never
-/// the raw set: a warm checker reports a `#nowarn`ed code a cold one does not
-/// (AUTOMATION-1664), and a replay answers with what the check filed.
+/// Hashes every diagnostic FCS reported; a replay answers with what the check filed.
 let fcsCheckSignature (result: FileCheckResult) : string =
     match result.CheckResults with
     | ParseOnly _ -> "parse-only"
@@ -1051,7 +1049,7 @@ let fcsCheckSignature (result: FileCheckResult) : string =
     | Replayed outputs -> outputs.FcsSignature
     | FullCheck(_, results) ->
         hashDiagnosticsOrFailure (fun () ->
-            FileCheckResult.ownDiagnostics result results.Diagnostics
+            results.Diagnostics
             |> Array.map (fun d ->
                 { StartLine = d.StartLine
                   StartColumn = d.StartColumn

@@ -207,8 +207,7 @@ let internal foldAnalysedFile
     // a syntax error refuses the analysis below, and that file is
     // reported as unanalysable instead (AUTOMATION-1391).
     if not currentClean then
-        let errCount =
-            fcsErrorCount (FileCheckResult.suppression ctx.FcsSuppressedCodes result) result.CheckResults
+        let errCount = fcsErrorCount ctx.FcsSuppressedCodes result.CheckResults
 
         Logging.warn
             "test-prune"
@@ -468,8 +467,7 @@ let internal onFileCheckedWith
             // `fcsClean = false` so a cross-restart replay treats those rows
             // as untrusted-for-diff. The next clean recheck overwrites the
             // rows and flips the sidecar back.
-            let currentClean =
-                not (hasFcsErrors (FileCheckResult.suppression ctx.FcsSuppressedCodes result) result.CheckResults)
+            let currentClean = not (hasFcsErrors ctx.FcsSuppressedCodes result.CheckResults)
 
             let storedFreshness =
                 let store = freshnessStore ()
