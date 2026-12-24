@@ -98,10 +98,11 @@ type private HeldLoader
 let ``deleting a scratch tree a daemon is evaluating in waits the evaluation out`` () =
     let root = FsHotWatch.TestRoots.TestRoot.freshPath "fshw-eval-delete"
     let projectDir = Path.Combine(root, "src", "MyProj")
+    let projectFile = Path.Combine(projectDir, "MyProj.fsproj")
     Directory.CreateDirectory(Path.Combine(projectDir, "obj")) |> ignore
 
     File.WriteAllText(
-        Path.Combine(projectDir, "MyProj.fsproj"),
+        projectFile,
         "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>\n"
     )
 
@@ -151,6 +152,14 @@ let ``deleting a scratch tree a daemon is evaluating in waits the evaluation out
         test <@ deleteFailure.Value = None @>
         test <@ discovery.Wait(HangWait) @>
         test <@ processWorkingDirectoryExists () @>
+
+        // The tree was deleted: its project file is gone, and nothing but this test writes one.
+        // The root itself proves nothing here. Discovery goes on after the evaluation it was held
+        // in, and what it then writes under `.fshw/` can make the root again (FSHW-148's check).
+        test <@ not (File.Exists projectFile) @>
+
+        // Discovery has ended, so nothing writes the root again.
+        deleteTempDir root
         test <@ not (Directory.Exists root) @>)
 
 // AUTOMATION-1390: this assembly moves the process working directory too (the tests above,

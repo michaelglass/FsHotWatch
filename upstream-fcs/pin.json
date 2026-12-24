@@ -27,7 +27,7 @@
       "reason": "a release-notes helper; it changes no compiler code"
     }
   ],
-  "build": 2,
+  "build": 3,
   "fsharpCoreFromNuGet": "11.0.102",
   "analyzers": {
     "FSharp.Analyzers.SDK": {
@@ -44,9 +44,9 @@
     },
     "FSharpLintAnalyzerShim": {
       "repository": "https://github.com/michaelglass/FsharpLintAnalyzerShim.git",
-      "commit": "41de4ec1e4e27e0b695ee67dca5f1bf1a142f175",
-      "version": "0.6.0-alpha.1",
-      "note": "main on 2026-11-08, after v0.6.0-alpha.1; built with upstream-fcs/FSharpLintAnalyzerShim.patch",
+      "commit": "65812ce4cb840cce1d7404bb52668cd7e19e6a66",
+      "version": "0.7.0-alpha.1",
+      "note": "tag v0.7.0-alpha.1; built with upstream-fcs/FSharpLintAnalyzerShim.patch",
       "fsharpLint": {
         "repository": "https://github.com/michaelglass/FSharpLint.git",
         "commit": "50e34b163d16dbe928d469936f81d8ca4c38e1dc",
