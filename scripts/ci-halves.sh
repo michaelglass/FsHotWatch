@@ -111,7 +111,6 @@ half=
 launching=0
 hung_up=0
 stopped_by=
-interrupted=0
 
 # Pass signal $1 on to the running half: to its process group, or to its pid when it has not made
 # the group yet. The file is for a half still starting: a shell just forked can lose the signal, so
@@ -129,14 +128,12 @@ end_by() {
 
 on_hup() {
   hung_up=1
-  interrupted=1
   pass_on HUP
 }
 
 # INT or TERM ends this script by the same signal, once a running half has gone.
 on_stop() {
   stopped_by=$1
-  interrupted=1
   if [ -n "$half" ] || [ "$launching" -eq 1 ]; then pass_on "$1"; else end_by "$1"; fi
 }
 
@@ -150,20 +147,17 @@ helper_seconds=5
 mkfifo "$scratch/stop"
 exec 9<>"$scratch/stop"
 
-# The exit status of child $1. A trapped signal ends bash's `wait` early with a status of its own,
-# so an interrupted wait is repeated; 127 then means the first one had the child's status already.
+# How often the gate looks whether a running half has ended.
+look_seconds=0.1
+
+# The exit status of child $1. Bash is asked for it only once the child has gone (FSHW-163). A trapped
+# signal jumps out of bash's `wait`, and one that comes as `wait` collects the child loses its status:
+# the next `wait` then takes the child for running and waits for the recorders and `tee`, which wait
+# for this script. Outside `wait` nothing jumps, so bash keeps the status of a child that ends during
+# the loop.
 wait_for() {
-  local rc again
-  interrupted=0
+  while kill -0 "$1" 2>/dev/null; do sleep "$look_seconds"; done
   wait "$1"
-  rc=$?
-  while [ "$interrupted" -eq 1 ]; do
-    interrupted=0
-    wait "$1" 2>/dev/null
-    again=$?
-    [ "$again" -eq 127 ] || rc=$again
-  done
-  return "$rc"
 }
 
 # Wait for helper processes that are about to end, and kill those still there after the bound, so

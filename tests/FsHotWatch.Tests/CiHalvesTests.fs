@@ -18,6 +18,7 @@ module FsHotWatch.Tests.CiHalvesTests
 open System
 open System.Diagnostics
 open System.IO
+open System.Threading.Tasks
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
@@ -37,23 +38,111 @@ let private bashThatCanHangUp (arguments: string list) =
     List.iter start.ArgumentList.Add arguments
     start
 
-/// Run the script in `dir` with the three commands; the exit code and everything it printed.
-let private runHalvesStopping (dir: string) (confirm: string) (integration: string) (stop: string) =
-    let start =
-        bashThatCanHangUp
-            [ Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
-              confirm
-              integration
-              stop ]
+/// How long one run of the script may take. Each takes a few seconds; the rest is for a loaded machine.
+/// Far below the 10 minutes after which the hang dump ends the whole suite without a failed test (FSHW-163).
+let private scriptLimitMs = 120000
 
+/// `scripts/<name>` through links in `dir`, so that the command line of each process running it names
+/// the test it belongs to, also once it has lost its parent. ci-halves.sh starts the recorder from
+/// its own directory, so both are linked.
+let private scriptIn (dir: string) (name: string) =
+    for script in [ "ci-halves.sh"; "record-sighup.pl" ] do
+        let link = Path.Combine(dir, script)
+
+        if not (File.Exists link) then
+            File.CreateSymbolicLink(link, Path.Combine(repoRoot (), "scripts", script))
+            |> ignore
+
+    Path.Combine(dir, name)
+
+/// `bashThatCanHangUp`, in `dir` and with the script's scratch directory in it: `tee` names that one.
+let private bashIn (dir: string) (arguments: string list) =
+    let start = bashThatCanHangUp arguments
     start.WorkingDirectory <- dir
+    start.Environment["TMPDIR"] <- dir
+    start
+
+/// The live processes of the test in `dir`: `root`, those whose command names `dir`, and all their
+/// descendants, each with its line of `ps`.
+let private processesOf (dir: string) (root: int) : (int * string) list =
+    let start =
+        ProcessStartInfo("ps", [ "-A"; "-ww"; "-o"; "pid=,ppid=,etime=,stat=,command=" ])
+
+    start.UseShellExecute <- false
+    start.RedirectStandardOutput <- true
+    use ps = Process.Start start
+    let rows = HangEvidence.parsePs (ps.StandardOutput.ReadToEnd())
+    ps.WaitForExit()
+
+    let own =
+        rows
+        |> List.filter (fun (pid, _, line) -> pid = root || line.Contains(dir, StringComparison.Ordinal))
+        |> List.map (fun (pid, _, line) -> pid, line)
+
+    own @ List.collect (fun (pid, _) -> HangEvidence.descendants pid rows) own
+    |> List.distinctBy fst
+    |> List.filter (fun (pid, _) ->
+        FsHotWatch.ProcessHelper.isProcessAlive pid
+        <> FsHotWatch.ProcessHelper.Liveness.Gone)
+
+/// Kill the test's processes and fail with `what` and the state they were in.
+let private failEnding (dir: string) (root: int) (what: string) : 'a =
+    let left = processesOf dir root
+
+    // Until none is left: one may start another between the look and the kill.
+    let killed () =
+        match processesOf dir root with
+        | [] -> true
+        | found ->
+            use killer =
+                Process.Start(ProcessStartInfo("kill", "-KILL" :: List.map (fst >> string) found))
+
+            killer.WaitForExit()
+            false
+
+    let outcome =
+        if waitUntilTrue killed 10000 then
+            "now killed"
+        else
+            "still there 10 s after the first kill"
+
+    let state = left |> List.map snd |> String.concat "\n"
+    failwith $"%s{what}. Its processes, %s{outcome} (pid, parent, age, state, command):\n%s{state}"
+
+/// What a run of the script left: its exit code and what it printed.
+type private Ended =
+    { Code: int
+      Stdout: string
+      Stderr: string }
+
+/// Whether a run's end came in time.
+let private withinLimit (ended: Task) = ended.Wait scriptLimitMs
+
+/// Start `start`, run `meanwhile` (given the started process), and return its result and what the run
+/// left once `inTime` says that the process has exited and its output is closed. When `inTime` says
+/// it did not end, kill all its processes and fail with their state.
+let private runToEnd (inTime: Task -> bool) (dir: string) (start: ProcessStartInfo) (meanwhile: Process -> 'a) =
     start.RedirectStandardOutput <- true
     start.RedirectStandardError <- true
-    use child = Process.Start start
-    let stdout = child.StandardOutput.ReadToEndAsync()
-    let stderr = child.StandardError.ReadToEndAsync()
-    child.WaitForExit()
-    child.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult()
+    use script = Process.Start start
+    let stdout = script.StandardOutput.ReadToEndAsync()
+    let stderr = script.StandardError.ReadToEndAsync()
+    let result = meanwhile script
+
+    // The output too: a process that outlives the script holds it open.
+    if not (inTime (Task.WhenAll(script.WaitForExitAsync(), stdout, stderr))) then
+        failEnding dir script.Id "the script did not end within its time limit"
+
+    result,
+    { Code = script.ExitCode
+      Stdout = stdout.Result
+      Stderr = stderr.Result }
+
+/// Run the script in `dir` with the three commands; the exit code and everything it printed.
+let private runHalvesStopping (dir: string) (confirm: string) (integration: string) (stop: string) =
+    let start = bashIn dir [ scriptIn dir "ci-halves.sh"; confirm; integration; stop ]
+    let (), ended = runToEnd withinLimit dir start ignore
+    ended.Code, ended.Stdout + ended.Stderr
 
 /// A stop command that only leaves a marker: the script must not run it unless a live daemon
 /// is registered, and these tests register none.
@@ -265,6 +354,35 @@ let ``a pid file naming a process that is gone stops nothing`` () =
         test <@ not (File.Exists(Path.Combine(dir, "stop-ran"))) @>
         test <@ List.isEmpty (summaryOf "daemon" output) @>)
 
+/// FSHW-163: a case that hung held the suite until its hang dump, which named no failed test. The
+/// time limit is up here as soon as the half runs. The recorder is found by its command, and the
+/// half, in a session of its own, by its parent.
+[<Fact>]
+let ``a script that never ends fails its test with the state of its processes, and none is left`` () =
+    withTempDir "ci-halves-never-ends" (fun dir ->
+        let start =
+            bashIn
+                dir
+                [ scriptIn dir "ci-halves.sh"
+                  "true"
+                  "touch half-started; exec sleep 300"
+                  "true" ]
+
+        let limitUp (_: Task) =
+            waitUntil (fun () -> File.Exists(Path.Combine(dir, "half-started"))) scriptLimitMs
+            false
+
+        let mutable script = 0
+
+        let failure =
+            Assert.ThrowsAny<exn>(fun () -> runToEnd limitUp dir start (fun started -> script <- started.Id) |> ignore)
+
+        test <@ failure.Message.Contains "did not end within its time limit" @>
+        test <@ failure.Message.Contains "ci-halves.sh true" @>
+        test <@ failure.Message.Contains "sleep 300" @>
+        test <@ failure.Message.Contains "tee " @>
+        test <@ List.isEmpty (processesOf dir script) @>)
+
 /// FSHW-41: mise runs the script in a process group of its own and passes a SIGHUP it gets on
 /// to that group, so the signal reaches the script AND the half. Twice a gate died so,
 /// with no summary line: a red naming no failing step.
@@ -348,37 +466,38 @@ let private fakeMise =
 /// queue quotes the end of stderr only. `path` goes first on the gate's PATH.
 let private hangUpUnderMise (dir: string) (path: string) (confirm: string) (integration: string) sender =
     let start =
-        bashThatCanHangUp [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise & wait $!" ]
+        bashIn dir [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise & wait $!" ]
 
-    start.WorkingDirectory <- dir
-    start.RedirectStandardOutput <- true
-    start.RedirectStandardError <- true
     start.Environment["FAKE_MISE"] <- fakeMise
-    start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+    start.Environment["SCRIPT"] <- scriptIn dir "ci-halves.sh"
     start.Environment["CONFIRM"] <- confirm
     start.Environment["INTEGRATION"] <- integration
     start.Environment["PATH"] <- path + ":" + Environment.GetEnvironmentVariable "PATH"
-    use gate = Process.Start start
-    let stdout = gate.StandardOutput.ReadToEndAsync()
-    let stderr = gate.StandardError.ReadToEndAsync()
 
-    waitUntil (fun () -> File.Exists(Path.Combine(dir, "half-started"))) 30000
-
-    let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
-    let start = ProcessStartInfo("bash")
-    start.UseShellExecute <- false
-    start.ArgumentList.Add "-c"
-    start.ArgumentList.Add(sender misePid)
-    use sender = Process.Start start
+    let mutable started: Process option = None
 
     try
-        gate.WaitForExit()
-        sender.Id, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult()
-    finally
-        if not sender.HasExited then
-            sender.Kill(entireProcessTree = true)
+        let senderPid, ended =
+            runToEnd withinLimit dir start (fun gate ->
+                if not (waitUntilTrue (fun () -> File.Exists(Path.Combine(dir, "half-started"))) scriptLimitMs) then
+                    failEnding dir gate.Id "the half did not start within the time limit"
 
-        sender.WaitForExit()
+                let misePid = int (File.ReadAllText(Path.Combine(dir, "mise.pid")))
+                let start = ProcessStartInfo("bash", [ "-c"; sender misePid ])
+                start.UseShellExecute <- false
+                let sender = Process.Start start
+                started <- Some sender
+                sender.Id)
+
+        senderPid, ended.Stdout, ended.Stderr
+    finally
+        started
+        |> Option.iter (fun sender ->
+            if not sender.HasExited then
+                sender.Kill(entireProcessTree = true)
+
+            sender.WaitForExit()
+            sender.Dispose())
 
 let private halfAwaitingHangUp = "touch half-started; exec sleep 60"
 
@@ -516,26 +635,16 @@ let private standInFor (dir: string) (name: string) (body: string) =
     File.SetUnixFileMode(path, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
 
 /// Run the script with `dir` first on its PATH, leading a process group of its own, so that it
-/// starts both recorders. Its exit code and output, or None when it had not ended in 60 s.
-let private runHalvesBounded (dir: string) (stop: string) =
+/// starts both recorders. Its exit code and output.
+let private runHalvesInOwnGroup (dir: string) (stop: string) =
     let start =
-        bashThatCanHangUp [ "-c"; "set -m; bash \"$SCRIPT\" true 'echo total: 1' \"$STOP\" & wait $!" ]
+        bashIn dir [ "-c"; "set -m; bash \"$SCRIPT\" true 'echo total: 1' \"$STOP\" & wait $!" ]
 
-    start.WorkingDirectory <- dir
-    start.RedirectStandardOutput <- true
-    start.RedirectStandardError <- true
-    start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+    start.Environment["SCRIPT"] <- scriptIn dir "ci-halves.sh"
     start.Environment["STOP"] <- stop
     start.Environment["PATH"] <- dir + ":" + Environment.GetEnvironmentVariable "PATH"
-    use gate = Process.Start start
-    let stdout = gate.StandardOutput.ReadToEndAsync()
-    let stderr = gate.StandardError.ReadToEndAsync()
-
-    if gate.WaitForExit 60000 then
-        Some(gate.ExitCode, stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult())
-    else
-        gate.Kill(entireProcessTree = true)
-        None
+    let (), ended = runToEnd withinLimit dir start ignore
+    ended.Code, ended.Stdout + ended.Stderr
 
 /// FSHW-143: a SIGHUP that interrupted the script while it opened a recorder's pipe left the
 /// recorder blocked on that pipe for ever, and the script waiting for the recorder. The stand-in
@@ -553,9 +662,8 @@ let ``SIGHUPs while the script starts its recorders end the gate`` () =
              + "perl -MTime::HiRes=time,usleep -e 'my $end = time + 0.5; usleep 50 while time < $end && kill HUP => $ARGV[0]' \"$PPID\" >/dev/null 2>&1 &\n")
 
         withRegisteredDaemon dir (fun _ ->
-            match runHalvesBounded dir "sleep 1" with
-            | Some(code, _) -> test <@ code = 129 @>
-            | None -> failwith "the gate had not ended 60 s after the SIGHUPs"))
+            let code, _ = runHalvesInOwnGroup dir "sleep 1"
+            test <@ code = 129 @>))
 
 /// FSHW-143: whatever the recorders do, the gate ends. This one says nothing and never ends.
 [<Fact>]
@@ -563,9 +671,8 @@ let ``a recorder that never answers does not hold the gate`` () =
     withTempDir "ci-halves-recorder-mute" (fun dir ->
         standInFor dir "perl" "trap '' TERM; exec sleep 300\n"
 
-        match runHalvesBounded dir "true" with
-        | Some(_, output) -> test <@ summaryOf "integration" output = [ "ci: integration  ran 1 tests, 0 failed" ] @>
-        | None -> failwith "the gate waited for a recorder that never said ready")
+        let _, output = runHalvesInOwnGroup dir "true"
+        test <@ summaryOf "integration" output = [ "ci: integration  ran 1 tests, 0 failed" ] @>)
 
 /// FSHW-143: this one says it is ready and then ignores the script's stop.
 [<Fact>]
@@ -638,13 +745,13 @@ let private runAwaiting (dir: string) (start: ProcessStartInfo) (ended: unit -> 
     use shell = Process.Start start
 
     if not (shell.WaitForExit boundMs) then
-        shell.Kill(entireProcessTree = true)
-        failwith $"the shell that starts the script had not exited after %d{boundMs} ms"
+        failEnding dir shell.Id $"the shell that starts the script had not exited after %d{boundMs} ms"
 
-    waitUntilOr "the end of the script" (fun () -> File.Exists stuck || ended ()) boundMs
+    if not (waitUntilTrue (fun () -> File.Exists stuck || ended ()) boundMs) then
+        failEnding dir shell.Id $"the script had not ended after %d{boundMs} ms"
 
     if File.Exists stuck then
-        failwith $"the script gave up waiting for %s{File.ReadAllText(stuck).Trim()}"
+        failEnding dir shell.Id $"the script gave up waiting for %s{File.ReadAllText(stuck).Trim()}"
 
 /// FSHW-144: the gate's own tests hung it up, through the kernel. When the last member of a
 /// process group with a parent in another group of the same session goes, or that parent does, and
@@ -666,11 +773,10 @@ let ``a half with a stopped process does not get the gate hung up by the kernel`
 
         // The gate outlives its parent here, so its output goes to a file, read once it has ended.
         let start =
-            bashThatCanHangUp [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise > gate.out 2>&1 & wait $!" ]
+            bashIn dir [ "-c"; "set -m; bash -c \"$FAKE_MISE\" fake-mise > gate.out 2>&1 & wait $!" ]
 
-        start.WorkingDirectory <- dir
         start.Environment["FAKE_MISE"] <- fakeMise
-        start.Environment["SCRIPT"] <- Path.Combine(repoRoot (), "scripts", "ci-halves.sh")
+        start.Environment["SCRIPT"] <- scriptIn dir "ci-halves.sh"
         start.Environment["CONFIRM"] <- "true"
         start.Environment["INTEGRATION"] <- integration
 
@@ -711,13 +817,13 @@ let ``a SIGHUP from the kernel is not blamed on the process that was exiting`` (
             + "touch finished"
 
         let start =
-            bashThatCanHangUp
+            bashIn
+                dir
                 [ "-c"
                   "set -m; bash -c 'set -m; bash -c \"$GROUP\" & wait' > /dev/null 2>&1 & wait $!" ]
 
-        start.WorkingDirectory <- dir
         start.Environment["GROUP"] <- group
-        start.Environment["RECORDER"] <- Path.Combine(repoRoot (), "scripts", "record-sighup.pl")
+        start.Environment["RECORDER"] <- scriptIn dir "record-sighup.pl"
         runAwaiting dir start (fun () -> File.Exists(Path.Combine(dir, "finished")))
 
         match File.ReadAllLines(Path.Combine(dir, "sender")) with
