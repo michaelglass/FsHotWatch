@@ -53,6 +53,15 @@ All three merge onto the pin without conflicts. Not carried:
 [#21092](https://github.com/dotnet/fsharp/pull/21092), a release-notes helper that changes no
 compiler code.
 
+Then this patch of our own, which is no pull request:
+
+| Patch | What it fixes |
+|---|---|
+| [`dispose-md5.patch`](../upstream-fcs/dispose-md5.patch) | `Md5Hasher.computeHash` disposes the MD5 it creates (`let` becomes `use`). Undisposed, each one holds 224 bytes outside the GC until the finalizer reaches it, and a daemon checking thousands of files grew by tens of GB ([FSHW-160](decisions/2026-12-24-FSHW-160.md)) |
+
+Drop it when the pin or a carried pull request contains
+[#20275](https://github.com/dotnet/fsharp/pull/20275), which rewrites the same function.
+
 ## The analyzer packages
 
 Each is built from the commit the pin names, against the FCS of the same build. The version is
@@ -69,8 +78,8 @@ upstream's own, then the FCS build it was compiled against.
 ## How it is built
 
 `scripts/upstream-fcs.sh <work dir> <out dir>` clones dotnet/fsharp afresh, checks out the pin,
-merges each PR head, and runs upstream's own `build.sh` (its Proto bootstrap compiler, then the
-FCS project alone) with `/p:VersionSuffix=mg.<build>`, where `<build>` is `build` in the pin.
+merges each PR head, applies the pin's patches, and runs upstream's own `build.sh` (its Proto
+bootstrap compiler, then the FCS project alone) with `/p:VersionSuffix=mg.<build>`, where `<build>` is `build` in the pin.
 
 It first builds FCS against nuget.org's FSharp.Core (`fsharpCoreFromNuGet` in the pin, 11.0.102),
 applying [`upstream-fcs/fcs-on-nuget-fsharp-core.patch`](../upstream-fcs/fcs-on-nuget-fsharp-core.patch)

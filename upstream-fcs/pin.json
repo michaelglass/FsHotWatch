@@ -21,13 +21,19 @@
       "title": "Check each project with its own options when imports are cached"
     }
   ],
+  "patches": [
+    {
+      "file": "dispose-md5.patch",
+      "title": "Md5Hasher.computeHash disposes the MD5 it creates"
+    }
+  ],
   "notCarried": [
     {
       "number": 21092,
       "reason": "a release-notes helper; it changes no compiler code"
     }
   ],
-  "build": 3,
+  "build": 4,
   "fsharpCoreFromNuGet": "11.0.102",
   "analyzers": {
     "FSharp.Analyzers.SDK": {

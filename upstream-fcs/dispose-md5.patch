@@ -1,0 +1,13 @@
+diff --git a/src/Compiler/Facilities/Hashing.fs b/src/Compiler/Facilities/Hashing.fs
+index d67f879..2fc73a2 100644
+--- a/src/Compiler/Facilities/Hashing.fs
++++ b/src/Compiler/Facilities/Hashing.fs
+@@ -49,7 +49,7 @@ module internal Md5Hasher =
+     let computeHash (bytes: byte array) =
+         // md5.Value.ComputeHash(bytes) TODO: the threadlocal is not working in new VS extension
+         ignore md5
+-        let md5 = System.Security.Cryptography.MD5.Create()
++        use md5 = System.Security.Cryptography.MD5.Create()
+         md5.ComputeHash(bytes)
+ 
+     let empty = Array.empty
