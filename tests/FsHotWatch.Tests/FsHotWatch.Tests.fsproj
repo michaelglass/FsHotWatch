@@ -394,6 +394,7 @@
     <Compile Include="IpcOutputTests.fs" />
     <Compile Include="PluginReplyTests.fs" />
     <Compile Include="ConfirmModelChangeTests.fs" />
+    <Compile Include="ConfirmLostHostTests.fs" />
     <Compile Include="ConfirmTracesTests.fs" />
     <Compile Include="ProgressRendererTests.fs" />
     <Compile Include="ActivityIntegrationTests.fs" />

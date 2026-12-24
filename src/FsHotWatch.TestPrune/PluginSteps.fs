@@ -196,8 +196,9 @@ let internal revisionOf (debt: VerificationDebt) (symbol: string) : int64 =
 let internal observeModelGeneration (ctx: PluginCtx<TestPruneMsg>) =
     ObservedModel.generation ctx.ProjectGraph
 
-/// Attach what is owed to the full run in flight. The FIRST captured revision stands:
-/// a later attach must not advance a symbol past an edit the held run never built.
+/// Attach what is owed to the full run in flight, or to a `run-tests` run as it launches.
+/// The FIRST captured revision stands: a later attach must not advance a symbol past an
+/// edit the held run never built.
 let internal attachToFullRun (state: TestPruneState) =
     { state with
         DebtDuringFullRun =
@@ -1158,7 +1159,13 @@ let internal requestTestRunWith
 
     match runTestHostExclusive ctx Set.empty (Some reply) workOf with
     | Claimed ->
-        { state with
+        // What is owed now is this run's to discharge, if it proves to be the full suite
+        // (`settleDebt`): the run `confirm` forces after one that lost its test host is what
+        // tests the symbols that run left (FSHW-148). Captured afresh, so an earlier
+        // launch's capture never stands in for this one's.
+        { attachToFullRun
+              { state with
+                  DebtDuringFullRun = Map.empty } with
             Receipt = HeldReceipt.Revoked "a manual test run replaced it"
             InFlight =
                 Some

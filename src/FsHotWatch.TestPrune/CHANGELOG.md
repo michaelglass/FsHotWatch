@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: `confirm` no longer ends red with "symbol(s) waiting on build (tests did not run)" after its second full run
+  passed every test (FSHW-148). When the first run lost its test host, the full run that `confirm` then forced
+  recorded none of the symbols still owed, so its pass cleared none of them. A `run-tests` run now captures what is owed
+  when it launches, and clears it if it was the full suite, passed, and no input changed while it ran.
+- fix: a run that leaves symbols owed names them and says why, instead of saying that the tests did not run (FSHW-148).
+
 ## 0.13.0-alpha.134 - 2026-12-24
 
 - feat: a failed test that only the run's CTRF report names is filed with the duration and the failure message its row

@@ -353,8 +353,9 @@ let internal reportRanRun
             // Everything that RAN passed, but the pending queue
             // still holds symbols this (e.g. filtered) run did not
             // cover green — NOT test-equivalent to a green run yet.
-            // Non-green with the honest "waiting on build" wording;
-            // the next BuildCompleted re-selects and runs them.
+            // Non-green, naming the symbols and why this run left
+            // them owed (`owedAfterRun`): the tests DID run, so it
+            // never says that they did not.
             ctx.ReportStatus(
                 PluginStatus.failedNow
                     $"%s{pendingDescription ()}%s{carriedNote}"
