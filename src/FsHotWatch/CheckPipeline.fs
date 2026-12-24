@@ -378,7 +378,8 @@ type CheckPipeline
         ?maxConcurrentChecks: WorkScheduler.CheckConcurrency,
         ?admission: WorkScheduler.Lane,
         ?checkRecords: OutcomeStore.Store,
-        ?checkToolchain: string
+        ?checkToolchain: string,
+        ?memory: int64 * CheckMemory.Seams
     ) =
     /// The checker build `check` records are keyed by: this process's, unless a test
     /// stands in another.
@@ -408,6 +409,16 @@ type CheckPipeline
 
     let maxConcurrentChecks = admission.Scheduler.Capacity
 
+    let projectOptionsByProject = ConcurrentDictionary<string, FSharpProjectOptions>()
+
+    /// Drop everything the checker keeps for this pipeline's projects. The next check of a
+    /// file computes again what it needs of the files before it. Called with no check running.
+    let releaseCheckerState () =
+        let projects = List.ofSeq projectOptionsByProject.Values
+
+        for each in CheckerPartitions.membersOf checker do
+            each.ClearCache projects
+
     let mutable checksInSlots = 0
     let mutable checksInSlotsPeak = 0
     let mutable checkStarts = 0L
@@ -422,8 +433,18 @@ type CheckPipeline
         while now > seen && Interlocked.CompareExchange(&checksInSlotsPeak, now, seen) <> seen do
             seen <- Volatile.Read &checksInSlotsPeak
 
+    /// Pauses the checks and releases what the checker keeps once the managed heap passes
+    /// the bound (FSHW-158). None in a repository host: its sessions share the checker.
+    let memoryGate =
+        memory
+        |> Option.map (fun (bound, seams) -> CheckMemory.Gate(bound, releaseCheckerState, seams))
+
+    let leaveMemory () =
+        memoryGate |> Option.iter (fun gate -> gate.Leave())
+
     let leaveSlot () =
         Interlocked.Decrement &checksInSlots |> ignore
+        leaveMemory ()
         admission.Release()
 
     /// Wait for a check slot without holding a thread: true once one is held, false
@@ -431,6 +452,13 @@ type CheckPipeline
     /// `unclaimed` is set to 1 under the scheduler's lock at the moment a slot is granted.
     let waitForSlot (ct: CancellationToken) (unclaimed: int ref) : Async<bool> =
         admission.Acquire(CheckCaller.job (), ct, (fun () -> unclaimed.Value <- 1))
+
+    /// Wait, holding a slot, until memory allows a check: true once it does, false when `ct`
+    /// gave up first. `uncounted` is set to 1 at the moment the gate counts the check.
+    let waitForMemory (ct: CancellationToken) (uncounted: int ref) : Async<bool> =
+        match memoryGate with
+        | Some gate -> gate.Enter(ct, (fun () -> uncounted.Value <- 1))
+        | None -> async.Return true
 
     // Which frame each project is checked under: its own paths unless a repository host
     // checks its worktrees under one virtual root.
@@ -467,7 +495,6 @@ type CheckPipeline
     let projectOptionsByFile =
         ConcurrentDictionary<AbsFilePath, FSharpProjectOptions list>()
 
-    let projectOptionsByProject = ConcurrentDictionary<string, FSharpProjectOptions>()
     let projectOptionsHashCache = ConcurrentDictionary<string, string>()
     /// The check of each file under each project (`CheckSlot`) that is running now, joined
     /// by an identical request and superseded by a newer different one. See `CheckFileCore`.
@@ -1223,6 +1250,10 @@ type CheckPipeline
     /// The most checks this pipeline has had building a snapshot or in FCS at once.
     member internal _.CheckConcurrencyPeak: int = Volatile.Read &checksInSlotsPeak
 
+    /// How many times this pipeline released its checker's state for memory (`CheckMemory`).
+    member internal _.MemoryReleases: int =
+        memoryGate |> Option.map _.Releases |> Option.defaultValue 0
+
     /// How many checks this pipeline has started in FCS, cumulative: one per
     /// `check start` line, whether the check then completed or was cancelled.
     member internal _.CheckStarts: int64 = Volatile.Read &checkStarts
@@ -1854,9 +1885,17 @@ type CheckPipeline
                 // below takes the slot, it gives it back itself (or hands it to the check it
                 // starts), and the `finally` does nothing.
                 let unclaimed = ref 0
+                // The same for the memory gate's count of running checks.
+                let uncounted = ref 0
 
                 try
-                    let! entered = waitForSlot ct unclaimed
+                    let! slotHeld = waitForSlot ct unclaimed
+
+                    let! entered =
+                        if slotHeld then
+                            waitForMemory ct uncounted
+                        else
+                            async.Return false
 
                     if not entered then
                         logCanceled absPath
@@ -1864,6 +1903,7 @@ type CheckPipeline
                     else
                         // This call takes charge of its slot.
                         Interlocked.Exchange(&unclaimed.contents, 0) |> ignore
+                        Interlocked.Exchange(&uncounted.contents, 0) |> ignore
                         enterSlot ()
                         // Timed from here: the wait for a slot is queueing, not checking.
                         sw.Restart()
@@ -1986,6 +2026,9 @@ type CheckPipeline
 
                             return! this.AwaitRunning(started, absPath, ct)
                 finally
+                    if Interlocked.Exchange(&uncounted.contents, 0) = 1 then
+                        leaveMemory ()
+
                     if Interlocked.Exchange(&unclaimed.contents, 0) = 1 then
                         admission.Release()
         }

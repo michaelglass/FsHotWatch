@@ -221,6 +221,20 @@ let ``a hosted session's seam hands out the host's scheduler, a standalone one k
 let ``hosting defaults to standalone`` () =
     test <@ (DaemonHosting.seams oneShotDaemonOptions.Hosting).ResourceScope = DaemonHosting.ResourceScope.Process @>
 
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a per-worktree daemon's checks are bounded in memory, a hosted session's are not`` () =
+    // Hosted sessions share a checker: one session's release would drop what another's
+    // running check uses.
+    let boundOf (hosting: DaemonHosting.Hosting) (bound: int64 option) =
+        (DaemonHosting.seams hosting).CheckMemory bound |> Option.map fst
+
+    let hosted =
+        DaemonHosting.hostedBy hostWatcher unaskedCheckers (WorkScheduler.Scheduler 1)
+
+    test <@ boundOf (DaemonHosting.standalone ()) (Some 5L) = Some 5L @>
+    test <@ boundOf (DaemonHosting.standalone ()) None = None @>
+    test <@ boundOf hosted (Some 5L) = None @>
+
 [<Fact(Timeout = 5000)>]
 let ``a resource scope round-trips its wire spelling, and anything else is the process`` () =
     for scope in [ DaemonHosting.ResourceScope.Process; DaemonHosting.ResourceScope.Host ] do
