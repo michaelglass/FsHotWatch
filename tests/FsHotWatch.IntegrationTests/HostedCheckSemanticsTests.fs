@@ -1,5 +1,6 @@
 /// check and confirm through a repository host's session (AUTOMATION-681 slice 6). A hosted
-/// check converges to the tree as it is when the check settles (ADR-034). A hosted confirm's
+/// check converges to the tree as it is when the check settles (ADR-034), for every edit its
+/// watcher has reported by then. A hosted confirm's
 /// verdict is pinned to the tree it answers (ADR-013): a green is a green for the bytes on
 /// disk, the edits made while it ran included, and once the tree moves after it, `verdict`
 /// says stale.
@@ -56,13 +57,32 @@ let private finish clock (child: Process, out: Threading.Tasks.Task<string>, err
 let private runHosted clock stateHome worktree args =
     finish clock (startHosted stateHome worktree args)
 
+/// While this file exists, a running `holdableTest` does not end.
+let private holdFile root = markerPath root "hold"
+
+/// Written by a `holdableTest` once it is running and held.
+let private heldFile root = markerPath root "held"
+
+/// A test beside `testSource`'s, in its class, that a scenario can hold open (`holdFile`).
+let private holdableTest =
+    """
+[<Fact>]
+let ``ends once the scenario lets it`` () =
+    let receipts = Path.GetFullPath(Path.Combine(__SOURCE_DIRECTORY__, "..", "..", "fixture-receipts"))
+    let hold = Path.Combine(receipts, "hold.txt")
+    if File.Exists hold then
+        File.WriteAllText(Path.Combine(receipts, "held.txt"), "")
+        while File.Exists hold do
+            System.Threading.Thread.Sleep 50
+"""
+
 let private prepare clock (root: string) =
     for name in [ "ColdA"; "ColdB" ] do
         let directory = Path.Combine(root, "tests", name)
         Directory.CreateDirectory directory |> ignore
         File.WriteAllText(Path.Combine(directory, name + ".fsproj"), project)
         writeValue directory name "2"
-        File.WriteAllText(Path.Combine(directory, "Tests.fs"), testSource name)
+        File.WriteAllText(Path.Combine(directory, "Tests.fs"), testSource name + holdableTest)
 
     File.WriteAllText(
         Path.Combine(root, "ColdPair.slnx"),
@@ -99,6 +119,19 @@ let private runDirectories (root: string) =
     else
         Set.empty
 
+/// The hosted session's log so far, which the session is still writing.
+let private sessionLog (root: string) =
+    let path = FsHotWatch.Cli.DaemonConfig.DaemonLog.forRepo root
+
+    if File.Exists path then
+        use stream =
+            new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)
+
+        use reader = new StreamReader(stream)
+        reader.ReadToEnd()
+    else
+        $"(no session log at %s{path})"
+
 /// A worktree served by this test's own repository host, stopped however the body ends.
 let private withHostedWorktree (prefix: string) (body: Stopwatch -> string -> string -> unit) =
     let clock = budget ()
@@ -110,7 +143,12 @@ let private withHostedWorktree (prefix: string) (body: Stopwatch -> string -> st
         prepare clock root
 
         try
-            body clock stateHome root
+            try
+                body clock stateHome root
+            with failure ->
+                // The verdict says WHAT was refused; only the session's log says what its
+                // watcher and plugins did to get there, and it is deleted with the worktree.
+                raise (Exception($"%s{failure.Message}\n\n--- hosted session log ---\n%s{sessionLog root}", failure))
         finally
             runHosted clock stateHome root [ "stop"; "--repository" ] |> ignore)
 
@@ -132,6 +170,44 @@ let private editWhileRunning clock stateHome (root: string) (verb: string list) 
     writeValue (Path.Combine(root, "tests", "ColdA")) "ColdA" expression
     finish clock command
 
+/// Start `check`, and once its test run is under way make a symbol-free edit that keeps the
+/// suite green, ending the run only after the session has been told of the edit. Returns the
+/// check's exit code and output.
+///
+/// The run is held because a check answers for what its watcher has reported. An edit the OS
+/// delivers only after the run has ended leaves nothing owed: the run's evidence is revoked,
+/// since the tree moved, and the check exits 3 (ADR-034: an incomplete reading is the
+/// answer, not a cue to look again); the next check goes green. On a machine with no idle
+/// CPU, delivery took longer than the whole run (FSHW-167).
+let private editReportedDuringCheck clock stateHome (root: string) (expression: string) =
+    Directory.CreateDirectory(Path.GetDirectoryName(holdFile root)) |> ignore
+    File.WriteAllText(holdFile root, "")
+
+    let command = startHosted stateHome root [ "check"; "--agent" ]
+    let child, _, _ = command
+
+    try
+        let held =
+            waitUntilTrue (fun () -> child.HasExited || File.Exists(heldFile root)) (remaining clock 300000)
+
+        Assert.True(held && not child.HasExited, "the hosted check must start a test run before it ends")
+        // What the build plugin logs when a change reaches it while a test host runs.
+        let deferrals () =
+            (sessionLog root).Split("Deferring file change until the active test host completes").Length
+            - 1
+
+        let before = deferrals ()
+        writeValue (Path.Combine(root, "tests", "ColdA")) "ColdA" expression
+
+        Assert.True(
+            waitUntilTrue (fun () -> deferrals () > before) (remaining clock 300000),
+            "the session must be told of an edit made while its tests run"
+        )
+    finally
+        File.Delete(holdFile root)
+
+    finish clock command
+
 [<Fact(Timeout = 900000)>]
 let ``a hosted check converges to the tree as it is when the check settles`` () =
     withHostedWorktree "hosted-check-converges" (fun clock stateHome root ->
@@ -139,9 +215,9 @@ let ``a hosted check converges to the tree as it is when the check settles`` () 
         Assert.True((code = 0), $"positive control: the hosted baseline check is green:\n{text}")
 
         // New bytes in ColdA owe its tests, so the check runs them; a second edit lands
-        // while they run.
+        // while they run, and is reported before they end.
         writeValue (Path.Combine(root, "tests", "ColdA")) "ColdA" "1 + 1"
-        let code, text = editWhileRunning clock stateHome root [ "check" ] "2 * 1"
+        let code, text = editReportedDuringCheck clock stateHome root "2 * 1"
         Assert.True((code = 0), $"a check whose tree moved while it ran converges to a green:\n{text}")
 
         // The verdict it left describes the tree on disk: the second edit included.
