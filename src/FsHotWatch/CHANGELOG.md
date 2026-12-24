@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: `fshw rerun <plugin>` with no daemon running waits for the new daemon to discover the projects, then runs. It was
+  refused with "no source files are registered yet", so `fshw rerun build`, the remedy `test-rerun` prints for stale
+  build output, built nothing (FSHW-157).
 - fix: a daemon whose process footprint is above the memory the machine has (32 GB on a 32 GB machine), and still is once
   the footprint valve has settled, stops itself, busy or not, and logs `MEMORY CAP` with its footprint, heap, `gc
   committed` and the cap. One had grown to 102 GB: the valve only waited for it to grow by another quarter. A repository

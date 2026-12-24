@@ -4451,11 +4451,21 @@ type Daemon
 
                 let rerunPlugin (name: string) =
                     async {
-                        return
-                            host.RerunPlugin(
-                                PluginFramework.PluginName.create name,
-                                (fun () -> pipeline.GetAllRegisteredFiles() |> List.map AbsFilePath.value)
-                            )
+                        // `fshw rerun` starts a daemon when none runs, and the daemon serves
+                        // before its startup scan discovers: asked first, it has no sources to
+                        // re-fire over until that discovery completes.
+                        let firstDiscovery = discovery.WaitForFirstDiscoveryToBegin()
+
+                        if not firstDiscovery.IsCompleted then
+                            Logging.info "daemon" $"rerun of %s{name} is waiting for the first project discovery"
+
+                        do! firstDiscovery.WaitAsync(cts.Token) |> Async.AwaitTask
+
+                        // Captured: a re-discovery clears the registered files while it runs.
+                        let! sources =
+                            discovery.Capture(fun _ -> pipeline.GetAllRegisteredFiles() |> List.map AbsFilePath.value)
+
+                        return host.RerunPlugin(PluginFramework.PluginName.create name, (fun () -> sources))
                     }
 
                 // Request-time completeness signal for `check`'s exit code. ONE
