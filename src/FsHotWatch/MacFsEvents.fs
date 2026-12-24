@@ -3,9 +3,11 @@
 module FsHotWatch.MacFsEvents
 
 open System
+open System.IO
 open System.Runtime.InteropServices
 open System.Threading
 open FsHotWatch.Logging
+open FsHotWatch.StreamCanary
 
 // ─── Native library paths ───────────────────────────────────────────
 [<Literal>]
@@ -299,7 +301,8 @@ type EventDrain(handler: DrainItem -> unit, threadName: string) =
             try
                 handler item.Value
             with ex ->
-                debug "fsevents" $"event handler exception: %s{ex.Message}"
+                // The event is lost, so an info-level log has to say it.
+                warn "fsevents" $"the event handler failed on %A{item.Value}, and that event is lost: %s{ex.Message}"
 
             lock gate (fun () -> delivered <- delivered + 1L)
             item <- next ()
@@ -424,6 +427,43 @@ type internal NativeCleanupCoordinator
         else
             warn "fsevents" "run-loop thread did not exit within 5s; native resources retained until it exits"
 
+/// A directory for the files a stream's own checks write, outside every watched tree. Its name is
+/// unique, so an event is known by it whatever spelling of the path FSEvents reports.
+type private CanaryDirectory() =
+    let name = "fshw-canary-" + Guid.NewGuid().ToString "N"
+    let created = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), name))
+
+    /// The real path, which is the one FSEvents watches: macOS's `/var` is a symlink.
+    member val Path =
+        match RepositoryIdentity.canonicalize created.FullName with
+        | Ok canonical -> canonical.Value
+        | Error _ -> created.FullName
+
+    /// Write canary `number`, and drop the one before it.
+    member this.Write(number: int) =
+        Directory.CreateDirectory this.Path |> ignore
+        File.WriteAllText(Path.Combine(this.Path, string number), "")
+        File.Delete(Path.Combine(this.Path, string (number - 1)))
+
+    /// Whether `path` lies in this directory.
+    member _.Holds(path: string) =
+        Path.GetFileName(Path.GetDirectoryName path) = name
+
+    interface IDisposable with
+        member this.Dispose() =
+            try
+                Directory.Delete(this.Path, true)
+            with
+            | :? IOException
+            | :? UnauthorizedAccessException -> ()
+
+/// How a stream checks that its events arrive (`StreamCanary`).
+[<NoComparison; NoEquality>]
+type internal DeliveryCheck =
+    { Bounds: Bounds
+      Witness: CancellationToken -> WitnessAnswer option
+      Log: LogLevel -> string -> unit }
+
 /// Managed wrapper around a native FSEventStream.
 /// Watches the given directories for file-level events and invokes the callback
 /// with each changed file path, on its own drain thread (`EventDrain`).
@@ -433,15 +473,19 @@ type internal NativeCleanupCoordinator
 /// which have no CoreFoundation run loop running by default. FSEventStreamSetDispatchQueue
 /// (GCD-based) fails silently on macOS 15 without an active CFRunLoop in the process,
 /// because FSEvents' internal Mach port sources require a run loop consumer.
+///
+/// With a `deliveryCheck`, the stream also watches a directory of its own, whose events never reach
+/// the callback, and reports in the log when they stop arriving (`StreamCanary`).
 type FsEventStream
+    internal
     (
         directories: string list,
         onFileEvent: string -> unit,
         onCoalescedEvent: (string -> unit) option,
         latencySeconds: float,
-        ?exclusionPaths: string list
+        exclusionPaths: string list,
+        deliveryCheck: DeliveryCheck option
     ) =
-    let exclusionPaths = defaultArg exclusionPaths []
     let mutable disposed = 0
     let mutable streamRef = nativeint 0
     let mutable runLoopRef = nativeint 0
@@ -465,6 +509,23 @@ type FsEventStream
             "com.fshotwatch.fsevents.drain"
         )
 
+    let canary =
+        deliveryCheck
+        |> Option.map (fun check ->
+            let directory = new CanaryDirectory()
+
+            directory,
+            new Canary(String.Join(", ", directories), check.Bounds, directory.Write, check.Witness, check.Log))
+
+    /// Hand a file event on: to the canary when the file is one, else to the handler.
+    let received (path: string) =
+        match canary with
+        | Some(directory, canary) when directory.Holds path ->
+            match Int32.TryParse(Path.GetFileName path) with
+            | true, number -> canary.Arrived number
+            | false, _ -> ()
+        | _ -> drain.Post(DrainItem.File path)
+
     let callback =
         FSEventStreamCallback(fun _streamRef _clientInfo numEvents eventPaths eventFlags _eventIds ->
             if Volatile.Read(&disposed) = 0 then
@@ -480,11 +541,12 @@ type FsEventStream
                         let path = Marshal.PtrToStringUTF8(pathPtr)
 
                         if not (isNull path) then
-                            drain.Post(DrainItem.File path)
+                            received path
                     | EventClassification.CoalescedScan ->
                         let pathPtr = Marshal.ReadIntPtr(eventPaths, i * IntPtr.Size)
                         let path = Marshal.PtrToStringUTF8(pathPtr)
                         info "fsevents" $"MustScanSubDirs event for %s{path}: flags %s{describeFlags flags}"
+                        canary |> Option.iter (fun (_, canary) -> canary.MustScanned())
 
                         if onCoalescedEvent.IsSome && not (isNull path) then
                             drain.Post(DrainItem.Rescan path)
@@ -542,21 +604,32 @@ type FsEventStream
             releaseResources
         )
 
-    // The native stream first, so nothing posts into a drain that is shutting down.
+    // The canary first: closing the stream under it would read as events that never came. Then
+    // the native stream, so nothing posts into a drain that is shutting down.
     let cleanup () =
+        canary
+        |> Option.iter (fun (directory, canary) ->
+            (canary :> IDisposable).Dispose()
+            (directory :> IDisposable).Dispose())
+
         cleanupCoordinator.Cleanup()
         (drain :> IDisposable).Dispose()
 
     do
         if directories.IsEmpty then
-            (drain :> IDisposable).Dispose()
+            cleanup ()
             invalidArg "directories" "At least one directory is required"
 
         try
             // Pin the callback delegate so GC doesn't collect it while native code holds a reference
             callbackHandle <- GCHandle.Alloc(callback)
 
-            let arr, strs = createCFStringArray directories
+            let arr, strs =
+                createCFStringArray (
+                    directories
+                    @ (canary |> Option.map (fun (directory, _) -> directory.Path) |> Option.toList)
+                )
+
             cfArrayRef <- arr
             cfStringRefs <- strs
 
@@ -636,6 +709,8 @@ type FsEventStream
 
             for dir in directories do
                 info "fsevents" $"  watching: %s{dir}"
+
+            canary |> Option.iter (fun (_, canary) -> canary.Start())
         with ex ->
             cleanup ()
             raise ex
@@ -652,13 +727,39 @@ type FsEventStream
             if Interlocked.Exchange(&disposed, 1) = 0 then
                 cleanup ()
 
+/// Open a new stream over a directory of its own, write a file there, and wait at most `bound` for
+/// its event. `None` when `closing` is cancelled first.
+let internal askWitness (bound: TimeSpan) (closing: CancellationToken) : WitnessAnswer option =
+    try
+        use directory = new CanaryDirectory()
+        use seen = new ManualResetEventSlim(false)
+
+        use _stream =
+            new FsEventStream([ directory.Path ], (fun _ -> seen.Set()), None, 0.05, [], None)
+
+        let clock = Diagnostics.Stopwatch.StartNew()
+        directory.Write 1
+
+        if seen.Wait(bound, closing) then
+            Some(WitnessAnswer.Served clock.Elapsed)
+        else
+            Some(WitnessAnswer.Silent clock.Elapsed)
+    with
+    | :? OperationCanceledException -> None
+    | ex -> Some(WitnessAnswer.Failed ex.Message)
+
+let private defaultCheck =
+    { Bounds = defaultBounds
+      Witness = askWitness defaultBounds.Witness
+      Log = fun level line -> log level "fsevents" line }
+
 /// Create an FsEventStream watching the given directories.
 /// The callback is invoked on the stream's drain thread (`EventDrain`) with each changed
 /// file path, never on the CFRunLoop thread, so a slow callback does not stop the stream
 /// from draining fseventsd.
 /// `latencySeconds` is the FSEvents coalescing window passed to `FSEventStreamCreate`.
 let create (directories: string list) (onFileEvent: string -> unit) (latencySeconds: float) =
-    new FsEventStream(directories, onFileEvent, None, latencySeconds)
+    new FsEventStream(directories, onFileEvent, None, latencySeconds, [], Some defaultCheck)
 
 /// Create an FsEventStream whose kernel-side exclusions drop `exclusionPaths`
 /// (directory prefixes, at most `MaxExclusionPaths`) before dispatch.
@@ -669,4 +770,11 @@ let createExcluding
     (onCoalescedEvent: string -> unit)
     (latencySeconds: float)
     =
-    new FsEventStream(directories, onFileEvent, Some onCoalescedEvent, latencySeconds, exclusionPaths)
+    new FsEventStream(
+        directories,
+        onFileEvent,
+        Some onCoalescedEvent,
+        latencySeconds,
+        exclusionPaths,
+        Some defaultCheck
+    )

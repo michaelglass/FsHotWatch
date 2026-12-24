@@ -1,5 +1,10 @@
 {
   "overrides": {
+    "StreamCanary.fs": {
+      "line": 94,
+      "branch": 78,
+      "reason": "new file (FSHW-170). Measured 2026-12-24 on macOS from StreamCanaryTests and MacFsEventsTests (a full run can only cover more): line 97.3% (71/73), branch 86.8% (33/38). Floors a few points under it: some branches depend on which thread wins a race with dispose, and Linux is not measured. The tests that need FSEvents are not what covers this file."
+    },
     "DeclaredTestInputs.fs": {
       "line": 99,
       "branch": 87,
