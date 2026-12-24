@@ -192,6 +192,10 @@ let ``a daemon that stops itself mid-wait tells the waiting client its stop caus
         let run = Async.StartAsTask(daemon.RunWithIpc(pipeName, cts))
         test <@ daemon.Ready.Wait HangWait @>
 
+        // A wait that arrives while the startup scan is unsettled is bound to that scan and
+        // answered by it, whatever generation it asks for (`ScanSignal`).
+        test <@ daemon.StartupScanSettled.Wait HangWait @>
+
         // A generation no scan reaches: only the stop can end this wait.
         let waiting =
             IpcClient.waitForScan pipeName Int64.MaxValue

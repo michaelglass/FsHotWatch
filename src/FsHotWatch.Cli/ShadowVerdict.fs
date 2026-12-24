@@ -126,7 +126,9 @@ type Suite =
 
 /// The failures a suite names: `names`, the failed rows its report names, when they are every
 /// failure it counts and it counts nothing but passes, fails and skips. `None` for a project
-/// that `timedOut` in that run: a timeout is about the project, not the tests it named.
+/// that `timedOut` in that run: a timeout is about the project, not the tests it named. A
+/// project re-run alone under starvation is judged by its re-run, whose report this is: it names
+/// its failures unless the re-run timed out too (FSHW-156).
 let namedFailures (timedOut: bool) (counts: OutcomeStore.Counts) (names: string list option) : string list option =
     if timedOut || counts.Total <> counts.Passed + counts.Failed + counts.Skipped then
         None
@@ -296,6 +298,16 @@ let commandOf (command: Verdict.Command) : Requirements.Command =
 let requirements (o: Observation) (configured: Configured) : LookupVerdict.Requirement list =
     Requirements.requirements (commandOf o.Command) (subjectOf o) (resolvedFor o configured)
 
+/// `s` ran in the graded full-suite run.
+let private isFull (o: Observation) (s: Suite) =
+    o.Scope = GradedScope.FullSuite && s.RunId = o.GradedRunId
+
+/// `s` ran its whole project, unfiltered, as far as `o` can tell: in the graded full-suite run,
+/// or in the full-suite run today's watermark names (AUTOMATION-1476).
+let private ranInFull (o: Observation) (s: Suite) =
+    isFull o s
+    || o.Watermark |> Option.exists (fun w -> s.RunId = Some(Watermark.runId w))
+
 /// The failed suites of `o` that a LATER run of the same check ran again and passed.
 ///
 /// A check runs a project more than once: a run fails a test, the outstanding-failure
@@ -303,8 +315,9 @@ let requirements (o: Observation) (configured: Configured) : LookupVerdict.Requi
 /// rightly so. The shadow used to file both suites at the publication's one instant, where
 /// a tie goes to `fail`, so the lookup stayed red on a failure the check had already run
 /// again green (AUTOMATION-1428). A failure is superseded only when every failed test is
-/// NAMED and each passed in a run that `RunOrder` places after it. A failure nobody can
-/// name, a run of unknown position, or a later run that skipped the test leaves it standing.
+/// NAMED and each passed in a run that `RunOrder` places after it. A failure nobody can name is
+/// superseded only by a later green run of the whole project (`ranInFull`, FSHW-156). A run of
+/// unknown position, or a later run that skipped the test, leaves it standing.
 let supersededFailures (o: Observation) : Suite list =
     let position (s: Suite) =
         s.RunId |> Option.bind (fun id -> List.tryFindIndex ((=) id) o.RunOrder)
@@ -312,17 +325,20 @@ let supersededFailures (o: Observation) : Suite list =
     o.Suites
     |> List.filter (fun s ->
         not s.Passed
-        && match s.FailedTests, position s with
-           | Some(_ :: _ as failed), Some at ->
-               let passedLater =
+        && match position s with
+           | None -> false
+           | Some at ->
+               let later =
                    o.Suites
                    |> List.filter (fun later ->
                        later.Project = s.Project && position later |> Option.exists (fun p -> p > at))
-                   |> List.map _.PassedTests
-                   |> Set.unionMany
 
-               failed |> List.forall passedLater.Contains
-           | _ -> false)
+               match s.FailedTests with
+               | Some(_ :: _ as failed) ->
+                   let passedLater = later |> List.map _.PassedTests |> Set.unionMany
+                   failed |> List.forall passedLater.Contains
+               | Some []
+               | None -> later |> List.exists (fun l -> l.Passed && ranInFull o l))
 
 /// The outcome records a publication files.
 ///
@@ -363,20 +379,13 @@ let recordsKeyed
         else
             OutcomeStore.Outcome.Fail
 
-    let isFull (s: Suite) =
-        o.Scope = GradedScope.FullSuite && s.RunId = o.GradedRunId
-
     // The run today's watermark names earns baselines too when it is not the graded run: a
     // check's own full-suite run, graded relative to by the impact run after it (AUTOMATION-1476).
     // Only baselines: its suites stay `impact` records of the tree, because confirm grades the
     // full suite it ran itself.
-    let earnsBaseline (s: Suite) =
-        isFull s
-        || o.Watermark |> Option.exists (fun w -> s.RunId = Some(Watermark.runId w))
-
     let held =
         [ for s in o.Suites do
-              if earnsBaseline s && s.Passed then
+              if ranInFull o s && s.Passed then
                   record (baselineKey s.Project) s.Project OutcomeStore.Outcome.Pass None s.RunId ]
 
     // A box pass vouches for every project it names, from a run another checkout filed: a
@@ -403,7 +412,7 @@ let recordsKeyed
         let suites =
             [ for s in o.Suites do
                   if not (List.contains s superseded) then
-                      let scope = if isFull s then FullScope else ImpactScope
+                      let scope = if isFull o s then FullScope else ImpactScope
                       record (testKey o s.Project scope) s.Project (outcomeOf s.Passed) (Some s.Counts) s.RunId ]
 
         let ran = o.Suites |> List.map _.Project |> Set.ofList
@@ -549,8 +558,9 @@ let private lookupIn
 
 /// File `records`, a publication's, in `store`; returns how many were filed.
 ///
-/// A failed suite's test record carries the failures it names. A passing suite's test record
-/// also files the clearance it earns over a named fail that an EARLIER publication filed at
+/// A failed suite's test record carries the failures it names, or says that it names none
+/// (FSHW-156). A passing suite's test record also files the clearance it earns over a fail (an
+/// unnamed one only when it `ranInFull`) that an EARLIER publication filed at
 /// this tree's test keys for its project (`TestFailureClearance`, AUTOMATION-1472): check N's
 /// full run failed a test, and check N+1 on the same tree ran it again and passed it. Its
 /// passed names are read from its report only when there is such a fail to clear.
@@ -571,12 +581,7 @@ let private fileRecords
         |> List.filter (fun r ->
             match suiteOf r with
             | Some s when r.Outcome = OutcomeStore.Outcome.Fail ->
-                let outputs =
-                    s.FailedTests
-                    |> Option.filter (List.isEmpty >> not)
-                    |> Option.map TestFailureClearance.outputsOf
-
-                OutcomeStore.Through.file store r outputs
+                OutcomeStore.Through.file store r (Some(TestFailureClearance.outputsOfFail s.FailedTests))
             | _ -> OutcomeStore.Through.file store r None)
 
     for r in records do
@@ -597,7 +602,13 @@ let private fileRecords
 
                 match OutcomeStore.Through.lookupWithOutputs store key.Value with
                 | Some(newest, _) as onFile when newest.Outcome = OutcomeStore.Outcome.Fail ->
-                    TestFailureClearance.clearanceOf key.Value onFile passed.Value r
+                    let later =
+                        if ranInFull o s then
+                            TestFailureClearance.LaterRun.Complete passed.Value
+                        else
+                            TestFailureClearance.LaterRun.Filtered passed.Value
+
+                    TestFailureClearance.clearanceOf key.Value onFile later r
                     |> Option.iter (fun clearance -> OutcomeStore.Through.file store clearance None |> ignore)
                 | _ -> ()
         | _ -> ()
@@ -900,7 +911,7 @@ let ofVerdict (repoRoot: string) (v: Verdict.Verdict) : Observation =
                     Passed = s.Failed = 0 || (s.StarvedRerun |> Option.exists _.PassedAlone)
                     FailedTests =
                       namedFailures
-                          (timedOut.Contains(runToken run.RunId, s.Project) || Option.isSome s.StarvedRerun)
+                          (timedOut.Contains(runToken run.RunId, s.Project))
                           { Total = s.Total
                             Passed = s.Passed
                             Failed = s.Failed

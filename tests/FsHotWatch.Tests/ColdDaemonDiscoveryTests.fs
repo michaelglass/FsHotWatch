@@ -359,3 +359,99 @@ let ``no files to format is an answer only under a completed discovery`` () =
     test <@ filesToFormat (Observation.Rediscovering 1L) [] |> refused @>
     test <@ filesToFormat (ofCompleted 1L { settled with Registered = 0 }) [] |> refused @>
     test <@ filesToFormat Observation.Unobserved [ "/r/A.fs" ] = Ok [ "/r/A.fs" ] @>
+
+/// Records each batch of changed sources a plugin named `name` is handed.
+let private sourceRecorder (name: string) : PluginHandler<unit, obj> * (unit -> string list list) =
+    let batches = Collections.Concurrent.ConcurrentQueue<string list>()
+
+    let handler =
+        { Name = PluginName.create name
+          Init = ()
+          Update =
+            fun _ctx state event ->
+                async {
+                    match event with
+                    | FsHotWatch.Events.FileChanged(FsHotWatch.Events.SourceChanged files) -> batches.Enqueue files
+                    | _ -> ()
+
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.ofList [ SubscribeFileChanged ]
+          PrepareCommit = None
+          CacheKey = None
+          Teardown = None }
+
+    handler, (fun () -> List.ofSeq batches)
+
+/// FSHW-157: `test-rerun` prints `rerun build` as the remedy for stale build output. With no
+/// daemon running that command starts one and asks first, before the startup scan has
+/// discovered anything, and it was refused for having no source files registered.
+[<Fact(Timeout = 60000)>]
+let ``a plugin rerun asked for before the first discovery has begun waits for the sources and re-fires over them`` () =
+    withTempDir "cold-rerun" (fun repoRoot ->
+        let srcDir = Path.Combine(repoRoot, "src")
+        Directory.CreateDirectory(Path.Combine(srcDir, "obj")) |> ignore
+        File.WriteAllText(Path.Combine(srcDir, "obj", "project.assets.json"), "{}")
+        let source = Path.Combine(srcDir, "Value.fs")
+        File.WriteAllText(source, "module Value\nlet answer = 1\n")
+        let projectPath = Path.Combine(srcDir, "Probe.fsproj")
+        File.WriteAllText(projectPath, "<Project />")
+        let lines = Collections.Concurrent.ConcurrentQueue<string>()
+
+        use _sink =
+            Logging.installSink
+                { Write = lines.Enqueue
+                  Level = Logging.LogLevel.Info
+                  File = None }
+
+        use daemon =
+            Daemon.createWithWorkspaceLoader
+                nullChecker
+                repoRoot
+                oneShotDaemonOptions
+                (FixedLoader [ loadedProject projectPath ])
+                (fun projects ->
+                    projects
+                    |> List.map (fun p -> makeProjectOptions p.ProjectFileName [ source ] []))
+
+        let handler, batches = sourceRecorder "build-like"
+        daemon.RegisterHandler handler
+
+        let answer =
+            TaskCompletionSource<Result<unit, string>>(TaskCreationOptions.RunContinuationsAsynchronously)
+
+        let serve (rpc: FsHotWatch.Ipc.DaemonRpcConfig) (_: CancellationTokenSource) =
+            async {
+                Task.Run(fun () -> rpc.RerunPlugin "build-like" |> Async.RunSynchronously |> answer.SetResult)
+                |> ignore
+
+                // Held here, the startup scan has not begun: the rerun has either answered
+                // already or said it is waiting.
+                waitUntil
+                    (fun () ->
+                        answer.Task.IsCompleted
+                        || lines
+                           |> Seq.exists (fun l -> l.Contains "waiting for the first project discovery"))
+                    15000
+            }
+
+        use cts = new CancellationTokenSource()
+
+        let running =
+            Async.StartAsTask(daemon.RunWith(serve, TimeSpan.FromSeconds 5.0, DateTime.UtcNow, cts))
+
+        try
+            waitUntil (fun () -> answer.Task.IsCompleted) 20000
+            test <@ answer.Task.Result = Ok() @>
+
+            // The startup scan announces the same sources once; the second batch is the rerun's.
+            waitUntil (fun () -> (batches ()).Length >= 2) 20000
+            test <@ batches () |> List.forall ((=) [ source ]) @>
+        finally
+            cts.Cancel()
+
+            try
+                running.Wait(TimeSpan.FromSeconds 10.0) |> ignore
+            with _ ->
+                ())
