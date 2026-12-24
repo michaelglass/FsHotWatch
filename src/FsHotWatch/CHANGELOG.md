@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: a per-worktree daemon whose managed heap passes 12 GB (three eighths of the memory, when that is less) while it
+  type-checks pauses new checks, lets the running ones finish, releases what the checker keeps and goes on, logging
+  `CHECK MEMORY` before and after. A cold scan used to keep every file's type-check for as long as it ran.
+  `FSHW_CHECK_MEMORY_GB` sets another bound. Growth outside the .NET heap neither causes a pause
+  nor is freed by one (FSHW-158).
+- feat!: `DaemonOptions` gains `CheckMemoryBound`, `HostingSeams` gains `CheckMemory`, and `CheckPipeline` an optional
+  `memory`; the module `CheckMemory` is new (FSHW-158).
 - fix: `fshw rerun <plugin>` with no daemon running waits for the new daemon to discover the projects, then runs. It was
   refused with "no source files are registered yet", so `fshw rerun build`, the remedy `test-rerun` prints for stale
   build output, built nothing (FSHW-157).

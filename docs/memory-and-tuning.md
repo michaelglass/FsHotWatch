@@ -61,6 +61,29 @@ sessions it is the host's environment. `fshw status --repository -a` reports eac
 session's `liveResults`: the bound, the results held now and at most, and how long a
 check waited for a place.
 
+## Check memory: `FSHW_CHECK_MEMORY_GB`
+
+The checker keeps the type-check of every file it has checked, so a cold scan's memory grows with
+the repository. When a check is about to start and the managed heap (`heap` in the watchdog heartbeat) is above the bound (three
+eighths of the memory the GC may use, at most 12 GB), the daemon holds back new checks, lets the
+running ones finish, releases what the checker keeps, collects, and goes on. The files after the pause compute again what they need of the files before them, so a
+scan that pauses takes longer. The log says so twice, as `CHECK MEMORY`: the heap that caused the
+pause, then the heap after it and the size the next pause waits for.
+
+That next limit is the bound, or a quarter above what the release left when that is higher. When the
+heap is over the limit again before half as many checks have run as came between the last two releases,
+the files being checked need that much: the limit goes up by a quarter, once, and the log says so. The
+next time the heap passes it, the checker's state is released however few checks have run.
+
+**Growth outside the GC is not covered.** It is in the process footprint and not in the heap, a release
+would free none of it, and it causes no pause. The [memory cap](#memory-cap) is what stops a daemon that
+grows there.
+
+`FSHW_CHECK_MEMORY_GB` in a daemon's environment sets the bound for that daemon, in GB (`8`, `1.5`).
+Anything that is not a positive number is ignored with a `[check-memory]` warning. The sessions of a
+repository host have no such bound: they share one checker, and one session's release would drop what
+the others' running checks use.
+
 ## Heap valve
 
 The watchdog heartbeat in `.fshw/logs/daemon.log` reports the GC pause, process footprint,

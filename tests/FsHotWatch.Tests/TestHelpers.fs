@@ -1384,10 +1384,14 @@ let PluginRunTestCapMs = 300_000
 let HostedSessionTestCapMs = 300_000
 
 /// The xUnit cap for a test that measures its peak live heap in a child process of its own
-/// (`HeapPin`): above the 240 s the test waits for that child, and its scratch directory's
+/// (`HeapPin`): above the 420 s the test waits for that child, and its scratch directory's
 /// `HangWaitMs` teardown.
 [<Literal>]
-let HeapPinTestCapMs = 300_000
+let HeapPinTestCapMs = 480_000
+
+/// The xUnit cap for a heap pin that may measure in three child processes, one after another.
+[<Literal>]
+let RepeatedHeapPinTestCapMs = 1_440_000
 
 // ----------------------------------------------------------------------------
 // Gated shell fixtures: a child that waits for the test, and stops waiting on its own.
