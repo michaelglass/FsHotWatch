@@ -6,7 +6,7 @@ index d89a7a6..c460081 100644
  
      <!-- Package metadata -->
      <PackageId>FSharpLintAnalyzerShim</PackageId>
--    <Version>0.6.0-alpha.1</Version>
+-    <Version>0.7.0-alpha.1</Version>
 +    <Version>$(ShimVersion)</Version>
      <Authors>Michael Glass</Authors>
      <Description>FSharpLint rules exposed as an FSharp.Analyzers.SDK CliAnalyzer</Description>
