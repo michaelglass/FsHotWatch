@@ -97,7 +97,9 @@ let private changeBatches (log: string) =
 /// A change batch counts too. No test here edits a file while a daemon runs, but on a machine
 /// with no idle CPU the kernel drops file events (`MustScanSubDirs KernelDropped`), and the
 /// watcher then reports every file it finds as changed (FSHW-167). The batch checks those files
-/// beside the scan, and each is still answered once from its record.
+/// beside the scan. A file whose check has finished is answered once more, from its record; a file
+/// whose check is still running shares that check and adds nothing. So a batch of N files adds
+/// between 0 and N, and no batch may start a check in FCS that the first scan did not.
 ///
 /// `recordOnly` of those checks are of a file compiled into several projects, made in a project
 /// that did not claim it, for that project's check record only: counted in the tally, never
@@ -117,10 +119,16 @@ let private assertTallyWith recordOnly (firstReplayed, firstStarted) (log: strin
 
     let batches = changeBatches log
 
-    let atLeast = firstReplayed + checks * (ran.Length - 1) + List.sum batches
+    let atLeast = firstReplayed + checks * (ran.Length - 1)
+    let atMost = atLeast + List.sum batches + recordOnly * batches.Length
 
     Assert.True((started, demanded) = (firstStarted, 0), log)
-    Assert.InRange(replayed, atLeast, atLeast + recordOnly * batches.Length)
+
+    Assert.True(
+        atLeast <= replayed && replayed <= atMost,
+        $"replayed %d{replayed}, expected %d{atLeast} to %d{atMost} (change batches: %A{batches}):\n%s{log}"
+    )
+
     ran.Length
 
 let private assertTally first log found = assertTallyWith 0 first log found
