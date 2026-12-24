@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: a per-worktree daemon whose managed heap passes 12 GB (three eighths of the memory, when that is less) while it
+  type-checks pauses new checks, lets the running ones finish, releases what the checker keeps and goes on, logging
+  `CHECK MEMORY` before and after. A cold scan used to keep every file's type-check for as long as it ran.
+  `FSHW_CHECK_MEMORY_GB` sets another bound. Growth outside the .NET heap neither causes a pause
+  nor is freed by one (FSHW-158).
+- feat!: `DaemonOptions` gains `CheckMemoryBound`, `HostingSeams` gains `CheckMemory`, and `CheckPipeline` an optional
+  `memory`; the module `CheckMemory` is new (FSHW-158).
 - fix: a daemon whose process footprint is above the memory the machine has (32 GB on a 32 GB machine), and still is once
   the footprint valve has settled, stops itself, busy or not, and logs `MEMORY CAP` with its footprint, heap, `gc
   committed` and the cap. One had grown to 102 GB: the valve only waited for it to grow by another quarter. A repository

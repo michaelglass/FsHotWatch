@@ -133,6 +133,7 @@
     <Compile Include="CommandPreprocessor.fs" />
     <Compile Include="SharedWatchPool.fs" />
     <Compile Include="CheckerPartitions.fs" />
+    <Compile Include="CheckMemory.fs" />
     <Compile Include="FcsBootstraps.fs" />
     <Compile Include="CanonicalProjects.fs" />
     <Compile Include="DaemonHosting.fs" />
