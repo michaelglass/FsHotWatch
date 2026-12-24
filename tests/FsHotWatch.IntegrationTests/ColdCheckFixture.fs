@@ -49,10 +49,13 @@ let private disposeChild child =
 
 // One 840-second work budget leaves 60 seconds inside each 900-second xUnit
 // timeout for bounded process reaping and temporary-directory cleanup.
+[<Literal>]
+let private WorkBudgetMs = 840000L
+
 let budget () = Stopwatch.StartNew()
 
 let remaining (clock: Stopwatch) cap =
-    let left = 840000L - clock.ElapsedMilliseconds
+    let left = WorkBudgetMs - clock.ElapsedMilliseconds
     Assert.True(left > 0L, "cold-check scenario exhausted its overall work budget")
     int (min (int64 cap) left)
 
@@ -160,6 +163,73 @@ let ``observes the selected source value`` () =
     File.WriteAllText(Path.Combine(receipts, "{name}.txt"), "observed 2")
 """
 
+/// How an owned daemon ended.
+[<RequireQualifiedAccess>]
+type private DaemonEnd =
+    /// It exited: on its own, or because it was asked to.
+    | Exited
+    /// It was still running when the fixture stopped waiting, so its log may end early.
+    | Killed of why: string
+
+/// Ask the owned daemon to stop and wait for it as long as the test's clock allows. A daemon
+/// disposes its plugins and logs its check-record tally after it accepts the request, and on
+/// a machine with no idle CPU that outlasts any fixed wait short enough to look reasonable
+/// (FSHW-167). It is reaped however this ends.
+let private stopDaemon (clock: Stopwatch) pipe (daemon: Child) =
+    let asking = Stopwatch.StartNew()
+    // Not `remaining`, which fails the test: an exhausted budget is an answer here.
+    let left cap =
+        int (min (int64 cap) (max 0L (WorkBudgetMs - clock.ElapsedMilliseconds)))
+
+    // A request that failed settles nothing: the pipe may have been too busy to accept it, or
+    // the daemon may have taken it and closed the pipe before its answer arrived. So wait a
+    // moment for the exit, then ask again.
+    let rec askUntilExited () =
+        let request =
+            try
+                Async.RunSynchronously(IpcClient.shutdown pipe, left Int32.MaxValue) |> ignore
+
+                Ok()
+            with failure ->
+                Error failure.Message
+
+        let wait =
+            match request with
+            | Ok() -> Int32.MaxValue
+            | Error _ -> 1000
+
+        if daemon.Process.WaitForExit(left wait) then
+            DaemonEnd.Exited
+        else
+            match request with
+            | Error _ when left 1 > 0 -> askUntilExited ()
+            | Ok() -> killed "it accepted the request to stop"
+            | Error why -> killed $"the last request to stop failed (%s{why})"
+
+    and killed request =
+        DaemonEnd.Killed
+            $"%s{request} and it was still running %.0f{asking.Elapsed.TotalSeconds} s after it was first asked, when the test's work budget ran out"
+
+    try
+        if daemon.Process.HasExited then
+            DaemonEnd.Exited
+        elif left 1 = 0 then
+            DaemonEnd.Killed "the test's work budget had already run out"
+        else
+            askUntilExited ()
+    finally
+        disposeChild daemon
+
+/// The daemon's own output, once it has been reaped.
+let private daemonLog (daemon: Child) =
+    try
+        if daemon.Stdout.Wait(5000) && daemon.Stderr.Wait(5000) then
+            daemon.Stdout.Result + "\n" + daemon.Stderr.Result
+        else
+            "(the daemon's output streams did not close)"
+    with readFailure ->
+        $"(the daemon's output could not be read: %s{readFailure.Message})"
+
 /// Own a foreground daemon in `root` for `body`, then stop it. `requireCold`: no earlier daemon
 /// has run here. The body's result, and the daemon's own output once it has stopped.
 let withDaemonOutput requireCold clock root body =
@@ -178,49 +248,36 @@ let withDaemonOutput requireCold clock root body =
 
     let outcome =
         try
-            try
-                let listening =
-                    waitUntilTrue
-                        (fun () -> daemon.Process.HasExited || IpcClient.isRunning pipe)
-                        (remaining clock 120000)
+            let listening =
+                waitUntilTrue (fun () -> daemon.Process.HasExited || IpcClient.isRunning pipe) (remaining clock 120000)
 
-                Assert.True(listening, "owned cold daemon did not open its IPC endpoint")
+            Assert.True(listening, "owned cold daemon did not open its IPC endpoint")
 
-                if daemon.Process.HasExited then
-                    Assert.Fail(output clock daemon)
+            if daemon.Process.HasExited then
+                Assert.Fail(output clock daemon)
 
-                Assert.Equal(string daemon.Process.Id, File.ReadAllText(Path.Combine(root, ".fshw", "daemon.pid")))
-                Ok(body cli)
-            with failure ->
-                Error failure
-        finally
-            try
-                if not daemon.Process.HasExited && IpcClient.isRunning pipe then
-                    IpcClient.shutdown pipe
-                    |> fun shutdown -> Async.RunSynchronously(shutdown, 10000) |> ignore
+            Assert.Equal(string daemon.Process.Id, File.ReadAllText(Path.Combine(root, ".fshw", "daemon.pid")))
+            Ok(body cli)
+        with failure ->
+            Error failure
 
-                daemon.Process.WaitForExit(10000) |> ignore
-            finally
-                disposeChild daemon
-
-    match outcome with
-    | Ok result ->
-        // Stopped and reaped above: its streams have closed.
+    match outcome, stopDaemon clock pipe daemon with
+    | Ok result, DaemonEnd.Exited ->
+        // Reaped: its streams have closed.
         result, output clock daemon
-    | Error failure ->
+    | Ok _, DaemonEnd.Killed why ->
+        failwith $"the owned daemon was KILLED: %s{why}\n\n--- owned daemon output ---\n%s{daemonLog daemon}"
+    | Error failure, ending ->
         // The verdict says WHAT refused; only the daemon's own log says what its plugins
         // did to get there, and the scenario's temporary directory is deleted with it.
-        // Reaped above, so its streams have closed and this read does not wait.
-        let daemonLog =
-            try
-                if daemon.Stdout.Wait(5000) && daemon.Stderr.Wait(5000) then
-                    daemon.Stdout.Result + "\n" + daemon.Stderr.Result
-                else
-                    "(the daemon's output streams did not close)"
-            with readFailure ->
-                $"(the daemon's output could not be read: %s{readFailure.Message})"
+        let killed =
+            match ending with
+            | DaemonEnd.Exited -> ""
+            | DaemonEnd.Killed why -> $"\n\nThe owned daemon was then KILLED: %s{why}"
 
-        raise (Exception($"%s{failure.Message}\n\n--- owned daemon output ---\n%s{daemonLog}", failure))
+        raise (
+            Exception($"%s{failure.Message}%s{killed}\n\n--- owned daemon output ---\n%s{daemonLog daemon}", failure)
+        )
 
 /// Own a foreground daemon in a tree no daemon has run in, for `body`.
 let withDaemon clock root body =
