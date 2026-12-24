@@ -10,7 +10,7 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageVersion Include="FSharp.Analyzers.SDK" Version="0.43.1-fcs.43.14.200.mg.2" />
+        <PackageVersion Include="FSharp.Analyzers.SDK" Version="0.43.1-fcs.43.14.200.mg.3" />
         <!-- FSharp.Core is EXACT, never floated, and equal to the FSharp.Core our FCS below was
              built against (docs/upstream-fcs.md). A packed nuspec's
              floor is the version restore RESOLVED at pack time, so a float makes the floor
@@ -30,7 +30,7 @@
              FSharpLintAnalyzerShim here and in tools/fsharplint-shim) are the builds made
              against it, named by their `fcs.` suffix: move them all together.
              ToolchainPinTests fails when they diverge. -->
-        <PackageVersion Include="FSharp.Compiler.Service" Version="43.14.200-mg.2" />
+        <PackageVersion Include="FSharp.Compiler.Service" Version="43.14.200-mg.3" />
         <PackageVersion Include="Ionide.ProjInfo" Version="0.74.2" />
         <PackageVersion Include="Ionide.ProjInfo.FCS" Version="0.74.2" />
         <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.11" />
@@ -59,9 +59,9 @@
         <PackageVersion Include="FSharp.Data.Adaptive" Version="1.2.26" />
         <!-- FsHotWatch.Lint only (unused by every consumer; retired with it). The gate's own
              FSharpLint analyzer is tools/fsharplint-shim, which pins its version outside CPM. -->
-        <PackageVersion Include="FSharpLintAnalyzerShim" Version="0.6.0-alpha.1.fcs.43.14.200.mg.2" />
+        <PackageVersion Include="FSharpLintAnalyzerShim" Version="0.7.0-alpha.1.fcs.43.14.200.mg.3" />
         <PackageVersion Include="FsCheck" Version="3.3.2" />
-        <PackageVersion Include="G-Research.FSharp.Analyzers" Version="0.28.0-fcs.43.14.200.mg.2" />
+        <PackageVersion Include="G-Research.FSharp.Analyzers" Version="0.28.0-fcs.43.14.200.mg.3" />
         <PackageVersion Include="Ignore" Version="0.2.1" />
         <PackageVersion Include="MessagePack" Version="2.5.303" />
         <PackageVersion Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.607501" />

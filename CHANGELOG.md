@@ -99,11 +99,11 @@ All notable changes to FsHotWatch packages are documented here.
 
 ### build: FsHotWatch runs on our own FSharp.Compiler.Service build
 
-- FCS is pinned at `[43.14.200-mg.2]`, our build of dotnet/fsharp main with open fixes merged on
+- FCS is pinned at `[43.14.200-mg.3]`, our build of dotnet/fsharp main with open fixes merged on
   top, and FSharp.Core at `[11.0.102]`. The analyzer packages are pinned to the builds compiled
-  against it: `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`, `G-Research.FSharp.Analyzers`
-  `0.28.0-fcs.43.14.200.mg.2` and `FSharpLintAnalyzerShim`
-  `0.6.0-alpha.1.fcs.43.14.200.mg.2`. An analyzer compiled against FCS 43.12 no longer loads.
+  against it: `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.3`, `G-Research.FSharp.Analyzers`
+  `0.28.0-fcs.43.14.200.mg.3` and `FSharpLintAnalyzerShim`
+  `0.7.0-alpha.1.fcs.43.14.200.mg.3`. An analyzer compiled against FCS 43.12 no longer loads.
 - **These packages are not on nuget.org.** A project that references a FsHotWatch or TestPrune
   library needs `https://michaelglass.github.io/nuget-feed/index.json` as a source too; see
   `docs/upstream-fcs.md`.
