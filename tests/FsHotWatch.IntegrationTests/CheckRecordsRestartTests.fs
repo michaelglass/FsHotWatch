@@ -99,7 +99,12 @@ let private changeBatches (log: string) =
 /// watcher then reports every file it finds as changed (FSHW-167). The batch checks those files
 /// beside the scan. A file whose check has finished is answered once more, from its record; a file
 /// whose check is still running shares that check and adds nothing. So a batch of N files adds
-/// between 0 and N, and no batch may start a check in FCS that the first scan did not.
+/// between 0 and N checks.
+///
+/// A batch may also check in FCS a file the scan alone would have replayed, but only one compiled
+/// after an edited file: its record is keyed by the edited file's signature, which is not known
+/// until that file's check ends, and the batch does not wait for it. With no edited file
+/// (`firstStarted` = 0) every record is found at once, so no batch may start a check in FCS.
 ///
 /// `recordOnly` of those checks are of a file compiled into several projects, made in a project
 /// that did not claim it, for that project's check record only: counted in the tally, never
@@ -119,14 +124,26 @@ let private assertTallyWith recordOnly (firstReplayed, firstStarted) (log: strin
 
     let batches = changeBatches log
 
-    let atLeast = firstReplayed + checks * (ran.Length - 1)
+    let startedAtMost =
+        if firstStarted = 0 then
+            0
+        else
+            firstStarted + min firstReplayed (List.sum batches)
+
+    // Every check a daemon made was replayed or started, so the two are bounded together.
+    let atLeast = checks * ran.Length
     let atMost = atLeast + List.sum batches + recordOnly * batches.Length
 
-    Assert.True((started, demanded) = (firstStarted, 0), log)
+    Assert.True((demanded = 0), log)
 
     Assert.True(
-        atLeast <= replayed && replayed <= atMost,
-        $"replayed %d{replayed}, expected %d{atLeast} to %d{atMost} (change batches: %A{batches}):\n%s{log}"
+        firstStarted <= started && started <= startedAtMost,
+        $"started %d{started} in FCS, expected %d{firstStarted} to %d{startedAtMost} (change batches: %A{batches}):\n%s{log}"
+    )
+
+    Assert.True(
+        atLeast <= replayed + started && replayed + started <= atMost,
+        $"replayed %d{replayed} and started %d{started}, expected %d{atLeast} to %d{atMost} together (change batches: %A{batches}):\n%s{log}"
     )
 
     ran.Length
