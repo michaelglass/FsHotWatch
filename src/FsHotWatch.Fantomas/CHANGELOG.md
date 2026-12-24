@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.44 - 2026-12-24
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.7.0-alpha.43 - 2026-12-19
 
 - fshw format waits for a cold daemon's discovery, and is refused when it had no files to offer (FSHW-83)

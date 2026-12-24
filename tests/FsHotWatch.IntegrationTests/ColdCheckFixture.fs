@@ -70,7 +70,7 @@ let run clock root executable arguments =
     finally
         disposeChild child
 
-let private cliAssembly () =
+let cliAssembly () =
     let assembly =
         FsHotWatch.TestRoots.BuildOutput.path "src/FsHotWatch.Cli" "FsHotWatch.Cli.dll"
 

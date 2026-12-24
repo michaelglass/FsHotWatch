@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.134 - 2026-12-24
+
 - feat: a failed test that only the run's CTRF report names is filed with the duration and the failure message its row
   holds, the message on one line and cut to its first 1000 characters. A row without either says so (FSHW-153).
 

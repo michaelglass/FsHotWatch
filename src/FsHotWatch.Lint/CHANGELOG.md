@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.50 - 2026-12-24
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.7.0-alpha.49 - 2026-12-19
 
 - build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
