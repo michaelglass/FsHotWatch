@@ -77,6 +77,12 @@ let private scans (log: string) =
     |> Seq.map (fun found -> int found.Groups[1].Value, int found.Groups[2].Value)
     |> List.ofSeq
 
+/// How many files each change batch a daemon ran checked (`Daemon.settledLine`), in order.
+let private changeBatches (log: string) =
+    Regex.Matches(log, @"settled epoch=\d+ after=\d+ms files=(\d+)")
+    |> Seq.map (fun found -> int found.Groups[1].Value)
+    |> List.ofSeq
+
 /// How many full scans a daemon ran, after asserting the scans and the tally agree with what its
 /// FIRST scan did: `firstReplayed` files answered from records and `firstStarted` checked in FCS.
 ///
@@ -88,9 +94,15 @@ let private scans (log: string) =
 /// adds every file again, each answered from the record the first scan read or filed: none is
 /// started in FCS, and no plugin demands one.
 ///
+/// A change batch counts too. No test here edits a file while a daemon runs, but on a machine
+/// with no idle CPU the kernel drops file events (`MustScanSubDirs KernelDropped`), and the
+/// watcher then reports every file it finds as changed (FSHW-167). The batch checks those files
+/// beside the scan, and each is still answered once from its record.
+///
 /// `recordOnly` of those checks are of a file compiled into several projects, made in a project
 /// that did not claim it, for that project's check record only: counted in the tally, never
-/// published, so never in the scan's "Checked N files" (AUTOMATION-1606).
+/// published, so never in the scan's "Checked N files" (AUTOMATION-1606). A batch may make them
+/// as well, and its line does not count them either.
 let private assertTallyWith recordOnly (firstReplayed, firstStarted) (log: string) (replayed, started, demanded) =
     let checks = firstReplayed + firstStarted
     let ran = scans log
@@ -103,7 +115,12 @@ let private assertTallyWith recordOnly (firstReplayed, firstStarted) (log: strin
     for checkedFiles, unchecked in ran do
         Assert.True((checkedFiles, unchecked) = (checks - recordOnly, 0), log)
 
-    Assert.True((replayed, started, demanded) = (firstReplayed + checks * (ran.Length - 1), firstStarted, 0), log)
+    let batches = changeBatches log
+
+    let atLeast = firstReplayed + checks * (ran.Length - 1) + List.sum batches
+
+    Assert.True((started, demanded) = (firstStarted, 0), log)
+    Assert.InRange(replayed, atLeast, atLeast + recordOnly * batches.Length)
     ran.Length
 
 let private assertTally first log found = assertTallyWith 0 first log found
