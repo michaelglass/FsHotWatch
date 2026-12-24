@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.63 - 2026-12-24
+
 - fix: a build re-stamps only the repository's own inputs edited while the build before it ran, never a package source
   in the shared NuGet cache (FSHW-131).
 

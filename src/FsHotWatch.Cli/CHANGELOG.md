@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.173 - 2026-12-24
+
 - fix: a `check` whose daemon stops during its wait gives what stopped it, in its message and as the verdict's reason: a
   daemon that stopped itself for its memory says so. The verdict used to say only `coverage could not be confirmed`
   (FSHW-147).

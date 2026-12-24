@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 17.3.0 - 2026-12-24
+
+- test-prune: fshw honours DependsOnFile and DependsOnGlob (AUTOMATION-1597)
+
+
 ## 17.2.1 - 2026-12-19
 
 - build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)

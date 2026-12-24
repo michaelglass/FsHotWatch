@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.136 - 2026-12-24
+
 - fix: a daemon whose process footprint is above the memory the machine has (32 GB on a 32 GB machine), and still is once
   the footprint valve has settled, stops itself, busy or not, and logs `MEMORY CAP` with its footprint, heap, `gc
   committed` and the cap. One had grown to 102 GB: the valve only waited for it to grow by another quarter. A repository
