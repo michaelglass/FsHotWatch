@@ -57,6 +57,33 @@ open FsHotWatch.TestPrune.CheckHandlers
 open FsHotWatch.TestPrune.RunOutcomeReport
 open FsHotWatch.TestPrune.CompletionStages
 
+/// The red a completed run leaves for symbols it did not discharge: how many, which, and why
+/// (FSHW-148). Only a run that ran no project says that the tests did not run.
+let internal owedAfterRun (results: TestResults) (whyOwed: Map<StillOwed, Set<string>>) : string =
+    let count = whyOwed |> Map.values |> Seq.sumBy Set.count
+
+    if Map.isEmpty results.Results then
+        $"%d{count} symbol(s) waiting on build (tests did not run)"
+    else
+        let because why =
+            match why with
+            | StillOwed.RunAborted -> "the run was aborted"
+            | StillOwed.ModelReplaced -> "the project model was replaced while the run was in flight"
+            | StillOwed.NewerThanRun -> "found or edited after the run started"
+            | StillOwed.RunNotFull -> "the run was not the full suite and did not select their tests"
+            | StillOwed.TreeMoved -> "an input file changed while the run was in flight"
+            | StillOwed.NotPassedIn projects ->
+                let names = projects |> String.concat ", "
+                $"covered by tests in %s{names}, which did not pass in this run"
+
+        let groups =
+            whyOwed
+            |> Map.toList
+            |> List.map (fun (why, symbols) -> $"%s{because why}: %s{describeMany symbols}")
+            |> String.concat "; "
+
+        $"%d{count} symbol(s) not verified by this run — %s{groups}"
+
 /// What `onRunFinishedWith` reads from the plugin. The declared exclusions are resolved
 /// when the handler calls `ResolveExcludedProjects`, as before.
 type internal RunFinishedEnv =
@@ -407,7 +434,7 @@ let internal onRunFinishedWith
                     owedElsewhere owedTo queueAfterCommit
 
             match Set.toList elsewhere with
-            | [] -> $"%d{Set.count queueAfterCommit} symbol(s) waiting on build (tests did not run)"
+            | [] -> owedAfterRun testResults (settled.WhyOwed())
             | projects ->
                 let names = projects |> String.concat ", "
 

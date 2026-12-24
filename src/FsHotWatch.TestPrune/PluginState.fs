@@ -416,6 +416,9 @@ type TestPruneState =
         /// full-suite evidence over the input tree it launched against, and only while the
         /// symbol is still at its captured revision: a later edit is new debt the held run
         /// never built, even if the edit restores the sealed bytes.
+        ///
+        /// A `run-tests` run attaches everything owed as it launches (FSHW-148). It may be
+        /// filtered or partial, and then it discharges none of it, by the same rule.
         DebtDuringFullRun: Map<string, int64>
         /// The input tree, and the project model, over which the last completed run passed
         /// every runnable project in full (`coveredByConstruction`). A BootScan cohort that
