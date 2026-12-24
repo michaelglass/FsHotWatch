@@ -126,6 +126,8 @@ type HostingSeams =
         /// The scheduler that admits the daemon's heavy child processes, when a host
         /// shares one across its sessions; `None` for a per-worktree daemon.
         Processes: WorkScheduler.Scheduler option
+        /// The memory gate the daemon's checks pass, given its bound (`CheckMemory`).
+        CheckMemory: int64 option -> (int64 * CheckMemory.Seams) option
     }
 
 /// The seams of a hosting mode.
@@ -139,7 +141,8 @@ let seams (hosting: Hosting) : HostingSeams =
           Frames = PathFrame.realPaths
           Imports = fun _ -> None
           Checks = id
-          Processes = None }
+          Processes = None
+          CheckMemory = Option.map (fun bound -> bound, CheckMemory.processSeams) }
     | Hosting.Hosted(sharedWatcher, checkers, frames, imports, checks, processes) ->
         { ResourceScope = ResourceScope.Host
           MayForceGc = false
@@ -148,4 +151,5 @@ let seams (hosting: Hosting) : HostingSeams =
           Frames = frames
           Imports = imports
           Checks = fun _ -> checks
-          Processes = processes }
+          Processes = processes
+          CheckMemory = fun _ -> None }

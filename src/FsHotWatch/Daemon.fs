@@ -5795,6 +5795,11 @@ module Daemon =
             /// `checker.maxConcurrentChecks`; one per processor by default. A repository
             /// host's sessions share the host's bound instead (`DaemonHosting`).
             MaxConcurrentChecks: WorkScheduler.CheckConcurrency
+            /// The managed heap, in bytes, above which a per-worktree daemon pauses its
+            /// checks and releases what its checker keeps (`CheckMemory`, FSHW-158). `None`, the
+            /// default, never does; the CLI sets it. A repository host's sessions have none:
+            /// one session's release would drop what its siblings' running checks use.
+            CheckMemoryBound: int64 option
             /// Whether checks are filed as `check` records and answered from them across
             /// restarts (ADR-059 §17, AUTOMATION-1361). OFF by default: `"checkRecords": true`.
             CheckRecords: bool
@@ -5834,6 +5839,7 @@ module Daemon =
               Restore = DepsFreshness.productionRestoreRunner
               LiveResultBound = LiveResults.DefaultBound
               MaxConcurrentChecks = WorkScheduler.CheckConcurrency.processorCount
+              CheckMemoryBound = None
               CheckRecords = false
               OptionsRecords = false
               OptionsPortable = OptionsPortable.Mode.Off
@@ -6206,7 +6212,8 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        ?checkRecords = checkRecordStore
+                        ?checkRecords = checkRecordStore,
+                        ?memory = seams.CheckMemory opts.CheckMemoryBound
                     )
                 | Some b, None ->
                     CheckPipeline(
@@ -6217,7 +6224,8 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        ?checkRecords = checkRecordStore
+                        ?checkRecords = checkRecordStore,
+                        ?memory = seams.CheckMemory opts.CheckMemoryBound
                     )
                 | _ ->
                     CheckPipeline(
@@ -6227,7 +6235,8 @@ module Daemon =
                         frames = seams.Frames,
                         imports = seams.Imports,
                         admission = checks,
-                        ?checkRecords = checkRecordStore
+                        ?checkRecords = checkRecordStore,
+                        ?memory = seams.CheckMemory opts.CheckMemoryBound
                     )
 
             // AUTOMATION-1816, measurement only: what each stored entry was typed against under
