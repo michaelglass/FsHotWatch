@@ -142,6 +142,7 @@
     <Compile Include="PluginHostTests.fs" />
     <Compile Include="PluginActivityTests.fs" />
     <Compile Include="PluginHostActivityTests.fs" />
+    <Compile Include="StreamCanaryTests.fs" />
     <Compile Include="MacFsEventsTests.fs" />
     <Compile Include="WatcherTests.fs" />
     <Compile Include="SharedWatchPoolTests.fs" />

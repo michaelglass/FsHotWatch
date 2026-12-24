@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of
+  its own in the temporary directory, where it writes a small file at start and every minute. When that file's event is
+  10 s overdue it warns `NO FILE EVENTS`, and a second stream tells an `fseventsd` that is behind for every process from
+  a fault of this stream alone. It then logs whether the events came late, were dropped, or never came. Before, an info-level
+  log held nothing at all (FSHW-170).
+- fix: an exception in the file-event handler, which loses that event, is a warning in the log instead of a debug line
+  (FSHW-170).
+- feat!: `MacFsEvents.FsEventStream` is constructed only by `create` and `createExcluding`; `StreamCanary` is new
+  (FSHW-170).
 - fix: a per-worktree daemon whose managed heap passes 12 GB (three eighths of the memory, when that is less) while it
   type-checks pauses new checks, lets the running ones finish, releases what the checker keeps and goes on, logging
   `CHECK MEMORY` before and after. A cold scan used to keep every file's type-check for as long as it ran.
