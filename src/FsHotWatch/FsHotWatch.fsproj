@@ -114,6 +114,7 @@
     <Compile Include="PluginFramework.fs" />
     <Compile Include="DaemonPhases.fs" />
     <Compile Include="PluginActivity.fs" />
+    <Compile Include="StreamCanary.fs" />
     <Compile Include="MacFsEvents.fs" />
     <Compile Include="ContentDedup.fs" />
     <Compile Include="Ctrf.fs" />

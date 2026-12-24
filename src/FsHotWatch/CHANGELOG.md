@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of
+  its own in the temporary directory, where it writes a small file at start and every minute. When that file's event is
+  10 s overdue it warns `NO FILE EVENTS`, and a second stream tells an `fseventsd` that is behind for every process from
+  a fault of this stream alone. It then logs whether the events came late, were dropped, or never came. Before, an info-level
+  log held nothing at all (FSHW-170).
+- fix: an exception in the file-event handler, which loses that event, is a warning in the log instead of a debug line
+  (FSHW-170).
+- feat!: `MacFsEvents.FsEventStream` is constructed only by `create` and `createExcluding`; `StreamCanary` is new
+  (FSHW-170).
 - fix: `fshw rerun <plugin>` with no daemon running waits for the new daemon to discover the projects, then runs. It was
   refused with "no source files are registered yet", so `fshw rerun build`, the remedy `test-rerun` prints for stale
   build output, built nothing (FSHW-157).
