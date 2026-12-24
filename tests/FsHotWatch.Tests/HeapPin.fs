@@ -24,18 +24,17 @@ let writeLargeReport (path: string) (repoRoot: string) (files: int) (linesPerFil
 
     writer.Write "</classes></package></packages></coverage>"
 
-/// The largest live managed heap seen while `work` runs, above the live heap before it:
-/// a sampler forces a full collection every 50 ms and reads what survived it.
-let peakLiveHeapGrowth (work: unit -> 'T) : 'T * int64 =
-    let baseline = GC.GetTotalMemory true
+/// The largest `read ()` seen while `work` runs, read every `everyMs`, above the one before it.
+let private peakGrowth (everyMs: int) (read: unit -> int64) (work: unit -> 'T) : 'T * int64 =
+    let baseline = read ()
     let peak = ref baseline
     use stop = new ManualResetEventSlim false
 
     let sampler =
         Thread(
             (fun () ->
-                while not (stop.Wait 50) do
-                    peak.Value <- max peak.Value (GC.GetTotalMemory true)),
+                while not (stop.Wait everyMs) do
+                    peak.Value <- max peak.Value (read ())),
             IsBackground = true
         )
 
@@ -48,16 +47,33 @@ let peakLiveHeapGrowth (work: unit -> 'T) : 'T * int64 =
             stop.Set()
             sampler.Join()
 
-    result, max peak.Value (GC.GetTotalMemory true) - baseline
+    result, max peak.Value (read ()) - baseline
+
+/// The largest live managed heap seen while `work` runs, above the live heap before it:
+/// a sampler forces a full collection every 50 ms and reads the heap after it.
+let peakLiveHeapGrowth (work: unit -> 'T) : 'T * int64 =
+    peakGrowth 50 (fun () -> GC.GetTotalMemory true) work
+
+/// The same, read every 500 ms, for `work` of many seconds that allocates on several threads: only what the sampler's own
+/// collection left. `GC.GetTotalMemory` adds what was allocated since, garbage included.
+let peakSurvivingHeapGrowth (work: unit -> 'T) : 'T * int64 =
+    peakGrowth
+        500
+        (fun () ->
+            GC.Collect(2, GCCollectionMode.Forced, true)
+            let gc = GC.GetGCMemoryInfo GCKind.FullBlocking
+            gc.HeapSizeBytes - gc.FragmentedBytes)
+        work
 
 /// Set in the child process that measures: the file it writes its reading to.
 [<Literal>]
 let private OutEnv = "FSHW_HEAP_PIN_OUT"
 
 /// A child's wait: the coverage ingest took 9 s alone and 28 s in a loaded full run, plus
-/// the child's own start. A test's cap (`TestHelpers.HeapPinTestCapMs`) sits above it.
+/// the child's own start. The two scans of `CheckMemoryTests` took 42 to 72 s alone and passed
+/// 240 s in a full run, before their files were halved. A test's cap (`TestHelpers.HeapPinTestCapMs`) sits above it.
 [<Literal>]
-let private ChildWaitMs = 240_000
+let private ChildWaitMs = 420_000
 
 /// Run the one test `filter` selects again in a child process of the test binary, alone,
 /// and return the growth it measured. The child drops the parent's profiler, startup hook
