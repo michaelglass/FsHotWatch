@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a checkout that restarts from a box baseline (`tests.restartFromBoxBaseline`) also takes the runtime coverage the
+  baseline's tree was filed with, for every project the baseline vouches for. Before, its rebuilt index held none, so
+  runtime coverage reported "no complete baseline" and ran each of those projects in full. The coverage keeps the time
+  it was measured, so it still goes stale after 7 days. Only a baseline filed by this version or later holds it
+  (AUTOMATION-2329).
+
 ## 0.13.0-alpha.134 - 2026-12-24
 
 - feat: a failed test that only the run's CTRF report names is filed with the duration and the failure message its row
