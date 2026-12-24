@@ -7,6 +7,9 @@
   (FSHW-147).
 - fix: a `check` whose daemon stops during its wait recognises the stop from the daemon's reply, which now carries the
   stop's cause. That reply used to arrive as a bare `A task was canceled.` (FSHW-129).
+- fix: the lookup verdict's record of a project re-run alone under starvation names the tests the re-run failed, so a
+  later run that passes them clears it. A fail that names no test says so in its record, and a complete green run of the
+  project on the same tree clears it (FSHW-156).
 
 ## 0.14.0-alpha.172 - 2026-12-22
 

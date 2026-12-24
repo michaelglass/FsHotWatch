@@ -1082,7 +1082,8 @@ The tree-keyed records now get the same clearance:
 
 - A failed suite's test record carries the failures it names (`namedFailures`). The report must
   name every failure it counts and count nothing but passes, fails and skips. A project the
-  verdict records as timed out in that run, or one re-run under starvation, names none.
+  verdict records as timed out in that run names none. A project re-run alone under starvation is
+  judged by its re-run, whose report names its failures; until FSHW-156 it named none.
 - When a passing suite's record is filed, each of this tree's test keys for its project
   (`full` and `impact`) whose newest record is a named fail is offered to `clearanceOf`.
   The suite's passed names are read from its report (`Suite.Report`) only then.
@@ -1096,6 +1097,14 @@ Stricter, deliberately: `namedFailures` also feeds `supersededFailures`. A timed
 with `other` rows, is no longer superseded within one publication either. That matches today's
 outstanding-failure ledger, which files a timeout at project level so that a later class-filtered
 green cannot clear it (`TestReports.failuresOf`).
+
+**A fail that names no test (FSHW-156).** Its record says so (`{"failedTests":"unknown"}`), and a
+complete green run of the project clears it. A fail at either tree key is red, so a complete green
+filed at the other key left such a fail standing. Complete means the graded full-suite run or the
+run today's watermark names, the two runs the publication knows to be unfiltered. A filtered green
+never clears an unnamed fail, and a named failure must itself have passed even in a complete run.
+Within one publication, `supersededFailures` follows the same rule. At K_P no clearance is needed:
+a complete green is filed at the full key itself and is its newest record.
 
 ## 26. Amendment (AUTOMATION-1443): a read finds the K_P keys the check named
 

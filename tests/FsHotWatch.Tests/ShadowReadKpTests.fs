@@ -155,7 +155,11 @@ let ``a confirm read never reads a cleared K_P fail as a pass, and a check read 
             { kpRecord kpA OutcomeStore.Outcome.Pass "r2" with
                 RecordedAt = t0.AddMinutes 5.0 }
 
-        TestFailureClearance.clearanceOf kpA.Value (kp.LookupWithOutputs kpA) (set [ "A.x" ]) pass
+        TestFailureClearance.clearanceOf
+            kpA.Value
+            (kp.LookupWithOutputs kpA)
+            (TestFailureClearance.LaterRun.Filtered(set [ "A.x" ]))
+            pass
         |> Option.iter (kp.Record >> ignore)
 
         kp.Record(kpRecord kpB OutcomeStore.Outcome.Pass "r1") |> ignore

@@ -195,6 +195,30 @@ let ``a K_P fail whose report names no failure is left to the lookup`` () =
         test <@ List.isEmpty (KpFailures.atLaunch kp classesOf fullKeys) @>)
 
 [<Fact>]
+let ``a K_P fail whose report names no failure says so, and a complete green run at the K_P answers for it`` () =
+    withStores (fun repo store kp ->
+        file kp "/other" "A.Tests" "r0" 50.0 false [] [ "A.C.y" ] 1
+        bPassedInFull kp
+
+        let filed = kp.LookupWithOutputs(fullKeyOf "A.Tests") |> Option.bind snd
+
+        test <@ filed = Some TestFailureClearance.UnnamedOutputs @>
+
+        let o =
+            check [ suite "r2" "A.Tests" [] [ "A.C.y" ]; suite "r1" "B.Tests" [] [ "B.x" ] ]
+
+        file kp "/w" "A.Tests" "r2" 150.0 true [] [ "A.C.y" ] 0
+
+        test
+            <@
+                observeWith repo store (Some kp) (collectDue store) configured o = LookupVerdict.Answer.Red
+                    [ "test:A.Tests" ]
+            @>
+
+        file kp "/w" "A.Tests" "r3" 155.0 false [] [ "A.C.x"; "A.C.y" ] 0
+        test <@ observeWith repo store (Some kp) (collectDue store) configured o = LookupVerdict.Answer.Green @>)
+
+[<Fact>]
 let ``a failed test whose name has a dot after its class is split at the indexed class`` () =
     withStores (fun _ _ kp ->
         file kp "/other" "A.Tests" "r0" 50.0 false [ "A.C.handles v1.2 input" ] [ "A.C.y" ] 0

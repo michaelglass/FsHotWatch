@@ -561,7 +561,9 @@ let testRowsOf (place: RunPlace) (run: ProducedRun) : TestRows.RunRows option =
 /// A failed run whose report names every failure it counts is filed with those names. A
 /// passing run that passed each failure the newest full fail at `fullKey` names also files
 /// that fail's clearance (`TestFailureClearance`, AUTOMATION-1444). A timed-out run names
-/// nothing: what it did not finish is not among its failures.
+/// nothing: what it did not finish is not among its failures. A fail that names nothing says so
+/// in its record (FSHW-156). A complete green run needs no clearance to answer for it here: it
+/// is filed at `fullKey` itself, the one K_P key a lookup reads, and is its newest record.
 ///
 /// The run's per-test rows (`testRowsOf`) are filed beside its record, once the record is filed,
 /// so they live and die with it (AUTOMATION-1744).
@@ -583,13 +585,16 @@ let fileOutcome
     | TestsFailed _ ->
         // Named only when the summary counts no failure but the named ones: no `other` row
         // (an errored test, a crashed host) and no failed row without a name.
-        let outputs =
+        let named =
             match names, run.Report |> Option.bind Ctrf.trySummary with
-            | Some n, Some summary when not n.Failed.IsEmpty && n.Failed.Length = summary.Failed && summary.Other = 0 ->
-                Some(TestFailureClearance.outputsOf n.Failed)
+            | Some n, Some summary when n.Failed.Length = summary.Failed && summary.Other = 0 -> Some n.Failed
             | _ -> None
 
-        fileWithRows (OutcomeStore.justRan record outputs)
+        fileWithRows (OutcomeStore.justRan record (Some(TestFailureClearance.outputsOfFail named)))
+
+        [ record.Key.Value ]
+    | TestsTimedOut _ ->
+        fileWithRows (OutcomeStore.justRan record (Some(TestFailureClearance.outputsOfFail None)))
 
         [ record.Key.Value ]
     | _ ->
@@ -601,7 +606,7 @@ let fileOutcome
                 TestFailureClearance.clearanceOf
                     fullKey.Value
                     (OutcomeStore.Through.lookupWithOutputs outcomes fullKey.Value)
-                    n.Passed
+                    (TestFailureClearance.LaterRun.Filtered n.Passed)
                     record)
 
         match clearance with

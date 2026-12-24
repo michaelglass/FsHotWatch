@@ -30,6 +30,12 @@ let private fail = record OutcomeStore.Outcome.Fail (Some "r1") 5.0
 let private pass = record OutcomeStore.Outcome.Pass (Some "r2") 7.5
 let private named = Some(TestFailureClearance.outputsOf [ "A.x" ])
 
+let private filtered (tests: string list) =
+    TestFailureClearance.LaterRun.Filtered(set tests)
+
+let private complete (tests: string list) =
+    TestFailureClearance.LaterRun.Complete(set tests)
+
 [<Fact>]
 let ``a fail's failed tests read back from its outputs, and nothing else names any`` () =
     test
@@ -48,7 +54,7 @@ let ``a fail's failed tests read back from its outputs, and nothing else names a
 [<Fact>]
 let ``a passing later run that passed every named failure clears that fail, keyed on its run`` () =
     let c =
-        TestFailureClearance.clearanceOf full.Value (Some(fail, named)) (set [ "A.x"; "A.y" ]) pass
+        TestFailureClearance.clearanceOf full.Value (Some(fail, named)) (filtered [ "A.x"; "A.y" ]) pass
         |> Option.get
 
     test <@ c.Key.Value = (TestFailureClearance.keyOf full.Value "r1").Value @>
@@ -68,13 +74,13 @@ let ``nothing else earns a clearance`` () =
     let clear newest passed p =
         TestFailureClearance.clearanceOf full.Value newest passed p
 
-    let both = set [ "A.x" ]
+    let both = filtered [ "A.x" ]
     // No record, or the newest is a pass: there is nothing to clear.
     test <@ clear None both pass = None @>
     test <@ clear (Some(pass, None)) both pass = None @>
     // The later run failed, or did not pass the named failure.
     test <@ clear (Some(fail, named)) both (record OutcomeStore.Outcome.Fail (Some "r2") 7.5) = None @>
-    test <@ clear (Some(fail, named)) (set [ "A.y" ]) pass = None @>
+    test <@ clear (Some(fail, named)) (filtered [ "A.y" ]) pass = None @>
     // The fail names nothing, or names no run.
     test <@ clear (Some(fail, None)) both pass = None @>
     test <@ clear (Some(record OutcomeStore.Outcome.Fail None 5.0, named)) both pass = None @>
@@ -82,6 +88,29 @@ let ``nothing else earns a clearance`` () =
     test <@ clear (Some(fail, named)) both (record OutcomeStore.Outcome.Pass (Some "r1") 7.5) = None @>
     test <@ clear (Some(fail, named)) both (record OutcomeStore.Outcome.Pass (Some "r2") 4.0) = None @>
     test <@ clear (Some(fail, named)) both (record OutcomeStore.Outcome.Pass (Some "r2") 5.0) = None @>
+
+[<Fact>]
+let ``a fail that names no test says so, and only a complete later run clears it`` () =
+    let unnamed = Some(TestFailureClearance.outputsOfFail None)
+    test <@ unnamed = Some TestFailureClearance.UnnamedOutputs @>
+    test <@ TestFailureClearance.outputsOfFail (Some []) = TestFailureClearance.UnnamedOutputs @>
+    test <@ Some(TestFailureClearance.outputsOfFail (Some [ "A.x" ])) = named @>
+    test <@ TestFailureClearance.failedTestsOf unnamed = None @>
+
+    let clears outputs later p =
+        TestFailureClearance.clearanceOf full.Value (Some(fail, outputs)) later p
+        |> Option.isSome
+
+    test <@ clears unnamed (complete [ "A.y" ]) pass @>
+    // A record filed before fails said so names nothing either.
+    test <@ clears None (complete [ "A.y" ]) pass @>
+    test <@ not (clears unnamed (filtered [ "A.x"; "A.y" ]) pass) @>
+    // A named failure must itself have passed, even in a complete run (it may have been skipped).
+    test <@ not (clears named (complete [ "A.y" ]) pass) @>
+    test <@ clears named (complete [ "A.x" ]) pass @>
+    // A complete run that is not after the fail, or did not pass, clears nothing.
+    test <@ not (clears unnamed (complete [ "A.x" ]) (record OutcomeStore.Outcome.Pass (Some "r2") 5.0)) @>
+    test <@ not (clears unnamed (complete [ "A.x" ]) (record OutcomeStore.Outcome.Fail (Some "r2") 7.5)) @>
 
 let private withStore (body: OutcomeStore.Store -> unit) =
     withTempDir "clearance" (fun dir ->
@@ -105,7 +134,7 @@ let ``a check reads a cleared fail as a pass, and every other answer as the stor
         test <@ read () = Some OutcomeStore.Outcome.Fail @>
 
         let c =
-            TestFailureClearance.clearanceOf full.Value (store.LookupWithOutputs full) (set [ "A.x" ]) pass
+            TestFailureClearance.clearanceOf full.Value (store.LookupWithOutputs full) (filtered [ "A.x" ]) pass
             |> Option.get
 
         store.Record c |> ignore

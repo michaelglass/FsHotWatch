@@ -13,7 +13,9 @@
 /// a full fail with a clearance reads as a pass: the full suite ran at these inputs, and
 /// every test it failed has since passed at these inputs, which is exactly the evidence
 /// today's check grades green on. Nothing else is cleared:
-///   * a failure nobody can name (a raw throw, a crashed host, a timeout) has no names;
+///   * a failure nobody can name (a raw throw, a crashed host, a timeout) has no names: its
+///     record says so (`UnnamedOutputs`), and only a COMPLETE green run of the project at the
+///     same inputs clears it (FSHW-156), since that run passed whatever the failure was;
 ///   * a later run that did not pass every named failure files no clearance;
 ///   * a clearance names one fail's run, so a NEWER fail at the key is red again;
 ///   * `confirm` never reads clearances: it grades the full suite itself, as today does.
@@ -36,6 +38,18 @@ let outputsOf (failedTests: string list) : string =
     let o = JsonObject()
     o["failedTests"] <- names
     o.ToJsonString()
+
+/// The outputs of a fail record for which no failed test's name is known (FSHW-156): the record
+/// says so, rather than being silent as one filed before names were recorded is.
+[<Literal>]
+let UnnamedOutputs = """{"failedTests":"unknown"}"""
+
+/// The outputs of a fail record: the failed tests `names` holds, or that none is known.
+let outputsOfFail (names: string list option) : string =
+    match names with
+    | Some(_ :: _ as failed) -> outputsOf failed
+    | Some []
+    | None -> UnnamedOutputs
 
 /// The failed tests a fail record's outputs name; `None` when they name none.
 let failedTestsOf (outputs: string option) : string list option =
@@ -65,13 +79,30 @@ let failedTestsOf (outputs: string option) : string list option =
 let keyOf (failed: ActionKey.KeyValue) (failRun: string) : ActionKey.ActionKey =
     ActionKey.create Kind [ "failed", failed.Text; "fail-run", failRun ]
 
-/// The clearance `pass` earns, when it is a passing run that passed every failure `newest`
-/// (the newest record at the full key `full`, with its outputs) names, filed strictly after
-/// that fail by another run (a tie goes to the fail, as in `OutcomeStore`). `passed` is every test `pass`'s report names as passed.
+/// What a later run of the project ran, with every test its report names as passed.
+[<RequireQualifiedAccess>]
+type LaterRun =
+    /// The whole project, unfiltered.
+    | Complete of passed: Set<string>
+    /// A selection of its tests, or a run not known to be complete.
+    | Filtered of passed: Set<string>
+
+/// Does `later`, a green run, answer for the failures `outputs` names? Named failures must each
+/// be among the tests it passed, however much it ran. When none is named, only a complete run
+/// can have run the failure again.
+let private answers (later: LaterRun) (outputs: string option) : bool =
+    match failedTestsOf outputs, later with
+    | Some failed, (LaterRun.Complete passed | LaterRun.Filtered passed) -> failed |> List.forall passed.Contains
+    | None, LaterRun.Complete _ -> true
+    | None, LaterRun.Filtered _ -> false
+
+/// The clearance `pass` earns, when it is a passing run that `answers` for the failures of
+/// `newest` (the newest record at the key `full`, with its outputs), filed strictly after that
+/// fail by another run (a tie goes to the fail, as in `OutcomeStore`). `later` is what `pass` ran.
 let clearanceOf
     (full: ActionKey.KeyValue)
     (newest: (OutcomeStore.Record * string option) option)
-    (passed: Set<string>)
+    (later: LaterRun)
     (pass: OutcomeStore.Record)
     : OutcomeStore.Record option =
     match newest with
@@ -79,11 +110,11 @@ let clearanceOf
         pass.Outcome = OutcomeStore.Outcome.Pass
         && fail.Outcome = OutcomeStore.Outcome.Fail
         ->
-        match fail.Producer.RunId, failedTestsOf outputs with
-        | Some failRun, Some failed when
+        match fail.Producer.RunId with
+        | Some failRun when
             pass.Producer.RunId <> Some failRun
             && fail.RecordedAt < pass.RecordedAt
-            && failed |> List.forall passed.Contains
+            && answers later outputs
             ->
             Some
                 { pass with
