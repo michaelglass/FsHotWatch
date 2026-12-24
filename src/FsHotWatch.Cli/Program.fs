@@ -3619,6 +3619,14 @@ let internal daemonWith
 
     liveResultWarning |> Option.iter (FsHotWatch.Logging.warn "live-results")
 
+    // FSHW-158: the managed heap above which the checks pause and the checker's state is released.
+    let checkMemoryBound, checkMemoryWarning =
+        FsHotWatch.CheckMemory.resolveBound
+            Environment.GetEnvironmentVariable
+            (GC.GetGCMemoryInfo().TotalAvailableMemoryBytes)
+
+    checkMemoryWarning |> Option.iter (FsHotWatch.Logging.warn "check-memory")
+
     Daemon.create
         root
         { Daemon.DaemonOptions.defaults with
@@ -3637,7 +3645,8 @@ let internal daemonWith
             CheckerCacheSizeFactor = config.CheckerCacheSizeFactor
             MaxConcurrentChecks = config.MaxConcurrentChecks
             Hosting = hosting
-            LiveResultBound = liveResultBound }
+            LiveResultBound = liveResultBound
+            CheckMemoryBound = Some checkMemoryBound }
 
 /// `fshw host <root>`: serve the repository `root` belongs to until stopped or idle.
 /// Launched on demand by an opted-in CLI, from the host's control directory, with the
