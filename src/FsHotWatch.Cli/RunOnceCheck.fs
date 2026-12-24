@@ -46,12 +46,16 @@ let internal requestFullRun (host: PluginHost.PluginHost) : unit =
 /// report a run still in flight (`ScopeUnknown`) — a refusal caused by not having waited,
 /// not by the evidence. Settle rather than re-scan (a second scan would rebuild the world
 /// just to wait for a run already in progress), so the scope reflects what the run DID.
-let internal forceFullRun (daemon: Daemon.Daemon) : unit =
+///
+/// A settle that passes its deadline is not survivable: the forced run is still going, so
+/// there is no evidence to read. That failure goes to the caller, which exits 2 naming the
+/// plugin still running (FSHW-141).
+let internal forceFullRun (settle: Daemon.Daemon -> Async<unit>) (daemon: Daemon.Daemon) : unit =
     requestFullRun daemon.Host
 
     try
-        daemon.Settle() |> Async.RunSynchronously
-    with ex ->
+        settle daemon |> Async.RunSynchronously
+    with ex when not (IpcOutput.isVerdictWaitTimeout ex) ->
         Logging.warn "cli-confirm" $"could not settle after the forced full-suite run: %s{ex.Message}"
 
 /// The failing ledger entries, each as `(file, (source, entry))`.
@@ -163,11 +167,14 @@ let private liveCoverage (daemon: Daemon.Daemon) : Coverage =
 ///     reach a green. Anything less is exit 3, `UnearnedScope` — no verdict, never a
 ///     laundered pass.
 /// Dependency-injected form used to pin command-level scan cardinality without spawning
-/// an external CLI process. Production passes `ScanHeartbeat.runOnceWithProgress` unchanged.
-let private runOnceAndVerdictIn
+/// an external CLI process. Production passes `ScanHeartbeat.runOnceWithProgress` and
+/// `Daemon.Settle` unchanged.
+let internal runOnceAndVerdictIn
     // The invocation every verdict this run publishes belongs to.
     (invocation: Verdict.Invocation)
     (runScan: Daemon.Daemon -> Map<string, PluginStatus>)
+    // What waits for the full run `confirm` forces.
+    (settleForcedRun: Daemon.Daemon -> Async<unit>)
     (renderSummary: Map<string, ParsedPluginStatus> -> string)
     (checkMode: CheckVerdict.CheckMode)
     (noWarnFail: bool)
@@ -223,28 +230,30 @@ let private runOnceAndVerdictIn
                 raise (ConfigErrorException message)
             | None -> ()
 
-        let scanAndSettle () : Map<string, PluginStatus> =
-            let scanned = runScan daemon
+        let scanAndSettle () : unit =
+            runScan daemon |> ignore
             awaitDiscovery ()
 
             // Suspect answers are re-checked once for this tree before the verdict reads
             // anything, exactly as the daemon path does in `SettleForVerdict`.
-            let statuses =
-                match daemon.RecheckSuspectOnce daemon.Settle |> Async.RunSynchronously with
-                | Some _ -> daemon.Host.GetAllStatuses()
-                | None -> scanned
+            daemon.RecheckSuspectOnce daemon.Settle |> Async.RunSynchronously |> ignore
 
             daemon.Host.PruneVanishedErrors(System.IO.File.Exists) |> ignore
             settledTree.Value <- IpcOutput.SettledTree.capture repoRoot config.Exclude
-            statuses
 
-        let statuses = scanAndSettle ()
+        let readStatuses () =
+            snapshotHost daemon.Host (daemon.Host.GetAllStatuses())
 
         // What the run produced. Re-read after every step that can change it (the scan,
         // and a forced full run) — never carried over from an earlier snapshot,
         // which is how a verdict ends up describing a run that isn't the one it graded.
-        let finalStatuses = ref (snapshotHost daemon.Host statuses)
-        let finalRun = ref (TestRunReport.ofScopeOnly ScopeUnknown)
+        let finalStatuses = ref Map.empty
+
+        // The placeholder reaches a verdict only when the scan's own wait timed out, before
+        // anything had read the scope.
+        let finalRun =
+            ref (TestRunReport.ofScopeOnly (ScopeUnreadable "the check aborted before the test scope could be read"))
+
         let retainedTestRun: IpcOutput.QualifyingEvidence option ref = ref None
 
         // Every run this check has provoked, oldest first. The baseline
@@ -282,7 +291,7 @@ let private runOnceAndVerdictIn
             // Never grade the transient cleared graph/pipeline as complete: await the
             // atomic completed discovery outcome at every reading.
             awaitDiscovery ()
-            finalStatuses.Value <- snapshotHost daemon.Host (daemon.Host.GetAllStatuses())
+            finalStatuses.Value <- readStatuses ()
             finalModel.Value <- IpcParsing.ProjectModelReading.Observed(daemon.ProjectModel())
             let run = readTestRun daemon.Host |> observeTestRun
 
@@ -298,98 +307,139 @@ let private runOnceAndVerdictIn
               // so the reading is always an observation, never `NotReported`.
               ProjectModel = finalModel.Value }
 
-        // CONFIRM EARNS ITS EVIDENCE. A cold run-once scan reaches the test-prune launch
-        // chokepoint (build → BuildCompleted), where full-suite scope has already forced
-        // every project in full, so in the common case the scope is ALREADY `FullSuite`
-        // here and nothing more runs. This is the backstop for the cases where it is not
-        // (a replayed cache entry, a skipped launch) — it costs nothing when the
-        // mechanism worked.
+        // The reading an escalation threw away. Set at the escalation below, and read again
+        // by the timeout handler: a forced run that never finished is a sample too.
+        let impactScoped: Verdict.ImpactScopedRun option ref = ref None
 
-        // The reading `confirm` is about to throw away. `reread` OBSERVES — no scan, no run
-        // — so taking it here costs nothing and gives both branches the same starting fact.
-        let preEscalation = reread ()
+        let causesNow () =
+            redCauses (DaemonConfig.DaemonLog.file repoRoot config.LogDir) daemon noWarnFail
 
-        // Captured BEFORE the forced run, from state that already exists:
-        // same tree, same host, same instant as the verdict below. `None` when no
-        // escalation was needed, which the verdict RECORDS rather than omitting.
-        let impactScoped =
+        try
+            scanAndSettle ()
+
+            // CONFIRM EARNS ITS EVIDENCE. A cold run-once scan reaches the test-prune launch
+            // chokepoint (build → BuildCompleted), where full-suite scope has already forced
+            // every project in full, so in the common case the scope is ALREADY `FullSuite`
+            // here and nothing more runs. This is the backstop for the cases where it is not
+            // (a replayed cache entry, a skipped launch) — it costs nothing when the
+            // mechanism worked.
+
+            // The reading `confirm` is about to throw away. `reread` OBSERVES — no scan, no run
+            // — so taking it here costs nothing and gives both branches the same starting fact.
+            let preEscalation = reread ()
+
+            // Captured BEFORE the forced run, from state that already exists:
+            // same tree, same host, same instant as the verdict below. `None` when no
+            // escalation was needed, which the verdict RECORDS rather than omitting.
             if CheckVerdict.confirmNeedsFullRun checkMode preEscalation.Scope then
-                Some(Verdict.impactScopedRun repoRoot finalRun.Value preEscalation)
-            else
-                None
+                impactScoped.Value <- Some(Verdict.impactScopedRun repoRoot finalRun.Value preEscalation)
 
-        let initialRead =
-            match impactScoped with
-            | Some _ ->
-                eprintfn "%s" (Verdict.CheckProse.forcingFullSuite preEscalation.Scope)
+            let initialRead =
+                match impactScoped.Value with
+                | Some _ ->
+                    eprintfn "%s" (Verdict.CheckProse.forcingFullSuite preEscalation.Scope)
 
-                forceFullRun daemon
-                awaitDiscovery ()
-                settledTree.Value <- IpcOutput.SettledTree.capture repoRoot config.Exclude
-                // Re-read: the forced run's failures ARE the answer.
-                reread ()
-            | None -> preEscalation
+                    forceFullRun settleForcedRun daemon
+                    awaitDiscovery ()
+                    settledTree.Value <- IpcOutput.SettledTree.capture repoRoot config.Exclude
+                    // Re-read: the forced run's failures ARE the answer.
+                    reread ()
+                | None -> preEscalation
 
-        // ONE read decides, the same as the daemon path: this read was taken after the
-        // scan settled, so re-scanning could only produce a different tree's answer.
-        let outcome = CheckVerdict.verdict checkMode initialRead
+            // ONE read decides, the same as the daemon path: this read was taken after the
+            // scan settled, so re-scanning could only produce a different tree's answer.
+            let outcome = CheckVerdict.verdict checkMode initialRead
 
-        let summary = renderSummary finalStatuses.Value
+            let summary = renderSummary finalStatuses.Value
 
-        if summary <> "" then
-            eprintfn "%s" summary
+            if summary <> "" then
+                eprintfn "%s" summary
 
-        eprintfn "%s" (formatErrors (daemon.Host.GetErrors()))
+            eprintfn "%s" (formatErrors (daemon.Host.GetErrors()))
 
-        // Defense-in-depth against cache-key gaps — see `detectStalePluginInputs`.
-        let staleInputs =
-            runInfoOfFileCommands repoRoot config finalStatuses.Value
-            |> detectStalePluginInputs
+            // Defense-in-depth against cache-key gaps — see `detectStalePluginInputs`.
+            let staleInputs =
+                runInfoOfFileCommands repoRoot config finalStatuses.Value
+                |> detectStalePluginInputs
 
-        formatStalenessWarning staleInputs |> Option.iter (eprintfn "%s")
+            formatStalenessWarning staleInputs |> Option.iter (eprintfn "%s")
 
-        // The verdict file — on EVERY terminal path, exactly as the daemon path writes
-        // it, from the same `CheckOutcome` the exit code below comes from, so
-        // `fshw verdict` after a CI run has a machine-readable answer that matches the
-        // exit code.
-        // Same rule as the daemon path: an escalation produced an EXECUTED
-        // reading; a `confirm` that did not have to escalate offers the PROJECTION through
-        // the selection retained at the widening; a `check` offers nothing.
-        let checkScoped =
-            match impactScoped, checkMode with
-            | Some reading, _ -> Verdict.ExecutedReading(reading, readCheckReach daemon.Host finalRun.Value.RunId)
-            | None, CheckVerdict.Confirmation ->
-                Verdict.ProjectedThrough(readCheckReach daemon.Host finalRun.Value.RunId)
-            | None, CheckVerdict.InnerLoop -> Verdict.NoReading
+            // The verdict file — on EVERY terminal path, exactly as the daemon path writes
+            // it, from the same `CheckOutcome` the exit code below comes from, so
+            // `fshw verdict` after a CI run has a machine-readable answer that matches the
+            // exit code.
+            // Same rule as the daemon path: an escalation produced an EXECUTED
+            // reading; a `confirm` that did not have to escalate offers the PROJECTION through
+            // the selection retained at the widening; a `check` offers nothing.
+            let checkScoped =
+                match impactScoped.Value, checkMode with
+                | Some reading, _ -> Verdict.ExecutedReading(reading, readCheckReach daemon.Host finalRun.Value.RunId)
+                | None, CheckVerdict.Confirmation ->
+                    Verdict.ProjectedThrough(readCheckReach daemon.Host finalRun.Value.RunId)
+                | None, CheckVerdict.InnerLoop -> Verdict.NoReading
 
-        // Take the code `publishVerdict` WROTE. The comment above
-        // claimed this path's exit code came "from the same CheckOutcome" as the file,
-        // and it did not: `publishVerdict` downgrades to `incomplete` when the tree
-        // moves during the check, and the caller recomputed 0 from the original.
-        let publishedExitCode =
-            IpcOutput.publishVerdictForInvocation
-                invocation
-                repoRoot
-                config.Exclude
-                checkMode
-                noWarnFail
-                finalRun.Value
-                checkScoped
-                finalStatuses.Value
-                (IpcParsing.DaemonEvidence.ofHost daemon.Host)
-                (redCauses (DaemonConfig.DaemonLog.file repoRoot config.LogDir) daemon noWarnFail)
-                finalModel.Value
-                settledTree.Value
-                outcome
+            // Take the code `publishVerdict` WROTE. The comment above
+            // claimed this path's exit code came "from the same CheckOutcome" as the file,
+            // and it did not: `publishVerdict` downgrades to `incomplete` when the tree
+            // moves during the check, and the caller recomputed 0 from the original.
+            let publishedExitCode =
+                IpcOutput.publishVerdictForInvocation
+                    invocation
+                    repoRoot
+                    config.Exclude
+                    checkMode
+                    noWarnFail
+                    finalRun.Value
+                    checkScoped
+                    finalStatuses.Value
+                    (IpcParsing.DaemonEvidence.ofHost daemon.Host)
+                    (causesNow ())
+                    finalModel.Value
+                    settledTree.Value
+                    outcome
 
-        // `Verdict.CheckProse.explainOutcome`, the very call the daemon path makes:
-        // `--run-once` differs in HOW the check ran, never in what it means. Neither path
-        // re-scans, so neither has attempts to report.
-        match Verdict.CheckProse.explainOutcome (DaemonConfig.DaemonLog.file repoRoot config.LogDir) outcome with
-        | Some explanation -> UI.fail explanation
-        | None -> ()
+            // `Verdict.CheckProse.explainOutcome`, the very call the daemon path makes:
+            // `--run-once` differs in HOW the check ran, never in what it means. Neither path
+            // re-scans, so neither has attempts to report.
+            match Verdict.CheckProse.explainOutcome (DaemonConfig.DaemonLog.file repoRoot config.LogDir) outcome with
+            | Some explanation -> UI.fail explanation
+            | None -> ()
 
-        publishedExitCode
+            publishedExitCode
+        with ex when IpcOutput.isVerdictWaitTimeout ex ->
+            // The in-process twin of the daemon path's deadline handler. The exception names
+            // the plugin and the suites still running. The host is live, so its statuses and
+            // findings are read now; the test scope is the last one read, since asking for it
+            // again would wait on the plugin that did not finish.
+            let reason = ex.GetBaseException().Message
+
+            let abortExitCode =
+                IpcOutput.publishVerdictWithReason
+                    invocation
+                    repoRoot
+                    config.Exclude
+                    checkMode
+                    noWarnFail
+                    finalRun.Value
+                    (match impactScoped.Value with
+                     | Some reading ->
+                         Verdict.ExecutedReading(
+                             reading,
+                             ReachUnavailable "the escalated confirm aborted before recall could be read"
+                         )
+                     | None -> Verdict.NoReading)
+                    (readStatuses ())
+                    (IpcParsing.DaemonEvidence.ofHost daemon.Host)
+                    (causesNow ())
+                    (IpcParsing.ProjectModelReading.Observed(daemon.ProjectModel()))
+                    settledTree.Value
+                    (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed)
+                    (Some reason)
+
+            UI.fail
+                $"Check aborted: %s{reason}\nThe run did not finish in time, so nothing was verified. On a loaded machine it may only have been slow: re-run it. If the same plugin is still running again, inspect %s{DaemonConfig.DaemonLog.file repoRoot config.LogDir}."
+
+            abortExitCode
 
 /// Dependency-injected form for tests that pin command-level scan cardinality without
 /// a CLI bracket: the run gets a fresh invocation of its own.
@@ -405,6 +455,7 @@ let runOnceAndVerdictWith
     runOnceAndVerdictIn
         (Verdict.Invocation.start ())
         runScan
+        _.Settle()
         renderSummary
         checkMode
         noWarnFail
@@ -426,6 +477,7 @@ let runOnceAndVerdictForInvocation
     runOnceAndVerdictIn
         invocation
         ScanHeartbeat.runOnceWithProgress
+        _.Settle()
         renderSummary
         checkMode
         noWarnFail

@@ -1115,6 +1115,143 @@ let ``check --run-once tolerates an unknown scope`` () =
         let exitCode = runOnceIn FsHotWatch.Cli.CheckVerdict.InnerLoop repoRoot
         test <@ exitCode = 0 @>)
 
+// ---------------------------------------------------------------------------
+// The in-process wait has a deadline. Passing it once crashed the process (exit 134) with
+// nothing saying which suite was still running. The waits below are the real ones, with a
+// short deadline, over a test-prune whose suite does not finish.
+// ---------------------------------------------------------------------------
+
+/// `check`/`confirm --run-once` on a daemon whose test-prune starts `Slow.Tests` and does not
+/// finish it. `drive` is handed the settling wait with a short deadline (it starts the suite
+/// first) and returns the driver's two waits: the scan's, and the one after the forced full
+/// run.
+let private runOnceWithUnfinishedSuite
+    (checkMode: FsHotWatch.Cli.CheckVerdict.CheckMode)
+    (drive: (Daemon -> unit) -> (Daemon -> Map<string, PluginStatus>) * (Daemon -> Async<unit>))
+    (repoRoot: string)
+    : int =
+    let started = new Threading.ManualResetEventSlim(false)
+    let release = Threading.Tasks.TaskCompletionSource<unit>()
+    let trigger = SourceChanged [ "start-the-suite.fs" ]
+
+    let handler: FsHotWatch.PluginFramework.PluginHandler<unit, unit> =
+        { Name = FsHotWatch.PluginFramework.PluginName.create "test-prune"
+          Init = ()
+          Update =
+            fun ctx state event ->
+                async {
+                    match event with
+                    | PluginEvent.FileChanged change when change = trigger ->
+                        ctx.ReportStatus(Running(since = DateTime.UtcNow))
+                        ctx.StartSubtask "Slow.Tests" "running Slow.Tests"
+                        started.Set()
+                        do! release.Task |> Async.AwaitTask
+                    | _ -> ()
+
+                    return state
+                }
+          Commands =
+            [ FsHotWatch.Cli.IpcParsing.TestScopeCommand,
+              FsHotWatch.PluginFramework.PluginCommand.Request(fun _ctx _args ->
+                  async {
+                      return
+                          """{"kind":"filtered","ranProjects":1,"totalProjects":2"""
+                          + BaselineFixtures.replyFragment
+                          + "}"
+                  }) ]
+          Subscriptions = Set.singleton FsHotWatch.PluginFramework.SubscribeFileChanged
+          PrepareCommit = None
+          CacheKey = None
+          Teardown = None }
+
+    let createDaemon (root: string) =
+        let daemon =
+            Daemon.createWith
+                (Unchecked.defaultof<FSharp.Compiler.CodeAnalysis.FSharpChecker>)
+                root
+                oneShotDaemonOptions
+
+        daemon.Host.RegisterHandler handler
+        daemon
+
+    let waitPastDeadline (daemon: Daemon) =
+        daemon.Host.EmitFileChanged trigger
+
+        if not (started.Wait HangWait) then
+            failwith "the suite never started"
+
+        (waitForAllTerminal daemon.Host (TimeSpan.FromMilliseconds 200.0) Threading.CancellationToken.None)
+            .GetAwaiter()
+            .GetResult()
+
+    let runScan, settleForcedRun = drive waitPastDeadline
+
+    try
+        FsHotWatch.Cli.RunOnceCheck.runOnceAndVerdictIn
+            (FsHotWatch.Cli.Verdict.Invocation.start ())
+            runScan
+            settleForcedRun
+            (fun _ -> "")
+            checkMode
+            false
+            createDaemon
+            repoRoot
+            (noTestProjectsConfig ())
+    finally
+        release.TrySetResult(()) |> ignore
+
+/// The verdict on disk names what the wait was still waiting for.
+let private assertNamesUnfinishedSuite (repoRoot: string) =
+    match FsHotWatch.Cli.Verdict.read repoRoot with
+    | FsHotWatch.Cli.Verdict.Reading.Found v ->
+        test <@ v.ExitCode = 2 @>
+
+        match v.Outcome with
+        | FsHotWatch.Cli.Verdict.Incomplete reason ->
+            Assert.Contains("WaitForComplete timed out", reason)
+            Assert.Contains("test-prune", reason)
+            Assert.Contains("Slow.Tests", reason)
+        | other -> failwithf "expected an incomplete verdict, got %A" other
+    | other -> failwithf "expected a published verdict, got %A" other
+
+[<Theory(Timeout = InProcessEvaluationTestCapMs)>]
+[<InlineData(false)>]
+[<InlineData(true)>]
+let ``check and confirm --run-once whose scan wait times out exit 2 naming the suite still running`` (confirm: bool) =
+    withProjectOnlyRepo "runonce-scan-deadline" (fun repoRoot ->
+        let mode =
+            if confirm then
+                FsHotWatch.Cli.CheckVerdict.Confirmation
+            else
+                FsHotWatch.Cli.CheckVerdict.InnerLoop
+
+        let exitCode =
+            runOnceWithUnfinishedSuite
+                mode
+                (fun waitPastDeadline ->
+                    (fun daemon ->
+                        waitPastDeadline daemon
+                        daemon.Host.GetAllStatuses()),
+                    (fun daemon -> daemon.Settle()))
+                repoRoot
+
+        test <@ exitCode = 2 @>
+        assertNamesUnfinishedSuite repoRoot)
+
+[<Fact(Timeout = InProcessEvaluationTestCapMs)>]
+let ``confirm --run-once whose forced full run times out exits 2 naming the suite still running`` () =
+    // This wait's failures were logged and passed over, so the verdict was graded on the
+    // filtered run before it and never said that a suite was still running.
+    withProjectOnlyRepo "runonce-forced-deadline" (fun repoRoot ->
+        let exitCode =
+            runOnceWithUnfinishedSuite
+                FsHotWatch.Cli.CheckVerdict.Confirmation
+                (fun waitPastDeadline -> runPlain, (fun daemon -> async { waitPastDeadline daemon }))
+                repoRoot
+
+        test <@ exitCode = 2 @>
+        assertNamesUnfinishedSuite repoRoot)
+
 /// The `--run-once` transport stamps its verdict with the invocation
 /// that drove it, exactly as the daemon transport does.
 let private runOnceInvocationId = "run-once-transport-invocation"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: a `check --run-once` or `confirm --run-once` whose wait for the plugins times out exits 2, and its message and
+  verdict name the plugin and the suites still running. It used to crash with exit 134. A timeout while waiting for the
+  full run that `confirm` forces is reported the same way, where it used to be logged and passed over (FSHW-141).
+
 ## 0.14.0-alpha.173 - 2026-12-24
 
 - fix: a `check` whose daemon stops during its wait gives what stopped it, in its message and as the verdict's reason: a

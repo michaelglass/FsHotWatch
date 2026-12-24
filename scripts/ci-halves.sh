@@ -30,6 +30,7 @@
 # fact run, and nothing said so. The last lines now state each half:
 #
 #   ci: confirm      ran N tests in run X[; K suite(s) reused from earlier runs: P (run Y), ...]
+#   ci: confirm      no test run completed; incomplete: <the verdict's reason> — FAILED (exit 2)
 #   ci: confirm      REUSED run X (<producedAt>) — this ci ran no confirm tests
 #   ci: confirm      confirm --run-once refused: a daemon (pid P) is running on this workspace — FAILED (exit 2)
 #   ci: confirm      produced no verdict of this run — FAILED (exit N)
@@ -338,9 +339,12 @@ if [ "$verdict_owner" = this-run ]; then
   confirm_line=$(jq -r '
     ([.suites[]? | select(.reusedFrom == null) | .total] | add // 0) as $ran
     | [.suites[]? | select(.reusedFrom != null) | "\(.project) (run \(.reusedFrom.runId))"] as $reused
-    | "ran \($ran) tests in run \(.runId)"
+    | (if .runId == null then "no test run completed" else "ran \($ran) tests in run \(.runId)" end)
       + (if ($reused | length) > 0
          then "; \($reused | length) suite(s) reused from earlier runs: \($reused | join(", "))"
+         else "" end)
+      + (if .outcome.kind == "incomplete"
+         then "; incomplete: \(.outcome.reason | gsub("\\s+"; " "))"
          else "" end)' "$verdict")$(failed_suffix "$confirm_rc")
   [ "$confirm_rc" -eq 0 ] || confirm_ok=0
 elif [ "$verdict_owner" = earlier ] && [ "$confirm_rc" -eq 0 ]; then
