@@ -609,6 +609,19 @@ type Store private (conn: SqliteConnection) =
     /// migrations. Raises `TraceSchemaNewerThanConsumer` for a newer file.
     static member Open(path: string) : Store = Store.OpenWith(migrations, path)
 
+    /// Open the trace database at `path` for reading as it is now: what other connections
+    /// write from here on, this store does not see. It holds a read transaction until it is
+    /// disposed, so it blocks no writer, and it must not write.
+    static member OpenSnapshot(path: string) : Store =
+        let store = Store.Open path
+        store.HoldSnapshot()
+        store
+
+    /// A read transaction begins at its first read, not at `BEGIN`.
+    member private _.HoldSnapshot() : unit =
+        exec conn null "BEGIN" []
+        scalar conn null "SELECT COUNT(*) FROM trace_runs" [] |> ignore
+
     member private _.UpsertRun(tx: SqliteTransaction, run: TraceRun) : int64 =
         exec
             conn

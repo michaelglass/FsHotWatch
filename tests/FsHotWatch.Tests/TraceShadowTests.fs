@@ -5,14 +5,18 @@ module FsHotWatch.Tests.TraceShadowTests
 
 open System
 open System.IO
+open System.Threading
+open System.Threading.Tasks
 open Xunit
 open Swensen.Unquote
 open TestPrune.AstAnalyzer
+open TestPrune.Database
 open TestPrune.Trace
 open TestPrune.Trace.Model
 open TestPrune.Trace.TraceStore
 open FsHotWatch.TestPrune
 open FsHotWatch.TestPrune.PluginTypes
+open FsHotWatch.Tests.TestPrunePluginTestSupport
 
 let private test' cls meth : TestMethodInfo =
     { SymbolFullName = $"%s{cls}.%s{meth}"
@@ -73,17 +77,37 @@ let private universe = [ test' "C" "a"; test' "C" "b"; test' "C" "c" ]
 
 let private versions = Map [ "N.f", "h1"; "N.g", "changed" ]
 
+let private indexWith fallbacks : ShadowIndex =
+    { UniverseOf = fun p -> if p = "P" then universe else []
+      Versions = versions
+      Fallbacks = fallbacks }
+
+let private pinned (read: unit -> ShadowIndex) () =
+    { new IPinnedIndex with
+        member _.Read() = read ()
+        member _.Dispose() = () }
+
+/// A launch over `root` whose tree holds and whose index is a stand-in.
+let private launchOf root (lines: ResizeArray<string>) : ShadowLaunch =
+    { Settings = settings SelectShadow
+      RepoRoot = root
+      Projects = [ "P"; "Q" ]
+      StaticSelection = [ test' "C" "a" ]
+      PinIndex = pinned (fun () -> indexWith ShadowFallbacks.none)
+      TreeHolds = fun () -> true
+      Predict = fun _ -> Ok "E"
+      Log = lines.Add }
+
+/// The readings of `launch`, once computed; none when no shadow was started.
+let private readingsOf (launch: ShadowLaunch) =
+    match TraceShadow.atLaunch (ShadowWorker()) launch with
+    | Some computing -> computing.Result
+    | None -> []
+
 let private launch root select (lines: ResizeArray<string>) =
-    TraceShadow.atLaunch
-        (settings select)
-        root
-        [ "P"; "Q" ]
-        (fun p -> if p = "P" then universe else [])
-        (lazy versions)
-        [ test' "C" "a" ]
-        ShadowFallbacks.none
-        (fun _ -> Ok "E")
-        lines.Add
+    readingsOf
+        { launchOf root lines with
+            Settings = settings select }
 
 [<Fact>]
 let ``at launch, shadow compares the trace selection with the static one and logs it per traced project`` () =
@@ -482,16 +506,9 @@ let ``at launch a seed no probe represents selects what the static walk reaches,
                         [ test' "C" "a" ] }
 
         let reading =
-            TraceShadow.atLaunch
-                (settings SelectShadow)
-                root
-                [ "P" ]
-                (fun _ -> universe)
-                (lazy versions)
-                [ test' "C" "a" ]
-                fallbacks
-                (fun _ -> Ok "E")
-                lines.Add
+            readingsOf
+                { launchOf root lines with
+                    PinIndex = pinned (fun () -> indexWith fallbacks) }
             |> List.exactlyOne
 
         test <@ List.ofSeq walked = [ [ "N.unprobed" ] ] @>
@@ -516,16 +533,10 @@ let ``fallback inputs that add nothing walk to nothing, select no file and index
 // --- the fingerprint is predicted before the run (AUTOMATION-975, plan Task 3) ----------
 
 let private launchPredicting root (predict: string -> Result<string, string>) (lines: ResizeArray<string>) =
-    TraceShadow.atLaunch
-        (settings SelectShadow)
-        root
-        [ "P" ]
-        (fun _ -> universe)
-        (lazy versions)
-        [ test' "C" "a" ]
-        ShadowFallbacks.none
-        predict
-        lines.Add
+    readingsOf
+        { launchOf root lines with
+            Projects = [ "P" ]
+            Predict = predict }
 
 [<Fact>]
 let ``at launch shadow reads the traces of the predicted fingerprint, never the newest run's`` () =
@@ -707,3 +718,261 @@ let ``a run whose fingerprint was never predicted is no prediction miss`` () =
         recordRun root "run-u" "E" Recorded
         TraceShadow.atCompletion (settings SelectShadow) root readings "run-u" (fun _ -> false) (Some []) lines.Add
         test <@ not (lines |> Seq.exists (fun l -> l.Contains "fingerprint prediction missed")) @>)
+
+// --- the shadow is computed beside the run, from the launch's inputs (FSHW-177) ----------
+
+/// A recorded run of P under `fingerprint` in which `C.a` executed `N.f`, unchanged since.
+let private recordTraceOfA (root: string) (runId: string) (fingerprint: string) =
+    use store = Store.Open(Path.Combine(root, "traces.db"))
+
+    store.RecordRun(
+        { RunId = runId
+          TestProject = "P"
+          TreeHash = "tree"
+          EnvFingerprint = fingerprint
+          RecordedAt = DateTimeOffset.UtcNow
+          Kind = FullRun
+          Status = Recorded
+          Reason = ""
+          StatsJson = "{}" },
+        [ { Key = "T:a"
+            Symbols = [ "N.f", "h1" ]
+            Inputs = [] } ],
+        [ { TestKey = "P|C|a"
+            Status = Some Passed
+            Reasons = []
+            ScopeKeys = [ "T:a" ] } ]
+    )
+
+[<Fact>]
+let ``a trace recorded after the launch is not read by that launch's shadow`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+        use recorded = new ManualResetEventSlim(false)
+
+        let computing =
+            TraceShadow.atLaunch
+                (ShadowWorker())
+                { launchOf root lines with
+                    Predict =
+                        fun _ ->
+                            recorded.Wait()
+                            Ok "Z" }
+
+        // The run records fingerprint Z while its shadow is still being computed.
+        recordTraceOfA root "run-z" "Z"
+        recorded.Set()
+
+        let reading = computing.Value.Result |> List.exactlyOne
+        test <@ reading.Selection.Selected.["P|C|a"] = [ TraceSelect.NoTrace ] @>
+
+        // Positive control: a launch after the run reads what it recorded.
+        let after =
+            readingsOf
+                { launchOf root lines with
+                    Predict = fun _ -> Ok "Z" }
+            |> List.exactlyOne
+
+        test <@ not (after.Selection.Selected.ContainsKey "P|C|a") @>)
+
+[<Fact>]
+let ``a tree that moved before the inputs were hashed yields one log line and no reading`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+
+        let readings =
+            readingsOf
+                { launchOf root lines with
+                    TreeHolds = fun () -> false }
+
+        test <@ readings.IsEmpty @>
+        test <@ lines.Count = 1 && lines.[0].Contains "the tree moved after the launch" @>)
+
+[<Fact>]
+let ``a claimed file is judged by its content at the launch, not by a later edit`` () =
+    withStore (fun root ->
+        let file = Path.Combine(root, "data.txt")
+        File.WriteAllText(file, "recorded")
+
+        // Two projects whose one test read the same file, so its hash serves both.
+        do
+            use store = Store.Open(Path.Combine(root, "traces.db"))
+
+            for project in [ "P"; "Q" ] do
+                store.RecordRun(
+                    { RunId = "read"
+                      TestProject = project
+                      TreeHash = "tree"
+                      EnvFingerprint = "F"
+                      RecordedAt = DateTimeOffset.UtcNow
+                      Kind = FullRun
+                      Status = Recorded
+                      Reason = ""
+                      StatsJson = "{}" },
+                    [ { Key = "T:a"
+                        Symbols = [ "N.f", "h1" ]
+                        Inputs = [ "read", "data.txt", Fingerprint.hashFile root "data.txt" ] } ],
+                    [ { TestKey = $"%s{project}|C|a"
+                        Status = Some Passed
+                        Reasons = []
+                        ScopeKeys = [ "T:a" ] } ]
+                )
+
+        File.WriteAllText(file, "as launched")
+
+        let index =
+            { indexWith ShadowFallbacks.none with
+                UniverseOf =
+                    fun project ->
+                        [ { test' "C" "a" with
+                              TestProject = project } ] }
+
+        let readings =
+            readingsOf
+                { launchOf root (ResizeArray<string>()) with
+                    Predict = fun _ -> Ok "F"
+                    // The index is read after the hashing: this edit comes too late to count.
+                    PinIndex =
+                        pinned (fun () ->
+                            File.WriteAllText(file, "recorded")
+                            index) }
+
+        let selected = readings |> List.map (fun r -> r.Selection.Selected)
+        let changed = [ TraceSelect.InputChanged("read", "data.txt") ]
+        test <@ selected = [ Map [ "P|C|a", changed ]; Map [ "Q|C|a", changed ] ] @>)
+
+[<Fact>]
+let ``a launch whose projects have no recorded run never reads the index`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+
+        let readings =
+            readingsOf
+                { launchOf root lines with
+                    Projects = [ "Q" ]
+                    PinIndex = pinned (fun () -> failwith "read") }
+
+        test <@ readings.IsEmpty && lines.Count = 0 @>)
+
+[<Fact>]
+let ``while one shadow is being computed a second launch starts none, and says so`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+        let worker = ShadowWorker()
+        use release = new ManualResetEventSlim(false)
+
+        let first =
+            TraceShadow.atLaunch
+                worker
+                { launchOf root lines with
+                    Predict =
+                        fun _ ->
+                            release.Wait()
+                            Ok "E" }
+
+        let second = TraceShadow.atLaunch worker (launchOf root lines)
+        let said = List.ofSeq lines
+        release.Set()
+
+        test <@ second.IsNone @>
+        test <@ said.Length = 1 && said.[0].Contains "an earlier run is still being computed" @>
+        test <@ first.Value.Result.Length = 1 @>
+        // The worker is free again once the first is done.
+        test <@ (TraceShadow.atLaunch worker (launchOf root lines)).Value.Result.Length = 1 @>)
+
+[<Fact>]
+let ``an index that cannot be pinned is one log line and no shadow`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+
+        let started =
+            TraceShadow.atLaunch
+                (ShadowWorker())
+                { launchOf root lines with
+                    PinIndex = fun () -> failwith "locked" }
+
+        test <@ started.IsNone @>
+
+        test
+            <@
+                lines.Count = 1
+                && lines.[0].StartsWith "trace-shadow: skipped"
+                && lines.[0].Contains "locked"
+            @>)
+
+[<Fact>]
+let ``an index that cannot be read is one log line and no reading`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+
+        let readings =
+            readingsOf
+                { launchOf root lines with
+                    PinIndex = pinned (fun () -> failwith "disk full") }
+
+        test <@ readings.IsEmpty @>
+        test <@ lines.Count = 1 && lines.[0].Contains "disk full" @>)
+
+[<Fact>]
+let ``a run that completes before its shadow is stored when the shadow is done`` () =
+    withStore (fun root ->
+        let lines = ResizeArray<string>()
+        let readings = launch root SelectShadow lines
+        let computing = TaskCompletionSource<ShadowReading list>()
+
+        let storing =
+            TraceShadow.storeWhenComputed
+                (settings SelectShadow)
+                root
+                computing.Task
+                "run-late"
+                (fun _ -> false)
+                (Some [])
+                lines.Add
+
+        test <@ not (File.Exists(Path.Combine(root, "shadow.db"))) @>
+        computing.SetResult readings
+        storing.Wait()
+
+        use store = Store.Open(Path.Combine(root, "shadow.db"))
+        test <@ store.ShadowRows "P" |> List.map _.RunId = [ "run-late" ] @>)
+
+[<Fact>]
+let ``a pinned index answers as it was when it was pinned, and leaves no copy`` () =
+    withStore (fun root ->
+        let dbPath = Path.Combine(root, "index.db")
+        let db = Database.create dbPath
+        PendingQueueHelpers.seedCoveredSymbol db "Lib.before" "src/Before.fs" "P" "P.BeforeTests" "covers before"
+        db.RebuildProjects([], fileKeys = [ "src/Before.fs", "key" ])
+        // A copy an earlier daemon left behind is replaced, not read.
+        File.WriteAllText(ShadowIndexSnapshot.copyPathOf dbPath, "left behind")
+
+        do
+            use pinned = ShadowIndexSnapshot.pin db [ "Lib.before" ] [ "src/Before.fs" ]
+            PendingQueueHelpers.seedCoveredSymbol db "Lib.after" "src/After.fs" "P" "P.AfterTests" "covers after"
+            let index = pinned.Read()
+
+            test
+                <@
+                    index.Versions.ContainsKey "Lib.before"
+                    && not (index.Versions.ContainsKey "Lib.after")
+                @>
+
+            test <@ index.UniverseOf "P" |> List.map _.TestClass = [ "P.BeforeTests" ] @>
+
+            test
+                <@
+                    index.Fallbacks.Seeds = [ "Lib.before" ]
+                    && index.Fallbacks.ChangedFiles = [ "src/Before.fs" ]
+                @>
+
+            test <@ index.Fallbacks.StaticWalk [ "Lib.before" ] |> List.map _.TestClass = [ "P.BeforeTests" ] @>
+            test <@ index.Fallbacks.IsIndexed "src/Before.fs" @>
+            test <@ not (index.Fallbacks.IsIndexed "src/Other.fs") @>
+            test <@ index.Fallbacks.AttributesOf "Lib.before" |> List.isEmpty @>
+            test <@ index.Fallbacks.FileFallback [ "src/App.fsproj" ] = None @>
+            test <@ index.Fallbacks.FileFallback [ "src/notes.txt" ] = Some [] @>
+
+        // Positive control: the live index did move.
+        test <@ db.GetAllSymbolNames() |> Seq.contains "Lib.after" @>
+        test <@ Directory.GetFiles(root, "index.db.trace-shadow*") |> Array.isEmpty @>)

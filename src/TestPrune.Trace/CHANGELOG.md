@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `TraceStore.Store.OpenSnapshot` opens a trace store for reading as it is at the call, whatever other
+  connections record after it (FSHW-177).
+
 ## 0.11.3 - 2026-12-24
 
 - chore: rebuild to bundle updated dependencies

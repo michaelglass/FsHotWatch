@@ -453,6 +453,7 @@ let internal createWithShadow
               Traces = traces }
           Db = db
           Queries = queries
+          TraceShadows = ShadowWorker()
           Debt =
             { CoveringOf = coveringOf
               DebtScope = lazyDebtScope
