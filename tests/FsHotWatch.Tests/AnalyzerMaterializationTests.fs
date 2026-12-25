@@ -130,3 +130,25 @@ let ``the analyzer path that carries FSHW-WALL-001 runs on every test source, Te
     for source in testSources do
         let file = System.IO.Path.Combine(root, source)
         test <@ runsOn path file @>
+
+[<Fact>]
+let ``the analyzer path that carries FSHW-WALK-001 runs on TestPrune's sources and tests`` () =
+    // FSHW-165: the rule shared an assembly with house rules scoped away from TestPrune's
+    // code, so it never ran on the 14 raw walks there.
+    let root = repoRoot ()
+    let config = FsHotWatch.Cli.DaemonConfig.loadConfig root
+    let analyzers = config.Analyzers |> Option.get
+    let path = pathCompiling root "WalkAnalyzer.fs"
+
+    let runsOn =
+        FsHotWatch.Analyzers.AnalyzersPlugin.runsOn (Some root) analyzers.Scopes
+
+    for source in
+        [ "src/TestPrune.Trace/TraceIngest.fs"
+          "src/TestPrune.Trace.Recorder/Io.fs"
+          "tests/TestPrune.Tests/ProgramTests.fs"
+          "tests/TestPrune.Trace.Tests/WeaverTests.fs"
+          "src/FsHotWatch/Daemon.fs"
+          "tests/FsHotWatch.Tests/CliTests.fs" ] do
+        let file = System.IO.Path.Combine(root, source)
+        test <@ System.IO.File.Exists file && runsOn path file @>

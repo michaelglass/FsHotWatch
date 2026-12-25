@@ -126,14 +126,14 @@ let render (r: FileCensusReport) : string =
 
     sb.ToString()
 
-/// Copy every file under `source` to the same relative path under `destination`; nothing
+/// Copy every file under `source` (`HardLink.files`: no symlink) to the same relative path under `destination`; nothing
 /// when `source` does not exist (a run that ended before writing it).
 let internal copyTree (source: string) (destination: string) =
     if Directory.Exists source then
-        for f in Directory.GetFiles(source, "*", SearchOption.AllDirectories) do
-            let dst = Path.Combine(destination, Path.GetRelativePath(source, f))
+        for rel in HardLink.files source |> Set.toList do
+            let dst = Path.Combine(destination, rel)
             Directory.CreateDirectory(Path.GetDirectoryName dst) |> ignore
-            File.Copy(f, dst, true)
+            File.Copy(Path.Combine(source, rel), dst, true)
 
 /// Prepare the project; run the woven app in the repository with CTRF; copy (never link)
 /// the woven app under the temp directory and run it there, traced into its own dump

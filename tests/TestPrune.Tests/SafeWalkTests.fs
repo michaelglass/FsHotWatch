@@ -79,6 +79,36 @@ let ``enumerateFiles prunes bin and obj rather than filtering them afterwards`` 
         with _ ->
             ()
 
+/// FSHW-165: the walk behind a recorded deep listing. What it does not enter still counts as
+/// an entry, so such a directory appearing or going is seen.
+[<Fact>]
+let ``enumerateEntries ends on a symlink loop and enters no node_modules, listing both`` () =
+    withSelfLoopTree (fun root ->
+        let package = Path.Combine(root, "node_modules", "left-pad")
+        Directory.CreateDirectory package |> ignore
+        File.WriteAllText(Path.Combine(package, "index.js"), "// package")
+
+        let entries =
+            SafeWalk.enumerateEntries root
+            |> List.map (fun p -> Path.GetRelativePath(root, p).Replace('\\', '/'))
+            |> List.sort
+
+        test
+            <@
+                entries = [ "nested"
+                            "nested/deep.fs"
+                            "nested/loopA"
+                            "nested/loopB"
+                            "node_modules"
+                            "top.fs" ]
+            @>)
+
+[<Fact>]
+let ``enumerateEntries returns empty for a missing root`` () =
+    let missing = FsHotWatch.TestRoots.TestRoot.freshPath "safewalk-absent"
+
+    test <@ SafeWalk.enumerateEntries missing |> List.isEmpty @>
+
 [<Fact>]
 let ``enumerateFiles returns empty for a missing root`` () =
     let missing = FsHotWatch.TestRoots.TestRoot.freshPath "safewalk-absent"

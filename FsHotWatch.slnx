@@ -20,6 +20,7 @@
   <Folder Name="/src/" />
   <Project Path="examples/ExampleAnalyzer/ExampleAnalyzer.fsproj" />
   <Project Path="analyzers/FsHotWatch.Rules/FsHotWatch.Rules.fsproj" />
+  <Project Path="analyzers/FsHotWatch.Walk/FsHotWatch.Walk.fsproj" />
   <Project Path="analyzers/FsHotWatch.WallClock/FsHotWatch.WallClock.fsproj" />
   <Project Path="analyzers/FsHotWatch.TestRoots/FsHotWatch.TestRoots.fsproj" />
   <Project Path="tools/fsharplint-shim/fsharplint-shim.csproj" />

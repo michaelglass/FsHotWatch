@@ -62,47 +62,60 @@ let isNestedWorkingCopy (dir: DirectoryInfo) : bool =
             with _ ->
                 false))
 
+/// Whether a walk goes into `dir`, a directory it met below its root.
+let private isEntered (dir: DirectoryInfo) : bool =
+    not (ExcludedDirs.Contains dir.Name)
+    // A symlinked directory is a portal out of the tree, and possibly into a cycle.
+    // Every caller wants the REAL tree.
+    && (dir.Attributes &&& FileAttributes.ReparsePoint) = enum<FileAttributes> 0
+    && not (isNestedWorkingCopy dir)
+
+/// Every file matching `searchPattern` under `root` and every directory below it, those the
+/// walk does not enter included. Empty for a missing root.
+let private walk (searchPattern: string) (root: string) : seq<FileSystemInfo> =
+    // A directory that cannot be listed holds nothing the walk can see.
+    let listed (read: unit -> 'a[]) : 'a[] =
+        try
+            read ()
+        with
+        | :? IOException
+        | :? System.UnauthorizedAccessException -> [||]
+
+    let rec walkDir (dir: DirectoryInfo) (depth: int) : seq<FileSystemInfo> =
+        seq {
+            yield! listed (fun () -> dir.GetFiles searchPattern) |> Seq.cast<FileSystemInfo>
+
+            // FSHW-WALK-001 ok: this IS the guarded walk. `isEntered` refuses every reparse
+            // point before the recursion, and `MaxDepth` caps the descent.
+            for sub in listed (fun () -> dir.GetDirectories()) do
+                yield sub
+
+                if isEntered sub then
+                    if depth >= MaxDepth then
+                        eprintfn
+                            $"[safewalk] depth cap (%d{MaxDepth}) reached at %s{sub.FullName} — subtree skipped (filesystem cycle?)"
+                    else
+                        yield! walkDir sub (depth + 1)
+        }
+
+    let rootInfo = DirectoryInfo root
+
+    if rootInfo.Exists then walkDir rootInfo 0 else Seq.empty
+
 /// Full paths of every file matching `searchPattern` under `root` (recursive,
 /// root included), skipping `ExcludedDirs` by leaf name, nested working copies
 /// (`isNestedWorkingCopy`), and NEVER entering a symlinked directory. Empty for a missing root. `searchPattern` has the same
 /// glob semantics as `Directory.GetFiles` but is applied per-directory, since we
 /// own the recursion. Do not reintroduce `AllDirectories`.
 let enumerateFiles (searchPattern: string) (root: string) : string list =
-    let rec walk (dir: DirectoryInfo) (depth: int) : seq<string> =
-        seq {
-            let files =
-                try
-                    dir.GetFiles(searchPattern) |> Array.map (fun f -> f.FullName)
-                with
-                | :? IOException
-                | :? System.UnauthorizedAccessException -> [||]
+    walk searchPattern root
+    |> Seq.choose (function
+        | :? FileInfo as file -> Some file.FullName
+        | _ -> None)
+    |> List.ofSeq
 
-            yield! files
-
-            let subdirs =
-                try
-                    dir.GetDirectories()
-                    |> Array.filter (fun d ->
-                        not (ExcludedDirs.Contains d.Name)
-                        // A symlinked directory is a portal out of the tree, and
-                        // possibly into a cycle. Every caller wants the REAL tree.
-                        && (d.Attributes &&& FileAttributes.ReparsePoint) = enum<FileAttributes> 0
-                        && not (isNestedWorkingCopy d))
-                with
-                | :? IOException
-                | :? System.UnauthorizedAccessException -> [||]
-
-            for sub in subdirs do
-                if depth >= MaxDepth then
-                    eprintfn
-                        $"[safewalk] depth cap (%d{MaxDepth}) reached at %s{sub.FullName} — subtree skipped (filesystem cycle?)"
-                else
-                    yield! walk sub (depth + 1)
-        }
-
-    let rootInfo = DirectoryInfo root
-
-    if rootInfo.Exists then
-        walk rootInfo 0 |> List.ofSeq
-    else
-        []
+/// Full paths of every file and directory under `root`, `root` itself left out. A directory
+/// that `enumerateFiles` skips (an excluded name, a nested working copy, a symlinked
+/// directory) is listed itself and never entered. Empty for a missing root.
+let enumerateEntries (root: string) : string list =
+    walk "*" root |> Seq.map _.FullName |> List.ofSeq

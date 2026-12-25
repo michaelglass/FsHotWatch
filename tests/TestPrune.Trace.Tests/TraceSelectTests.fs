@@ -414,6 +414,27 @@ let ``a changed file no trace claims selects what the static file rules select (
     test <@ TraceSelect.ruleCode (TraceSelect.UntracedInput "x") = "R7" @>
 
 [<Fact>]
+let ``a deep listing claims no file under a directory its hash does not enter (R7)`` () =
+    // FSHW-165: `list-deep`'s hash stops at `data/bin`, so a file there changing leaves the
+    // hash as it was. Claimed all the same, the change would select nothing.
+    let asked = ResizeArray<string list>()
+
+    TraceSelect.withFallbacks
+        (fallbacks (fun f ->
+            { f with
+                ClaimedInputs = [ "list-deep", "data"; "list-deep", "out/bin" ]
+                ChangedFiles = [ "data/bin/x.json"; "data/a/obj/b/x.json"; "data/a/x.json"; "out/bin/x.json" ]
+                FileFallback =
+                    fun files ->
+                        asked.Add files
+                        Some [] }))
+        (selectAll universe6)
+    |> ignore
+
+    // `out/bin` is the listed directory itself, which the hash does enter.
+    test <@ List.ofSeq asked = [ [ "data/bin/x.json"; "data/a/obj/b/x.json" ] ] @>
+
+[<Fact>]
 let ``a changed file the static rules answer with everything selects every test (R7)`` () =
     let r =
         TraceSelect.withFallbacks
