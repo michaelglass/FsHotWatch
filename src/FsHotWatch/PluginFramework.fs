@@ -1815,7 +1815,9 @@ let internal registerHandlerForOwner
                                 // ORIGINAL run's RunId, which would cause RunId-based dedup (e.g.
                                 // FileCommand) to skip the replay as if it were the same run. Swap
                                 // in a single fresh RunId shared across the three test events so
-                                // the cache hit looks like a distinct run.
+                                // the cache hit looks like a distinct run. The start names the run
+                                // it repeats (`TestRunOrigin.ReplayOf`), whose directory holds what
+                                // that run wrote.
                                 let freshRunId = System.Lazy<System.Guid>(System.Guid.NewGuid)
 
                                 // Live TestRunStarted is emitted before the test host launches,
@@ -1842,13 +1844,17 @@ let internal registerHandlerForOwner
 
                                     services.EmitTestRunStarted
                                         { RunId = freshRunId.Value
-                                          StartedAt = DateTime.UtcNow - completed.TotalElapsed }
+                                          StartedAt = DateTime.UtcNow - completed.TotalElapsed
+                                          Origin = TestRunOrigin.ReplayOf completed.RunId }
 
                                 for emitted in result.EmittedEvents do
                                     match emitted with
                                     | TaskCache.CachedBuildCompleted r -> services.EmitBuildCompleted r
                                     | TaskCache.CachedTestRunStarted r ->
-                                        services.EmitTestRunStarted { r with RunId = freshRunId.Value }
+                                        services.EmitTestRunStarted
+                                            { r with
+                                                RunId = freshRunId.Value
+                                                Origin = TestRunOrigin.ReplayOf r.RunId }
                                     | TaskCache.CachedTestProgress r ->
                                         services.EmitTestProgress { r with RunId = freshRunId.Value }
                                     | TaskCache.CachedTestRunCompleted r ->
@@ -2026,7 +2032,8 @@ let internal registerHandlerForOwner
                                                               StartedAt =
                                                                 match liveRunStarts.TryRemove r.RunId with
                                                                 | true, launchedAt -> launchedAt
-                                                                | false, _ -> DateTime.UtcNow - r.TotalElapsed }
+                                                                | false, _ -> DateTime.UtcNow - r.TotalElapsed
+                                                              Origin = TestRunOrigin.Launched }
                                                     )
 
                                                 capturedEvents.Add(TaskCache.CachedTestRunCompleted r)

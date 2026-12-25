@@ -1165,7 +1165,10 @@ let ``cache replay re-emits BuildCompleted, TestRunStarted, TestProgress, TestRu
 
         let emitted: TaskCache.CachedEvent list =
             [ TaskCache.CachedBuildCompleted BuildSucceeded
-              TaskCache.CachedTestRunStarted { RunId = runId; StartedAt = startedAt }
+              TaskCache.CachedTestRunStarted
+                  { RunId = runId
+                    StartedAt = startedAt
+                    Origin = TestRunOrigin.Launched }
               TaskCache.CachedTestProgress
                   { RunId = runId
                     NewResults = testResults }
@@ -1303,6 +1306,8 @@ let ``cache replay synthesizes a matching start for a completion captured after 
         test <@ replayedCompletion.IsSome @>
         test <@ replayedStart.Value.RunId = replayedCompletion.Value.RunId @>
         test <@ replayedCompletion.Value.RunId <> completed.RunId @>
+        // The start names the run repeated: its directory is where that run's files are.
+        test <@ replayedStart.Value.Origin = TestRunOrigin.ReplayOf completed.RunId @>
         test <@ replayedStart.Value.StartedAt <= System.DateTime.UtcNow @>
     }
     |> Async.RunSynchronously
@@ -1378,9 +1383,10 @@ let ``a completion captured without its start is cached with the start its run r
     // The live run's start is the plugin's to emit; the capture must not add a second one.
     test <@ replayedStarts.IsEmpty @>
 
-    // A replay, whenever it happens, reports that same start.
+    // A replay, whenever it happens, reports that same start, and the run it repeats.
     dispatchAndSettle reg (DispatchFileChanged(SourceChanged [ "/tmp/repo/A.fs" ]))
     test <@ replayedStarts |> Seq.map _.StartedAt |> Seq.toList = [ captured.Head.StartedAt ] @>
+    test <@ replayedStarts |> Seq.map _.Origin |> Seq.toList = [ TestRunOrigin.ReplayOf completed.RunId ] @>
 
 [<Fact(Timeout = 30000)>]
 let ``a run started outside the capture window is cached with the start it was launched with`` () =
@@ -1412,7 +1418,8 @@ let ``a run started outside the capture window is cached with the start it was l
                     | FileChanged(SourceChanged [ path ]) when path = startPath ->
                         ctx.EmitTestRunStarted
                             { RunId = runId
-                              StartedAt = launchedAt }
+                              StartedAt = launchedAt
+                              Origin = TestRunOrigin.Launched }
                     | FileChanged _ ->
                         ctx.EmitTestRunCompleted completed
                         ctx.ReportStatus(PluginStatus.completedNow "done" System.TimeSpan.Zero)
@@ -3262,7 +3269,10 @@ let ``a cached plugin's error reports and emitted events are captured into its e
 
     let emitted: TaskCache.CachedEvent list =
         [ TaskCache.CachedBuildCompleted BuildSucceeded
-          TaskCache.CachedTestRunStarted { RunId = runId; StartedAt = startedAt }
+          TaskCache.CachedTestRunStarted
+              { RunId = runId
+                StartedAt = startedAt
+                Origin = TestRunOrigin.Launched }
           TaskCache.CachedTestProgress
               { RunId = runId
                 NewResults = Map.empty }

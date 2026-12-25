@@ -249,7 +249,8 @@ let internal runTestsWithImpactWith
                 if skipWanted && nothingToKeepFor.IsNone then
                     let started: TestRunStarted =
                         { RunId = Guid.NewGuid()
-                          StartedAt = DateTime.UtcNow }
+                          StartedAt = DateTime.UtcNow
+                          Origin = TestRunOrigin.Launched }
 
                     match BeforeRunWitness.held beforeRun inputs.EvidenceWitness launch.InputTree with
                     | Some witnessed -> Some(started, witnessed)

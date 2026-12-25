@@ -840,11 +840,26 @@ type TestRunOutcome =
     /// Run was cut short (cancelled, timed out, crashed). Results may be incomplete.
     | Aborted of reason: string
 
+/// Where a test run a subscriber is told of comes from.
+[<RequireQualifiedAccess>]
+type TestRunOrigin =
+    /// The plugin that owns the tests launched it, and whatever it wrote is in the
+    /// directory of its own run id.
+    | Launched
+    /// The task cache answered with an earlier run, so nothing ran now. The replay is
+    /// announced under a run id of its own, which no directory has: what the run wrote is in
+    /// the directory of `runId`, the run that is repeated.
+    | ReplayOf of runId: System.Guid
+
 /// Emitted once at the start of every test run. Gives subscribers a clear
 /// lifecycle boundary to reset run-scoped state (e.g. idempotency sentinels).
 type TestRunStarted =
-    { RunId: System.Guid
-      StartedAt: System.DateTime }
+    {
+        RunId: System.Guid
+        /// When the tests were launched: for a replay, when the run it repeats was.
+        StartedAt: System.DateTime
+        Origin: TestRunOrigin
+    }
 
 /// Emitted each time a group of tests completes within a run. Pure delta —
 /// carries only projects whose execution just finished. Subscribers that need

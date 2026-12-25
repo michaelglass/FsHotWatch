@@ -316,7 +316,11 @@ let internal beginRun
     // `TestRunStarted` is emitted by the CALLER (which receives `started` in the
     // returned tuple), so the synchronous `TestsFinished` handler can fire it inside
     // the cache-write capture window.
-    let started: TestRunStarted = { RunId = runId; StartedAt = startedAt }
+    let started: TestRunStarted =
+        { RunId = runId
+          StartedAt = startedAt
+          Origin = TestRunOrigin.Launched }
+
     emitStarted started
 
     // The tree this run's receipt binds to: re-read once `beforeRun` has done its

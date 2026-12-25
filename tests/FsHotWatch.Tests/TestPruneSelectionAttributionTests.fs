@@ -345,7 +345,8 @@ let private finishedGreen (launch: TestRunLaunch) =
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId

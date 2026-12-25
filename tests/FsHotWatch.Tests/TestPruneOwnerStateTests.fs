@@ -89,7 +89,8 @@ let private finished (results: (string * TestResult) list) (launch: TestRunLaunc
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat!: `TestRunStarted` gains `Origin`, a `TestRunOrigin`: `Launched`, or `ReplayOf` the run a task-cache replay
+  repeats. A replay is announced under a run id of its own, so a subscriber that reads a run's files needs the id of the
+  run that wrote them (FSHW-166).
+
 ## 0.10.0-alpha.137 - 2026-12-25
 
 - feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of

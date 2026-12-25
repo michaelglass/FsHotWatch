@@ -1511,7 +1511,10 @@ let ``FileTaskCache roundtrips CachedTestProgress and CachedCommandCompleted`` (
                     [ "proj-a", TestsPassed("ok", false, TimeSpan.FromSeconds 1.0)
                       "proj-b", TestsFailed("nope", true, TimeSpan.FromSeconds 0.5) ] }
 
-        let started: TestRunStarted = { RunId = runId; StartedAt = startedAt }
+        let started: TestRunStarted =
+            { RunId = runId
+              StartedAt = startedAt
+              Origin = TestRunOrigin.Launched }
 
         let cmdOk: CommandCompletedResult =
             { Name = "echo"
@@ -2052,7 +2055,8 @@ let ``a cached run start reads back as the same UTC instant`` () =
 
         let started: TestRunStarted =
             { RunId = Guid.NewGuid()
-              StartedAt = startedAt }
+              StartedAt = startedAt
+              Origin = TestRunOrigin.Launched }
 
         let result =
             { CacheKey = hash "k"
