@@ -19,8 +19,10 @@ type FloorSet =
         Reports: CoverageReports
     }
 
-/// The run a retained trigger belongs to: when it started (a named report older than
+/// The run whose reports a check reads: when it started (a named report older than
 /// that was not written by it) and its id (a run-scoped report lives in its directory).
+/// For a run the task cache replayed it is the run that was repeated, never the replay,
+/// which wrote nothing.
 type OwedRun =
     { StartedAt: System.DateTime
       RunId: System.Guid }
@@ -57,9 +59,9 @@ type CoverageState =
         /// output, so the newest run's scope is the one that describes what it reads.
         /// Cleared the moment a check for it is claimed.
         Owed: (RunScope * OwedRun) option
-        /// When each run still in flight started (`TestRunStarted`), by run id: a
-        /// named report older than its run's start was not written by that run.
-        Started: Map<System.Guid, System.DateTime>
+        /// For each run announced and not yet completed (`TestRunStarted`), by the id it
+        /// was announced under: the run whose reports its completion is judged on.
+        Started: Map<System.Guid, OwedRun>
     }
 
 [<RequireQualifiedAccess>]
@@ -236,21 +238,30 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
         fun ctx state event ->
             match event with
             | TestRunStarted started ->
+                let wroteReports =
+                    match started.Origin with
+                    | TestRunOrigin.Launched -> started.RunId
+                    | TestRunOrigin.ReplayOf runId -> runId
+
+                let run =
+                    { StartedAt = started.StartedAt
+                      RunId = wroteReports }
+
                 async {
                     return
                         { state with
-                            Started = state.Started |> Map.add started.RunId started.StartedAt }
+                            Started = state.Started |> Map.add started.RunId run }
                 }
 
             | TestRunCompleted trc ->
                 // The run's own start bounds which reports it wrote. A run whose start
                 // was not seen falls back to its completion less its elapsed time.
                 let run =
-                    { StartedAt =
-                        state.Started
-                        |> Map.tryFind trc.RunId
-                        |> Option.defaultWith (fun () -> System.DateTime.UtcNow - trc.TotalElapsed)
-                      RunId = trc.RunId }
+                    state.Started
+                    |> Map.tryFind trc.RunId
+                    |> Option.defaultWith (fun () ->
+                        { StartedAt = System.DateTime.UtcNow - trc.TotalElapsed
+                          RunId = trc.RunId })
 
                 let state =
                     { state with

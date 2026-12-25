@@ -98,7 +98,8 @@ let private testsFinishedEvent (results: (string * TestResult) list) (launch: Te
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId
@@ -251,7 +252,8 @@ let ``a COVERING impact-filtered green DOES clear the red (no stuck-red)`` () =
 
         let started: TestRunStarted =
             { RunId = runId
-              StartedAt = DateTime.UtcNow }
+              StartedAt = DateTime.UtcNow
+              Origin = TestRunOrigin.Launched }
 
         let results = Map.ofList [ "ProjA", passed true; "ProjB", impactSkipped ]
 
@@ -660,7 +662,8 @@ let private testsFinishedEventWithReports
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId
@@ -1355,7 +1358,8 @@ let ``no cache participation while a red is outstanding`` () =
     // which written under a content merkle replays on a tree that has since been fixed.
     let started: TestRunStarted =
         { RunId = Guid.NewGuid()
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let allPassed =
         Custom(

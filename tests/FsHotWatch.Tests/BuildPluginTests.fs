@@ -938,7 +938,12 @@ let private overlappingBuildAndTest (buildDelay: string) (testDelay: string) =
 
         let runId = Guid.NewGuid()
         let startedAt = DateTime.UtcNow
-        host.EmitTestRunStarted({ RunId = runId; StartedAt = startedAt })
+
+        host.EmitTestRunStarted(
+            { RunId = runId
+              StartedAt = startedAt
+              Origin = TestRunOrigin.Launched }
+        )
 
         host.EmitFileChanged(SourceChanged [ System.IO.Path.Combine(tmpDir, "Deferred.fs") ])
         System.Threading.Thread.Sleep(int (float testDelay * 1000.0))
@@ -1889,7 +1894,8 @@ let ``BuildPlugin test lifecycle events cannot read or replay the build cache`` 
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId
@@ -1974,7 +1980,8 @@ let ``cached build lifecycle still defers one source change until the test run c
 
         host.EmitTestRunStarted(
             { RunId = runId
-              StartedAt = DateTime.UtcNow }
+              StartedAt = DateTime.UtcNow
+              Origin = TestRunOrigin.Launched }
         )
 
         // The lifecycle start must reach Update, and the cached FileChanged must

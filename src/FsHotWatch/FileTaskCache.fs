@@ -301,7 +301,11 @@ let private deserializeCachedEvent (obj: JsonObject) : CachedEvent =
                 System.Globalization.DateTimeStyles.RoundtripKind
             )
 
-        CachedTestRunStarted { RunId = runId; StartedAt = startedAt }
+        // An entry records the run its plugin launched; only the replay of it is a `ReplayOf`.
+        CachedTestRunStarted
+            { RunId = runId
+              StartedAt = startedAt
+              Origin = TestRunOrigin.Launched }
     | "testProgress" ->
         let runId = System.Guid.Parse(obj["runId"].GetValue<string>())
 
