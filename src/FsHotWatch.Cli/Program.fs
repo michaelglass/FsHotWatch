@@ -2281,8 +2281,7 @@ let internal stopInterruptionNotice (since: DateTime) (repoRoot: string) : strin
     |> Option.map (fun record ->
         let work = String.concat ", " record.InFlight
 
-        $"Interrupted work in flight: %s{work}. Output it was writing may be \
-          incomplete; the next scan re-stamps the sources so the next build replaces it \
+        $"Interrupted work in flight: %s{work}. %s{FsHotWatch.Interruption.aftermath record} \
           (.fshw/interrupted.json).")
 
 /// The reason a check records when it ended without publishing a verdict. A daemon shut

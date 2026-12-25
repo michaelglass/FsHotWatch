@@ -294,6 +294,10 @@ let ``a daemon whose plugin never completes stops itself, and every record of th
         | Some record ->
             test <@ record.InFlight |> List.contains "wedger" @>
 
+            match record.Plugins with
+            | FsHotWatch.Interruption.RunningSince started -> test <@ started >= checkBegan && started <= record.At @>
+            | other -> failwith $"the wedged plugin was running, but the record says %A{other}"
+
             match record.Cause with
             | FsHotWatch.Interruption.Stopped(DaemonStop.Wedged recovery) ->
                 test <@ recovery.Contains "wedged on 'wedger'" @>

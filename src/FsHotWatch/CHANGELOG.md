@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- fix: the scan after a daemon was stopped in mid-work no longer changes the time of any source file. It gave every
+  source the moment of that stop plus 5 s, so files nobody edited read as newer than the build and the next `test-rerun`
+  was refused as "stale build output". It now dates back only the project assemblies written while the stopped
+  daemon's plugins were running, so the next build replaces those; a stop during a scan alone changes nothing (FSHW-172).
+- feat!: `Interruption.Record` gains `Plugins`, and `Interruption.repair` takes the projects' assemblies in place of
+  their sources and returns those it dated back (FSHW-172).
+
 ## 0.10.0-alpha.137 - 2026-12-25
 
 - feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of

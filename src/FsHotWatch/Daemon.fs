@@ -1256,6 +1256,15 @@ let private discoverAndRegisterProjects
 [<Literal>]
 let internal ScopedChangeNamesLogged = 8
 
+/// The assembly the compiler writes for a project, from its `-o:` argument.
+let private compiledAssembly (options: FSharpProjectOptions) : string option =
+    options.OtherOptions
+    |> Array.tryPick (fun argument ->
+        if argument.StartsWith("-o:", StringComparison.Ordinal) then
+            Some(Path.GetFullPath(argument.Substring 3, Path.GetDirectoryName options.ProjectFileName))
+        else
+            None)
+
 /// Render the changed projects for the scoped-invalidation log line.
 ///
 /// The COUNT is not the actionable fact; the NAMES are. "2 changed + 14 dependent"
@@ -4582,10 +4591,24 @@ type Daemon
                         let owned = host.BusyPluginNames()
 
                         if not owned.IsEmpty then
+                            let started =
+                                host.GetAllStatuses()
+                                |> Map.toList
+                                |> List.choose (fun (_, status) ->
+                                    match status with
+                                    | Running since -> Some since
+                                    | Idle
+                                    | Completed _
+                                    | Failed _ -> None)
+
                             let interrupted: Interruption.Record =
                                 { At = DateTime.UtcNow
                                   Pid = Environment.ProcessId
                                   InFlight = owned
+                                  Plugins =
+                                    match started with
+                                    | [] -> Interruption.NoneRunning
+                                    | _ -> Interruption.RunningSince(List.min started)
                                   Cause = Interruption.Stopped stopRecord.Cause }
 
                             Interruption.record repoRoot interrupted
@@ -5104,7 +5127,7 @@ let private performScan
             // membership, dependency tiers and options together once no writer is
             // between clear and completion; every publication below is refused if a
             // later attempt replaced this model.
-            let! capturedModel, registeredProjects, registeredFiles, scanTiers, capturedSnapshot =
+            let! capturedModel, registeredProjects, registeredFiles, scanTiers, projectAssemblies, capturedSnapshot =
                 ctx.Discovery.Capture(fun epoch ->
                     let tiers =
                         graph.GetParallelTiers()
@@ -5120,6 +5143,11 @@ let private performScan
                     pipeline.GetRegisteredProjects(),
                     pipeline.GetAllRegisteredFiles() |> List.map AbsFilePath.value,
                     tiers,
+                    tiers
+                    |> List.concat
+                    |> List.collect (fun (project, _, options, _) ->
+                        Option.toList (graph.GetCanonicalDllPath project)
+                        @ (options |> Option.bind compiledAssembly |> Option.toList)),
                     // ADR-046: the session's snapshot this scan checks against. A result
                     // that read bytes a later cohort replaced is refused at publication.
                     ctx.Snapshots.Current.Epoch)
@@ -5226,12 +5254,11 @@ let private performScan
                 // up-to-date check would trust it (`Interruption`).
                 Interruption.tryRead ctx.RepoRoot
                 |> Option.iter (fun interrupted ->
-                    let own = RepoFiles.parseAll ctx.RepoRoot files
-                    Interruption.repair ctx.RepoRoot interrupted own
+                    let datedBack = Interruption.repair ctx.RepoRoot interrupted projectAssemblies
 
                     Logging.warn
                         "scan"
-                        $"re-stamped %d{own.Length} source(s) so the next build replaces any output the interrupted shutdown left: %s{Interruption.describe interrupted}")
+                        $"marked %d{datedBack.Length} assembly file(s) the interrupted shutdown may have left incomplete as out of date, so the next build replaces them: %s{Interruption.describe interrupted}")
 
                 publishCurrent (fun () -> host.EmitFileChangedFor(consumers, SourceChanged files))
 
