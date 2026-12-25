@@ -301,7 +301,8 @@ were still making progress. 1200 is that worst case plus a fifth, so the default
 only ever fires on a genuine hang. If your cold build is slower, raise it. On expiry the daemon kills the child process tree
 (and cancels in-process work so it releases any lock it held), records the run
 with outcome `timed out` (a distinct `⏱` glyph in the UI, `timed-out` token in
-agent mode), and stays running — the next change retriggers normally.
+agent mode), and stays running — the next change retriggers normally. A timed-out
+run is not cached: the next `check` of the same tree runs it again.
 
 Tune it via the global `timeoutSec` key, or per entry:
 

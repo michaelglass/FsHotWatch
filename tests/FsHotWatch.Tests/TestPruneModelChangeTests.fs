@@ -95,6 +95,7 @@ let internal fixture () =
           ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> Claimed
           Processes = None
           RunExclusiveShared =
@@ -132,7 +133,8 @@ let internal finishedGreen (launch: TestRunLaunch) =
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId
@@ -745,7 +747,8 @@ let private finishedRedFullSuite () =
 
     let started: TestRunStarted =
         { RunId = Guid.NewGuid()
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = started.RunId

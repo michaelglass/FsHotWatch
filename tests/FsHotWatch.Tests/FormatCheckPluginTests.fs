@@ -223,6 +223,7 @@ let ``format-check folds an event other than FileChanged to the same state, sile
           ReportProgress = ignore
           Log = fun line -> told.Add $"log %s{line}"
           CompleteWithTimeout = fun _ -> told.Add "timeout"
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed
           Processes = None
           RunExclusiveShared = fun _ _ _ _ _ -> FsHotWatch.PluginFramework.SharedClaimed

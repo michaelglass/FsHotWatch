@@ -317,7 +317,13 @@ type PluginCtx<'Msg> =
         /// plugin is still responsible for reporting a terminal `Failed`
         /// (whose verdict carries the summary) so the state machine advances —
         /// the override is consumed when that fires.
+        /// Implies `WithholdFromCache`: a run stopped at its budget reached no verdict.
         CompleteWithTimeout: string -> unit
+        /// Say that what this event reports is no verdict on its inputs: the run was
+        /// stopped, or its tool could not run at all. The framework stores nothing for
+        /// this event, so the next run on the same inputs does the work again instead of
+        /// replaying the report. Call it in the event's own `Update`, before that returns.
+        WithholdFromCache: unit -> unit
         /// Try to run `work` exclusively under `key`, returning whether the
         /// slot was `Claimed` or is held by a prior run (`SlotBusy`). On a
         /// claim the framework itself reports `Running`, and on completion
@@ -1572,6 +1578,8 @@ let internal registerHandlerForOwner
           ReportProgress = fun () -> services.ReportProgress handler.Name
           Log = fun msg -> services.Log handler.Name msg
           CompleteWithTimeout = fun reason -> services.SetNextTerminalOutcome handler.Name (TimedOut reason)
+          // Outside a capture window nothing is stored, so there is nothing to withhold.
+          WithholdFromCache = ignore
           RunExclusive = runExclusive event
           RunExclusiveShared = runExclusiveShared event
           SlotHolder = slotHolder
@@ -1815,7 +1823,9 @@ let internal registerHandlerForOwner
                                 // ORIGINAL run's RunId, which would cause RunId-based dedup (e.g.
                                 // FileCommand) to skip the replay as if it were the same run. Swap
                                 // in a single fresh RunId shared across the three test events so
-                                // the cache hit looks like a distinct run.
+                                // the cache hit looks like a distinct run. The start names the run
+                                // it repeats (`TestRunOrigin.ReplayOf`), whose directory holds what
+                                // that run wrote.
                                 let freshRunId = System.Lazy<System.Guid>(System.Guid.NewGuid)
 
                                 // Live TestRunStarted is emitted before the test host launches,
@@ -1842,13 +1852,17 @@ let internal registerHandlerForOwner
 
                                     services.EmitTestRunStarted
                                         { RunId = freshRunId.Value
-                                          StartedAt = DateTime.UtcNow - completed.TotalElapsed }
+                                          StartedAt = DateTime.UtcNow - completed.TotalElapsed
+                                          Origin = TestRunOrigin.ReplayOf completed.RunId }
 
                                 for emitted in result.EmittedEvents do
                                     match emitted with
                                     | TaskCache.CachedBuildCompleted r -> services.EmitBuildCompleted r
                                     | TaskCache.CachedTestRunStarted r ->
-                                        services.EmitTestRunStarted { r with RunId = freshRunId.Value }
+                                        services.EmitTestRunStarted
+                                            { r with
+                                                RunId = freshRunId.Value
+                                                Origin = TestRunOrigin.ReplayOf r.RunId }
                                     | TaskCache.CachedTestProgress r ->
                                         services.EmitTestProgress { r with RunId = freshRunId.Value }
                                     | TaskCache.CachedTestRunCompleted r ->
@@ -1957,6 +1971,11 @@ let internal registerHandlerForOwner
                                 // it would replay a verdict the rerun exists to overturn.
                                 let mutable launchedRunInWindow = false
 
+                                // True once the handler said this event reached no verdict:
+                                // a stopped run is a fact about that run, not about the
+                                // inputs the key names (FSHW-190).
+                                let mutable withheld = false
+
                                 // A per-file entry stores no summary and no timestamp, only
                                 // that the file's work finished (see the mint below), and a
                                 // replay reports it through the same funnel. So the funnel
@@ -1969,6 +1988,11 @@ let internal registerHandlerForOwner
                                 // makes also captured for the cache entry.
                                 let capturingCtx =
                                     { contextFor identity with
+                                        CompleteWithTimeout =
+                                            fun reason ->
+                                                withheld <- true
+                                                services.SetNextTerminalOutcome handler.Name (TimedOut reason)
+                                        WithholdFromCache = fun () -> withheld <- true
                                         ReportStatus =
                                             fun status ->
                                                 // A whole-run entry replays its verdict, so it captures
@@ -2026,7 +2050,8 @@ let internal registerHandlerForOwner
                                                               StartedAt =
                                                                 match liveRunStarts.TryRemove r.RunId with
                                                                 | true, launchedAt -> launchedAt
-                                                                | false, _ -> DateTime.UtcNow - r.TotalElapsed }
+                                                                | false, _ -> DateTime.UtcNow - r.TotalElapsed
+                                                              Origin = TestRunOrigin.Launched }
                                                     )
 
                                                 capturedEvents.Add(TaskCache.CachedTestRunCompleted r)
@@ -2063,9 +2088,10 @@ let internal registerHandlerForOwner
 
                                 let! attempted = safeUpdate capturingCtx state event
 
-                                // Only cache when the status reached a terminal state AND
-                                // the handler did not launch a new run in the same window
-                                // (see `launchedRunInWindow`).
+                                // Only cache when the status reached a terminal state, the
+                                // handler did not launch a new run in the same window
+                                // (see `launchedRunInWindow`), and it did not withhold the
+                                // result (`withheld`).
                                 //
                                 // The mint site enforces the scope rule: a per-file entry
                                 // (`File = Some`) may not store the status summary — a
@@ -2089,7 +2115,7 @@ let internal registerHandlerForOwner
 
                                 let cacheWrite =
                                     match attempted, cachedStatus with
-                                    | Result.Ok _, Some status when not launchedRunInWindow ->
+                                    | Result.Ok _, Some status when not launchedRunInWindow && not withheld ->
                                         let result: TaskCache.TaskCacheResult =
                                             { CacheKey = cacheKey
                                               Errors = capturedErrors |> Seq.toList
