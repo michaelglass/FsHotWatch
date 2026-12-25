@@ -446,8 +446,9 @@ for it, and a change to that file does not invalidate its trace:
 boundary and note what it reads with `Scopes.NoteInput(kind, path)` (`noteInput` in the
 binding above). The note lands on the scope a woven read would use: the test running now,
 a static initializer, or ambient. `kind` is `read` (the file's content), `exists`, `list`
-(the directory's own entries), `list-deep` (every entry of its tree) or `meta` (its times,
-attributes, mode or length); a path outside the
+(the directory's own entries), `list-deep` (every entry of its tree, except what lies under
+a `.git`, `node_modules`, `bin`, `obj` or other tooling directory, a nested working copy or
+a symlinked directory) or `meta` (its times, attributes, mode or length); a path outside the
 repository root notes nothing, and untraced the call does nothing. Two boundaries that
 cover common cases:
 

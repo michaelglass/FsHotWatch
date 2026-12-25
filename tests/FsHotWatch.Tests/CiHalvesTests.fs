@@ -500,11 +500,17 @@ let ``an integration half that completes through a SIGHUP keeps its own result``
 /// FSHW-80: a stand-in for mise, which runs the script in a process group of its own and passes a
 /// SIGHUP on to that group. `set -m` gives each background job its own group, so the stand-in
 /// leads one and the script another, and neither is the test host's.
+///
+/// FSHW-146: it looks every 0.1 s whether it was hung up and whether its task has gone, and calls
+/// `wait` only then. Bash runs a trap for a signal that arrives just as it enters `wait` only once
+/// the `wait` ends, so a stand-in waiting for its task passed the signal on when no task was left.
 let private fakeMise =
-    "set -m; trap 'kill -HUP -- -$task' HUP; "
+    "set -m; hung_up=; trap 'hung_up=1' HUP; "
     + "bash \"$SCRIPT\" \"$CONFIRM\" \"$INTEGRATION\" true & task=$!; "
     + "echo $$ > mise.tmp; mv mise.tmp mise.pid; "
-    + "wait $task; wait $task"
+    + "while kill -0 $task 2>/dev/null; do "
+    + "if [ -n \"$hung_up\" ]; then hung_up=; kill -HUP -- -$task; fi; sleep 0.1; done; "
+    + "wait $task"
 
 /// Run the script under `fakeMise` with a half that waits for the signal (it marks itself with
 /// `half-started`), run `sender` (a bash command, given the stand-in's pid) once it does, and

@@ -31,8 +31,13 @@ type MirrorStats =
         Removed: int
     }
 
-let private files (dir: string) =
+/// Every file under `dir`, relative to it. Symlinks are left out, files and directories
+/// alike; every other name is kept, since a build output is only whole with all of them.
+let internal files (dir: string) =
     let opts =
+        // FSHW-WALK-001 ok: skipping reparse points keeps the walk out of every symlinked
+        // directory, so it ends. `SafeWalk` would drop `bin`, `obj` and `node_modules`, which
+        // a build output may ship.
         EnumerationOptions(RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint)
 
     Directory.EnumerateFiles(dir, "*", opts)

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `SafeWalk.enumerateEntries` lists every file and directory under a root. A directory the walk does not enter (an
+  excluded name, a nested working copy, a symlink) is listed itself (FSHW-165).
+
 ## 17.4.0 - 2026-12-25
 
 - feat: `Database.GetCompleteRuntimeCoverage` reads every project's complete runtime-coverage baseline

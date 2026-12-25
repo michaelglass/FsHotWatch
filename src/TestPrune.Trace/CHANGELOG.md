@@ -4,6 +4,10 @@
 
 - feat: `TraceSession.ingestProjectWith` and `TraceIngest.ingestWith` take a cancellation token: once it is cancelled, an
   ingestion that has not begun to write its traces stores none and raises `OperationCanceledException` (FSHW-155).
+- fix: hashing a `list-deep` input no longer follows directory symlinks, which on a symlink loop never ended, nor
+  enters `.git`, `node_modules`, `bin`, `obj` and the other directories `SafeWalk` excludes. A changed file under such a
+  directory is no longer claimed by the listing, so the static file rules decide for it. A trace whose listing covers
+  such a directory is reselected once (FSHW-165).
 
 ## 0.11.4 - 2026-12-25
 

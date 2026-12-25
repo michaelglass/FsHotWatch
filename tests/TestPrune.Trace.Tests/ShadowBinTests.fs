@@ -364,10 +364,7 @@ let scratchProject () =
 
     let debug = Path.Combine(projectDir, "bin", "Debug", "net10.0")
 
-    for f in Directory.GetFiles(Fixtures.fxTestsDir, "*", SearchOption.AllDirectories) do
-        let dst = Path.Combine(debug, Path.GetRelativePath(Fixtures.fxTestsDir, f))
-        Directory.CreateDirectory(Path.GetDirectoryName dst) |> ignore
-        File.Copy(f, dst)
+    FileCensus.copyTree Fixtures.fxTestsDir debug
 
     projectDir
 
@@ -524,7 +521,7 @@ let ``a weave whose woven IL is invalid is refused and never cached as good`` ()
         deleteProject projectDir
 
 let private doneMarkers projectDir =
-    Directory.GetFiles(Path.Combine(projectDir, "obj", "traced"), "done", SearchOption.AllDirectories)
+    TestPrune.SafeWalk.enumerateFiles "done" (Path.Combine(projectDir, "obj", "traced"))
 
 [<Fact>]
 let ``prepare verifies with the launcher it is given, and a reused weave launches nothing`` () =
@@ -571,11 +568,11 @@ let ``a prepare whose verify child the host ended on cancellation raises, and th
                 137, "killed"
 
         raises<OperationCanceledException> <@ prepareWith endedByHost cts.Token (request projectDir) @>
-        test <@ Array.isEmpty (doneMarkers projectDir) @>
+        test <@ List.isEmpty (doneMarkers projectDir) @>
 
         let next = prepared (request projectDir)
         test <@ not next.Reused && List.isEmpty next.Verify.Invalid && next.Verify.Prepared > 0 @>
-        test <@ doneMarkers projectDir |> Array.length = 1 @>
+        test <@ doneMarkers projectDir |> List.length = 1 @>
     finally
         deleteProject projectDir
 
@@ -602,7 +599,7 @@ let ``cancelling a prepare mid-verify kills the verify child promptly`` () =
         // The verify sleeps far past the xUnit cap, so a prepare that waited it out instead of
         // killing it is a reported hang, not a slow pass: no stopwatch.
         raises<OperationCanceledException> <@ prepareWith slowVerify cts.Token (request projectDir) @>
-        test <@ Array.isEmpty (doneMarkers projectDir) @>
+        test <@ List.isEmpty (doneMarkers projectDir) @>
     finally
         deleteProject projectDir
 
