@@ -1,7 +1,7 @@
 /// The files fshw may write to, their write times included: the repository's own
 /// (AUTOMATION-1680 follow-up). A path is parsed once, at a boundary, into a `RepoFile`. A
-/// rewriting preprocessor and the two re-stamps (`Interruption.repair`, the build plugin's
-/// `restampEditedSince`, FSHW-131) receive only those, so none can be offered a file it must
+/// rewriting preprocessor and the build plugin's re-stamp
+/// (`restampEditedSince`, FSHW-131) receive only those, so none can be offered a file it must
 /// not touch and none has to guard against one.
 ///
 /// A project compiles in files that are not the repository's: a package's `_content`

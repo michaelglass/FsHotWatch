@@ -1590,6 +1590,27 @@ let ``an edit to a DEPENDENCY inside the closure is STALE`` () =
             test <@ source = s.CommonSrc @>
         | other -> Assert.Fail($"expected the dependency edit to be STALE, got %A{other}"))
 
+[<Fact>]
+let ``an assembly a stopped daemon may have left incomplete is refused as that, not as compiled in 2000`` () =
+    withTempDir "tp-stale-incomplete" (fun tmpDir ->
+        let s = synth tmpDir
+
+        let assembly =
+            Path.Combine(tmpDir, "Common", "bin", "Debug", "net10.0", "Common.dll")
+
+        File.SetLastWriteTimeUtc(assembly, FsHotWatch.Interruption.IncompleteStamp)
+
+        let text =
+            synthStale s
+            |> Option.map ArtifactFreshness.describe
+            |> Option.defaultValue "fresh"
+
+        test
+            <@
+                text.StartsWith("Common may have been left incomplete")
+                && not (text.Contains "2000")
+            @>)
+
 // The same edit once the build HAS run: this is what proves a plain `dotnet build`, not
 // `-t:Rebuild`, clears the gate. The test project's own DLL is deliberately NOT restamped
 // — a private-only change to a dependency need not relink its consumers (reference

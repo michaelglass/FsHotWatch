@@ -1477,6 +1477,8 @@ let ``a daemon shut down while it owns work records what it interrupted`` () =
             match FsHotWatch.Interruption.tryRead tmpDir with
             | Some record ->
                 test <@ record.InFlight |> List.contains "scan" @>
+                // Discovery writes no build output: the next scan has nothing to replace.
+                test <@ record.Plugins = FsHotWatch.Interruption.NoneRunning @>
                 test <@ record.Pid = Environment.ProcessId @>
                 test <@ record.At >= earliest @>
             | None -> failwith "a shutdown that interrupted a scan must leave a record"
@@ -1511,12 +1513,15 @@ let ``a daemon shut down idle leaves no interruption record`` () =
                 ())
 
 [<Fact(Timeout = 90000)>]
-let ``the scan after an interrupted shutdown re-stamps the repository's sources only and clears the record`` () =
+let ``the scan after an interrupted shutdown dates back what the killed build wrote and leaves every source's time``
+    ()
+    =
     // The interrupted build may have left an output newer than its sources, which a
-    // timestamp up-to-date check would trust. The next scan re-stamps every source it
-    // dispatches, before the build subscribers see them. A source the project compiles in
-    // from outside the root (a package's `_content`, in the NuGet cache every checkout
-    // shares) keeps its time, and so does one behind a link out of the tree (FSHW-131).
+    // timestamp up-to-date check would trust. The next scan dates that output back, before
+    // the build subscribers see the sources. It used to move the sources forward instead: every
+    // file of the repository then read as edited, and the next `test-rerun` was refused over
+    // assemblies the killed build never touched (FSHW-172). A source from outside the root (a
+    // package's `_content`, in the NuGet cache every checkout shares) keeps its time as well.
     withTempDir "daemon-interrupted-repair" (fun tmpDir ->
         withTempDir "daemon-interrupted-repair-pkg" (fun nuget ->
             let srcDir = Path.Combine(tmpDir, "src")
@@ -1539,16 +1544,36 @@ let ``the scan after an interrupted shutdown re-stamps the repository's sources 
             // The directory is the link: a write time set on a linked file lands on the link itself.
             Directory.CreateSymbolicLink(Path.Combine(srcDir, "linked"), nuget) |> ignore
             let linkedSource = Path.Combine(srcDir, "linked", "Linked.fs")
-            // Read back: the filesystem may keep less precision than was set.
-            let outsideStamps =
-                [ packageSource; linkTarget ] |> List.map File.GetLastWriteTimeUtc
 
-            FsHotWatch.Interruption.record
-                tmpDir
-                { At = DateTime.UtcNow.AddMinutes -1.0
-                  Pid = 1
-                  InFlight = [ "build" ]
-                  Cause = FsHotWatch.Interruption.Stopped FsHotWatch.DaemonStop.Cancelled }
+            let shutdownAt = DateTime.UtcNow.AddMinutes -1.0
+            let buildStartedAt = shutdownAt.AddMinutes -1.0
+
+            let assembly (directory: string) (writtenAt: DateTime) =
+                Directory.CreateDirectory directory |> ignore
+                let path = Path.Combine(directory, "Repaired.dll")
+                File.WriteAllText(path, "partial")
+                File.SetLastWriteTimeUtc(path, writtenAt)
+                path
+
+            // What the killed build wrote, and what an earlier build had finished: the same
+            // project's output for another framework.
+            let compiled = Path.Combine(objDir, "Debug", "net10.0")
+            let intermediate = assembly compiled (shutdownAt.AddSeconds -1.0)
+            let published = assembly srcDir (shutdownAt.AddSeconds -1.0)
+
+            let finishedBefore =
+                assembly (Path.Combine(objDir, "Debug", "net8.0")) (buildStartedAt.AddMinutes -1.0)
+
+            // Read back: the filesystem may keep less precision than was set.
+            let untouched = [ sourcePath; packageSource; linkTarget; finishedBefore ]
+            let untouchedStamps = untouched |> List.map File.GetLastWriteTimeUtc
+
+            Directory.CreateDirectory(FsHwPaths.root tmpDir) |> ignore
+
+            File.WriteAllText(
+                FsHotWatch.Interruption.path tmpDir,
+                $"""{{"at":"{shutdownAt:O}","pid":1,"inFlight":["build","scan"],"runningSince":"{buildStartedAt:O}"}}"""
+            )
 
             let loader =
                 CountingWorkspaceLoader(
@@ -1569,6 +1594,7 @@ let ``the scan after an interrupted shutdown re-stamps the repository's sources 
 
                 { options with
                     ProjectFileName = projectPath
+                    OtherOptions = Array.append options.OtherOptions [| "-o:obj/Debug/net10.0/Repaired.dll" |]
                     SourceFiles = [| packageSource; linkedSource; sourcePath |] }
 
             use daemon =
@@ -1581,7 +1607,7 @@ let ``the scan after an interrupted shutdown re-stamps the repository's sources 
                     (fun projects -> projects |> List.map (fun _ -> fcsOptions))
                     (fun _ _ _ _ _ -> failwith "this scan must not construct a watcher")
 
-            // When a build subscriber is told about the source, it must already be re-stamped.
+            // When a build subscriber is told about the source, the output must already be dated back.
             let stampsSeen = System.Collections.Concurrent.ConcurrentQueue<DateTime>()
 
             daemon.RegisterHandler
@@ -1591,7 +1617,8 @@ let ``the scan after an interrupted shutdown re-stamps the repository's sources 
                     fun _ state event ->
                         async {
                             match event with
-                            | FileChanged(SourceChanged _) -> stampsSeen.Enqueue(File.GetLastWriteTimeUtc sourcePath)
+                            | FileChanged(SourceChanged _) ->
+                                stampsSeen.Enqueue(File.GetLastWriteTimeUtc intermediate)
                             | _ -> ()
 
                             return state
@@ -1604,12 +1631,18 @@ let ``the scan after an interrupted shutdown re-stamps the repository's sources 
 
             daemon.ScanAll() |> Async.RunSynchronously
 
-            test <@ File.GetLastWriteTimeUtc sourcePath > stamped @>
-            test <@ [ packageSource; linkTarget ] |> List.map File.GetLastWriteTimeUtc = outsideStamps @>
+            test <@ untouched |> List.map File.GetLastWriteTimeUtc = untouchedStamps @>
+
+            test
+                <@
+                    [ intermediate; published ]
+                    |> List.forall (fun a -> File.GetLastWriteTimeUtc a < stamped)
+                @>
+
             test <@ FsHotWatch.Interruption.tryRead tmpDir = None @>
 
             Assert.True(SpinWait.SpinUntil((fun () -> not stampsSeen.IsEmpty), TimeSpan.FromSeconds 10.0))
-            test <@ stampsSeen |> Seq.forall (fun seen -> seen > stamped) @>))
+            test <@ stampsSeen |> Seq.forall (fun seen -> seen < stamped) @>))
 
 [<Theory(Timeout = SyncHangBackstopMs)>]
 [<InlineData(false)>]

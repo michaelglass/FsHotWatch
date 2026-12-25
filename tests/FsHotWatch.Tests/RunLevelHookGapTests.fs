@@ -843,6 +843,7 @@ let ``a check that ends without a verdict supersedes an older green on the same 
                     { At = DateTime.UtcNow
                       Pid = 4242
                       InFlight = [ "build" ]
+                      Plugins = FsHotWatch.Interruption.RunningSince(DateTime.UtcNow.AddMinutes -1.0)
                       Cause = FsHotWatch.Interruption.Stopped FsHotWatch.DaemonStop.Cancelled })
 
         match FsHotWatch.Cli.Verdict.read root with

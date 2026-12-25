@@ -6,6 +6,8 @@
   folding or traces are still being stored (FSHW-155). Its run waited for them longer than `test-rerun` itself did,
   which then said "NOTHING RAN TO COMPLETION", exit 6. The run now stops waiting for traces 30 s before `--wait-sec` ends
   (halfway through a wait shorter than a minute), and logs the traces it gave up as not recorded.
+- fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
+  time (FSHW-172).
 
 ## 0.13.0-alpha.135 - 2026-12-25
 

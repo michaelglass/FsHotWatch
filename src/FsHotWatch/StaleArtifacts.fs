@@ -17,8 +17,11 @@ module StampedFile =
     /// Milliseconds, because an output and the input that outran it are often written in
     /// the same second.
     let describe (file: StampedFile) : string =
-        let writtenAt = file.WrittenAt.ToString "yyyy-MM-ddTHH:mm:ss.fff"
-        $"%s{file.Path} (%s{writtenAt}Z)"
+        if Interruption.wasLeftIncomplete file.WrittenAt then
+            $"%s{file.Path} (possibly left incomplete when a daemon was stopped)"
+        else
+            let writtenAt = file.WrittenAt.ToString "yyyy-MM-ddTHH:mm:ss.fff"
+            $"%s{file.Path} (%s{writtenAt}Z)"
 
 /// Why a project's build output is stale after a build that reported success.
 type StaleReason =
