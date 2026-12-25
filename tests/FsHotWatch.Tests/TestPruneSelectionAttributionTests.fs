@@ -308,6 +308,7 @@ let private fixtureWithTraces (queriesOf: (Database -> ImpactQueries) option) (t
           ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> Claimed
           Processes = None
           RunExclusiveShared =

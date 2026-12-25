@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: an event a plugin reports with `CompleteWithTimeout` is not stored in the task cache, so a timed-out lint or
+  analyzer run of a file is not replayed as a failure (FSHW-190).
+- feat!: `PluginCtx.WithholdFromCache` says that an event's report is no verdict on its inputs, and stores nothing for
+  it (FSHW-190).
+
 ## 0.10.0-alpha.137 - 2026-12-25
 
 - feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of

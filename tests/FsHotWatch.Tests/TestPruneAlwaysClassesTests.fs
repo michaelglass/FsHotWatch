@@ -148,6 +148,7 @@ let private fixture (launchConfigs: TestConfig list) =
           ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> Claimed
           Processes = None
           RunExclusiveShared =

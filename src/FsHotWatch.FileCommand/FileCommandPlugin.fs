@@ -567,6 +567,10 @@ let internal createWith
                                     )
                                 )
                             | ProcessOutcome.Failed(exitCode, _) ->
+                                // A command something killed gave no answer about its inputs.
+                                if (terminatingSignalOf processResult).IsSome then
+                                    ctx.WithholdFromCache()
+
                                 ctx.ReportErrors
                                     $"<%s{nameStr}>"
                                     [ ErrorEntry.error (renderFailure command args exitCode output) ]
@@ -589,6 +593,8 @@ let internal createWith
 
                             return cmdResult
                         with ex ->
+                            // The command could not be run, so it said nothing about its inputs.
+                            ctx.WithholdFromCache()
                             ctx.ReportErrors $"<%s{nameStr}>" [ ErrorEntry.error ex.Message ]
 
                             ctx.ReportStatus(PluginStatus.failedNow ex.Message $"%s{nameStr}: crashed" (runElapsed ()))

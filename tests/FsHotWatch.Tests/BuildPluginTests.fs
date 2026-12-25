@@ -2980,6 +2980,7 @@ let private stubBuildCtx (claim: string * string -> SharedRunClaim) (isRunning: 
       ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
+      WithholdFromCache = ignore
       RunExclusive = fun _ _ -> failwith "build must use the shared artifact lease"
       Processes = None
       RunExclusiveShared = fun key resource _ _ _ -> claim (key, resource)

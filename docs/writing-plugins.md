@@ -311,7 +311,8 @@ let testVerdictPlugin: PluginHandler<unit, unit> =
 - `RunVerdict.verifiedNothing "<why>" elapsed` (or `PluginCtxHelpers.completeVerifyingNothing ctx "<why>" elapsed`) — the verdict for a run that **executed nothing**: no file compared, no test run, no project selected. The run record's outcome becomes `RunOutcome.VerifiedNothing` — a case, not a summary prefix — the summary reads `NOTHING VERIFIED: …`, and every surface then refuses the run a green (`⚠` instead of `✓`, `warn` in agent mode and in `.fshw/verdict.json`'s `plugins[]`). Report the terminal as `Completed` — nothing failed, and a `Failed` would turn an honest "no verdict" into "failures found".
   An empty summary does not typecheck, but a *misleading* one does: `0 files checked` is a well-formed summary that renders `✓`. `verifiedNothing` is how you stop it. The framework cannot infer this, so a plugin that verifies nothing and stays quiet about it still shows a checkmark.
 - `ctx.ReportErrors(file, entries)` / `ctx.ClearErrors(file)` / `ctx.ClearAllErrors()` — manage diagnostics in the shared error ledger.
-- `ctx.CompleteWithTimeout(reason)` — mark the next terminal transition as `TimedOut` (you still report the terminal itself; its verdict carries the summary).
+- `ctx.CompleteWithTimeout(reason)` — mark the next terminal transition as `TimedOut` (you still report the terminal itself; its verdict carries the summary). The event is not stored in the task cache.
+- `ctx.WithholdFromCache()` — say that what this event reports is no verdict on its inputs: the tool was killed, or could not run. Nothing is stored for the event, so the next run on the same inputs does the work again.
 
 **Running work**
 - `ctx.RunExclusive(key, work)` — run `work` under a single-flight slot, returning a `RunClaim`. The framework reports `Running` at the claim and posts `work`'s result back as a `Custom` message.
