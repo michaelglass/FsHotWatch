@@ -310,6 +310,27 @@ let ``an all-pass full run over a sealed index files one baseline and one index 
             @>)
 
 [<Fact(Timeout = RunsTestCapMs)>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``a full run files the checkout's own runtime coverage in its tree's test-baseline`` () =
+    withRepo (fun stores rootNamed ->
+        let c = checkout stores (rootNamed "a")
+        seal c
+        let project = List.head testProjects
+        let db = TestPrune.Database.Database.create (Path.Combine(c.Root, "test-prune.db"))
+        db.ReplaceRuntimeCoverage(project, "coverage-run", [ "src/Lib.fs" ])
+        let own = db.GetCompleteRuntimeCoverage()
+        test <@ own |> Map.keys |> List.ofSeq = [ project ] @>
+
+        let _, completed = run c
+        test <@ (baselineLine c completed).Head.Contains "test-baseline: written" @>
+
+        test
+            <@
+                TestBaseline.checkoutRecordFor stores.Outcomes (treeOf c.Root).Identity
+                |> Result.map _.RuntimeCoverage = Ok own
+            @>)
+
+[<Fact(Timeout = RunsTestCapMs)>]
 let ``a red full run files no baseline and names why`` () =
     withRepo (fun stores rootNamed ->
         let root = rootNamed "a"

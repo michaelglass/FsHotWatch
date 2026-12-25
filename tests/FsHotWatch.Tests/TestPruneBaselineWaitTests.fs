@@ -138,6 +138,7 @@ let private batch () : BatchChecked =
 /// File the `test-baseline` record a green full run over a sealed index files for the tree
 /// on disk, in step 2's shape (schema, run, tree, analyser build, manifest).
 let private fileRecordWith
+    (coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>)
     (projects: Map<string, string>)
     (outcomes: OutcomeStore.Store)
     (root: string)
@@ -163,6 +164,20 @@ let private fileRecordWith
         known[path] <- digest
 
     o["knownInputs"] <- known
+    let covered = JsonObject()
+
+    for KeyValue(project, baseline) in coverage do
+        let c = JsonObject()
+        c["runId"] <- baseline.RunId
+        c["observedAt"] <- baseline.ObservedAt.ToString "o"
+
+        let files =
+            baseline.SourceFiles |> Seq.map (fun file -> JsonValue.Create file :> JsonNode)
+
+        c["files"] <- JsonArray(Seq.toArray files)
+        covered[project] <- c
+
+    o["runtimeCoverage"] <- covered
     let manifest = JsonArray()
 
     for path, hash in tree.Entries do
@@ -185,7 +200,7 @@ let private fileRecordWith
     Assert.True(filed.IsSome, "positive control: the baseline record was filed")
     key.Value.Text
 
-let private fileRecord = fileRecordWith Map.empty
+let private fileRecord = fileRecordWith Map.empty Map.empty
 
 /// A checkout whose daemon sealed its index at T, passed every project in full there and
 /// published it, with T's `test-baseline` record filed (unless `record` is false): what a
@@ -708,6 +723,7 @@ let private restartFor (restartFrom: RestartBaselines) (coldScan: ColdScan) (v: 
             v.F.Ctx.RepoRoot
             (dbPathOf v.F)
             (fun _ _ -> writes.Value <- writes.Value + 1)
+            ignore
             (fun _ -> [])
             (fun _ _ _ _ -> Map.empty)
             coldScan
@@ -790,6 +806,7 @@ let ``flag on: with no outcome store, or a tree that cannot be read, there is no
             root
             (dbPathOf v.F)
             (fun _ _ -> failwith "nothing may be written")
+            (fun _ -> failwith "no coverage may be adopted")
             (fun _ -> [])
             (fun _ _ _ _ -> Map.empty)
             ColdScan.NotStarted
@@ -889,7 +906,7 @@ let private keysNow (v: Verified) =
 
 /// A checkout that passed T in full with its projects' full passes filed box-wide at their K_P
 /// over T, and T's record naming them: what a green `confirm --fresh` leaves for the box.
-let private verifiedInRepo () =
+let private verifiedInRepoCovering (coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>) =
     let identity = ref (Map.ofList [ "ProjA", "a1"; "ProjB", "b1" ])
     let v = verifiedOver (inRepo identity) true
     let runId = (ledgerOf v).RunId.ToString "N"
@@ -921,7 +938,7 @@ let private verifiedInRepo () =
     Assert.True((fullKeys.Count = 2), "positive control: both projects are keyed")
 
     let key =
-        fileRecordWith fullKeys v.Outcomes v.F.Ctx.RepoRoot runId AnalysisRecords.analyzerIdentity
+        fileRecordWith coverage fullKeys v.Outcomes v.F.Ctx.RepoRoot runId AnalysisRecords.analyzerIdentity
 
     let indexed =
         TestBaseline.appendIndex
@@ -936,6 +953,8 @@ let private verifiedInRepo () =
 
     Assert.True(indexed.IsSome, "positive control: T is named in the index")
     v, identity
+
+let private verifiedInRepo () = verifiedInRepoCovering Map.empty
 
 /// The land: this checkout as a fresh land workspace finds it, after `edit` moved the tree:
 /// no ledger at all, no whole-project evidence of its own, nothing queued, and an unsealed index.
@@ -1006,6 +1025,28 @@ let ``END-TO-END: a land with no full pass of its own selects exactly what a res
     test <@ held.Debt.Baseline |> Option.bind _.Tree = Some v.Tree @>
     // (b) both projects are covered by the box's evidence: none runs whole.
     test <@ (TestPruneState.coverageEvidence held).IsSome @>
+
+[<Fact(Timeout = 30000)>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``END-TO-END: a land's index starts with the runtime coverage T's record holds`` () =
+    let coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline> =
+        Map.ofList
+            [ "ProjA",
+              { RunId = "coverage-run"
+                ObservedAt = DateTimeOffset.UtcNow.AddHours -1.0
+                SourceFiles = Set.singleton "src/Lib.fs" } ]
+
+    let v, _ = verifiedInRepoCovering coverage
+    editLib v
+    asLand v
+    let index = TestPrune.Database.Database.create (dbPathOf v.F)
+    test <@ index.GetCompleteRuntimeCoverage() = Map.empty @>
+
+    daemonOverWith RestartBaselines.RetainedBoxBaselines v.F v.Wiring
+    |> firstBuild
+    |> ignore
+
+    test <@ index.GetCompleteRuntimeCoverage() = coverage @>
 
 [<Fact(Timeout = 30000)>]
 let ``a land whose own ledger names no more than T's pass takes T's pass as its baseline, keeping its earlier trees``

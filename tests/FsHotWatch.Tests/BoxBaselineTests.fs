@@ -56,6 +56,7 @@ let private recordOf (entries: (string * string) list) (analysed: string list) :
       FullKeys = Map.empty
       KnownInputs = Map.empty
       FiledAt = DateTimeOffset.MinValue
+      RuntimeCoverage = Map.empty
       CompileModel = Map.empty }
 
 let private treeOf (entries: (string * string) list) : ReceiptTree =
@@ -386,6 +387,7 @@ let private envOf (l: Land) (log: string -> unit) : BoxBaseline.RebuildEnv =
                 noDeclaration
                 results
                 keys
+      AdoptCoverage = l.Db.AdoptRuntimeCoverage
       Judge = fun _ _ -> Map.empty
       Log = log }
 
@@ -1067,6 +1069,145 @@ let ``a rebuilt box baseline carries T's pass as the ledger records an own one, 
             test <@ rebuilt.Projects = judged @>
         | Error why -> failwith $"expected a rebuild: %s{why}")
 
+// --- T's runtime coverage (AUTOMATION-2329) --------------------------------------------
+
+/// T's record with `project`'s complete runtime coverage, observed `age` ago.
+let private fileWithCoverage (l: Land) (age: TimeSpan) (coverage: (string * string list) list) =
+    fileAnalyses l.Store "/ws/live"
+
+    fileBaselineShaped
+        (fun o ->
+            let projects = JsonObject()
+
+            for project, files in coverage do
+                let c = JsonObject()
+                c["runId"] <- "coverage-run"
+                c["observedAt"] <- (DateTimeOffset.UtcNow - age).ToString "o"
+                c["files"] <- JsonArray(files |> List.map (fun f -> JsonValue.Create f :> JsonNode) |> List.toArray)
+                projects[project] <- c
+
+            o["runtimeCoverage"] <- projects)
+        l.Store
+        treeT
+        Set.empty
+        (at 0)
+
+/// Rebuild the land at T with `judged`, and what runtime coverage then selects for an edit of
+/// `LibPath` over the projects "T" and "Other"; with the rebuild's log.
+let private runtimeSelectionAfterRebuild (l: Land) (judged: Map<string, BoxProject>) (adopt: bool) =
+    let lines = ResizeArray<string>()
+
+    let env =
+        { envOf l lines.Add with
+            Judge = fun _ _ -> judged }
+
+    let env =
+        if adopt then
+            env
+        else
+            { env with
+                AdoptCoverage = fun _ -> failwith "the index is locked" }
+
+    match BoxBaseline.rebuild env treeT' with
+    | Ok rebuilt -> test <@ rebuilt.Projects = judged @>
+    | Error why -> failwith $"expected a rebuild: %s{why}"
+
+    let selection =
+        RuntimeCoverageSelection.selectByRuntimeCoverage
+            l.Db
+            [ "T"; "Other" ]
+            [ LibPath ]
+            (DateTimeOffset.UtcNow - RuntimeCoverageSelection.RuntimeCoverageMaxAge)
+
+    selection, List.ofSeq lines
+
+let private bothVouched =
+    Map.ofList
+        [ "T", BoxProject.Vouched("tests/T/T.fsproj", "identity:T")
+          "Other", BoxProject.Vouched("tests/Other/Other.fsproj", "identity:Other") ]
+
+let private missing = RuntimeCoverageSelection.MissingBaseline
+
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``a fresh workspace over a box baseline with runtime coverage widens no vouched project`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileWithCoverage l (TimeSpan.FromHours 1.0) [ "T", [ LibPath ]; "Other", [ "src/Elsewhere.fs" ] ]
+
+        let selection, lines = runtimeSelectionAfterRebuild l bothVouched true
+
+        test <@ List.isEmpty selection.Widenings @>
+        // Only the project whose tests reached the edited file is selected by it.
+        test <@ selection.ProjectsByFile = Map.ofList [ LibPath, set [ "T" ] ] @>
+
+        test
+            <@
+                lines
+                |> List.exists (fun line -> line.Contains "adopted for 2 of 2 vouched project(s)")
+            @>)
+
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``a fresh workspace over a box baseline without runtime coverage widens every project`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        boxAfterLivePassedT l
+
+        let selection, lines = runtimeSelectionAfterRebuild l bothVouched true
+
+        test <@ selection.Widenings = [ "Other", missing; "T", missing ] @>
+        test <@ selection.ProjectsByFile = Map.ofList [ LibPath, set [ "T"; "Other" ] ] @>
+        test <@ lines |> List.exists (fun line -> line.Contains "not recorded for: Other, T") @>)
+
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``a project the box baseline refuses takes no runtime coverage from it`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileWithCoverage l (TimeSpan.FromHours 1.0) [ "T", [ LibPath ]; "Other", [ "src/Elsewhere.fs" ] ]
+
+        let selection, _ =
+            runtimeSelectionAfterRebuild l (bothVouched |> Map.add "Other" (BoxProject.Refused "for the test")) true
+
+        test <@ selection.Widenings = [ "Other", missing ] @>)
+
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``adopted runtime coverage is as old as it was in the box, and widens once stale`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileWithCoverage l (TimeSpan.FromDays 8.0) [ "T", [ LibPath ]; "Other", [] ]
+
+        let selection, _ = runtimeSelectionAfterRebuild l bothVouched true
+
+        let stale =
+            selection.Widenings
+            |> List.map (fun (project, reason) ->
+                project,
+                (match reason with
+                 | RuntimeCoverageSelection.StaleBaseline _ -> true
+                 | RuntimeCoverageSelection.MissingBaseline -> false))
+
+        test <@ stale = [ "Other", true; "T", true ] @>)
+
+[<Fact>]
+[<Trait("Issue", "AUTOMATION-2329")>]
+let ``runtime coverage that cannot be written leaves the rebuilt baseline standing and the projects widened`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileWithCoverage l (TimeSpan.FromHours 1.0) [ "T", [ LibPath ]; "Other", [] ]
+
+        let selection, lines = runtimeSelectionAfterRebuild l bothVouched false
+
+        test <@ selection.Widenings = [ "Other", missing; "T", missing ] @>
+
+        test
+            <@
+                lines
+                |> List.exists (fun line -> line.Contains "not adopted" && line.Contains "the index is locked")
+            @>)
+
 [<Fact>]
 let ``a baseline whose run is not a run id is no baseline and the seal is unchanged`` () =
     withTempDir "box" (fun dir ->
@@ -1370,6 +1511,7 @@ let ``SOUNDNESS from real compiler analyses: the box-rebuilt index selects what 
                         noDeclaration
                         results
                         keys
+              AdoptCoverage = landDb.AdoptRuntimeCoverage
               Judge = fun _ _ -> Map.empty
               Log = ignore }
 

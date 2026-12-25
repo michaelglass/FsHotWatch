@@ -149,6 +149,7 @@ let private fileTWith
             (fun () -> Map.ofList [ "TA", Ok fullKey.Value.Text ])
             (fun () -> [])
             (fun () -> identities)
+            (fun () -> Map.empty)
             producer
             facts
     with
