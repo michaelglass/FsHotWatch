@@ -597,3 +597,104 @@ let ``a traced project's traces are stored as soon as it finishes, while the res
         test <@ storedWhileSlowRan.Result = Some true @>
         test <@ (runsOf root "Fast" |> List.exactlyOne).Status = TraceStore.Recorded @>
         test <@ (runsOf root "Slow" |> List.exactlyOne).Status = TraceStore.Recorded @>)
+
+/// The exit code `fshw test-rerun` ends with for the reply `json`.
+let private rerunExitCode (json: string) =
+    FsHotWatch.Cli.IpcOutput.renderCommandReply
+        FsHotWatch.Cli.ProgressRenderer.Compact
+        (fun _ -> [])
+        false
+        (FsHotWatch.Ipc.CommandReply.Output(
+            "run-tests",
+            FsHotWatch.Plugin.ReplySchema.Typed TestPruneReplies.RunSchema,
+            json
+        ))
+
+[<Theory(Timeout = 60000)>]
+[<InlineData(true, "passed", 0)>]
+[<InlineData(false, "failed", 1)>]
+let ``a rerun whose symbol index never folds still answers with its host's result``
+    (green: bool, status: string, exitCode: int)
+    =
+    // FSHW-155: the run waited for the index longer than its client did, so a finished run was
+    // answered as "nothing ran to completion", exit 6.
+    withTempDir "tp-fold-never" (fun root ->
+        let checkedFile = checkForReal root "K.fsx" "module K\nlet k = 1\n"
+        let woven = Path.Combine(root, "woven.sh")
+        // The project's own build output: a host that fails without one counts as not built.
+        let output = Path.Combine(root, "tests", "T", "bin", "Debug", "net10.0")
+        Directory.CreateDirectory output |> ignore
+        File.WriteAllText(Path.Combine(output, "T"), "")
+
+        // A red host writes its report like a green one, with its test failed, and exits non-zero.
+        let prelude = if green then "" else "trap 'exit 2' EXIT\n"
+        writeRunnerWith woven (Path.Combine(root, "ran")) false prelude (dumpExecuting "")
+
+        if not green then
+            let script = File.ReadAllText woven
+
+            let red =
+                ctrfReport
+                    .Replace("\"passed\":1,\"failed\":0", "\"passed\":0,\"failed\":1")
+                    .Replace("\"status\":\"passed\"", "\"status\":\"failed\"")
+
+            File.WriteAllText(woven, script.Replace(ctrfReport, red))
+
+        let wiring =
+            { Policy = settings RecordEveryRun
+              OptedOut = Set.empty
+              WeaveOverrides = Map.empty
+              Decide = fun _ -> TraceRun.decideWith (preparedAs root woven) (fun () -> Some "/dotnet-root")
+              PredictFingerprint = fun _ _ _ -> Ok "E" }
+
+        let host = createModelHost (Unchecked.defaultof<_>) root
+
+        host.RegisterHandler(
+            createWithLaunchDeadline
+                (TimeSpan.FromMinutes 2.0)
+                None
+                (fun () -> Map.empty)
+                (Path.Combine(root, "tp.db"))
+                TestPrune.Domain.WalkPolicy.FollowAll
+                root
+                (Some [ config "T" "dotnet" "run --project tests/T --no-build" ])
+                None
+                None
+                None
+                None
+                []
+                (Some wiring)
+                FsHotWatch.TestPrune.TestMode.initial
+        )
+
+        // A boot scan that has checked a file and never seals: its cohort is never flushed,
+        // so the index never answers a run's probe.
+        host.EmitFileChecked checkedFile
+
+        let json =
+            host.RunCommand("run-tests", [| """{"waitSec":12}""" |])
+            |> Async.RunSynchronously
+            |> Option.get
+
+        test <@ rerunExitCode json = exitCode @>
+        test <@ statusOf json "T" = status @>
+        use reply = JsonDocument.Parse json
+
+        let counts =
+            (reply.RootElement.GetProperty("projects").EnumerateArray() |> Seq.exactlyOne).GetProperty("counts")
+
+        let failed = if green then 0 else 1
+
+        let totals =
+            counts.GetProperty("total").GetInt32(), counts.GetProperty("failed").GetInt32()
+
+        test <@ totals = (1, failed) @>
+
+        let activity =
+            host.GetActivitySnapshot("test-prune").LastRun
+            |> Option.map _.ActivityTail
+            |> Option.defaultValue []
+
+        test <@ activity |> List.contains $"traces: T not recorded — %s{TraceRun.RunOverReason}" @>
+        let run = runsOf root "T" |> List.exactlyOne
+        test <@ (run.Status, run.Reason) = (TraceStore.FailedToRecord, TraceRun.RunOverReason) @>)

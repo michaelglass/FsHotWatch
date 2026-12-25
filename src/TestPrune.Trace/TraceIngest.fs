@@ -483,7 +483,13 @@ let private summaryOf status reason (executed: string list) counters rejected cp
 /// is stored `refused`; a run with no usable main-process dump is stored `failed` with no
 /// tests (those keep any older trace). Otherwise every recorded test gets a trace, complete
 /// or with its reasons, and a full run drops the traces of tests it did not trace.
-let ingest (store: Store) (req: IngestRequest) : IngestSummary =
+///
+/// Once `ct` is cancelled nothing more of the run is stored: this raises
+/// `OperationCanceledException`, unless the traces were already being written, which then
+/// finishes. The traces name the files the tests read as they are now, so a host that lets
+/// its caller edit them again cancels first.
+let ingestWith (ct: Threading.CancellationToken) (store: Store) (req: IngestRequest) : IngestSummary =
+    ct.ThrowIfCancellationRequested()
     let manifest = req.Shadow.Manifest
 
     let results =
@@ -742,6 +748,7 @@ let ingest (store: Store) (req: IngestRequest) : IngestSummary =
             |> List.collect (fun (_, (content, _)) -> content.Symbols |> List.map fst)
             |> List.distinct
 
+        ct.ThrowIfCancellationRequested()
         store.RecordRun(run fp status "" (JsonSerializer.Serialize stats), scopes, traces)
 
         store.CollectGarbage(
@@ -773,3 +780,7 @@ let ingest (store: Store) (req: IngestRequest) : IngestSummary =
           CpuMs = cpu
           UnmappedIds = unmappedIds
           UnstableSymbols = unstable.Length }
+
+/// `ingestWith`, never cancelled.
+let ingest (store: Store) (req: IngestRequest) : IngestSummary =
+    ingestWith Threading.CancellationToken.None store req

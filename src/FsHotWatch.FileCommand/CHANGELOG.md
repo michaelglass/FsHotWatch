@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a file command that timed out, was killed by a signal, or could not be started runs again on the next check
+  instead of replaying that failure (FSHW-190).
+
 ## 0.7.0-alpha.37 - 2026-12-24
 
 - chore: rebuild to bundle updated dependencies

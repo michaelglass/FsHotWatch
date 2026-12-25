@@ -84,6 +84,14 @@ let internal runTestsCommand (allConfigs: TestConfig list) =
             try
                 let argStr = if args.Length > 0 then args.[0].Trim() else "{}"
                 let waitForResultMs = parseRunTestsWaitMs argStr DefaultRunTestsWaitMs
+                let asked = Stopwatch.GetTimestamp()
+
+                // A client that states no wait (`confirm`) goes on to wait for the run itself,
+                // so its traces are not cut short for it.
+                let traceWait =
+                    match statedRunTestsWaitMs argStr with
+                    | Some ms -> AnswerDue(asked, TimeSpan.FromMilliseconds(float ms))
+                    | None -> UntilStored
 
                 let parseResult =
                     try
@@ -159,8 +167,8 @@ let internal runTestsCommand (allConfigs: TestConfig list) =
                         // launch it, so the wait below ends with that failure.
                         let request =
                             match selection with
-                            | Some configs -> RunTestsRequested(configs, filter, reply)
-                            | None -> RunFailedTestsRequested(filter, reply)
+                            | Some configs -> RunTestsRequested(configs, filter, traceWait, reply)
+                            | None -> RunFailedTestsRequested(filter, traceWait, reply)
 
                         let receipt = ctx.EnqueueExclusiveIntent "tests" None request
 

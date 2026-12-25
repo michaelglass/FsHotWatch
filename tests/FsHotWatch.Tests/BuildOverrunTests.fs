@@ -952,3 +952,54 @@ let ``stopDeepestFirst counts an unanswerable liveness probe as still running`` 
 
     test <@ i.Signalled = [ 10 ] @>
     test <@ not i.Exited @>
+
+// ---------------------------------------------------------------------------
+// a build that never left heavy-run's queue (FSHW-190)
+
+let private queuedLines =
+    "heavy-run: worker: dotnet build queued behind gate: check (running 18m), position 2\n\
+     HEAVY_EVENT {\"event\":\"HeldBackByLoad\"}"
+
+[<Fact>]
+let ``a build still queued when its budget ends is reported as never run, not as an overrun`` () =
+    let summary, report =
+        describe
+            whole
+            budget
+            elapsed
+            queuedLines
+            (Some(teardown (Ok tree) (Ok []) KillOutcome.Killed))
+            KillOutcome.Killed
+
+    test <@ summary.StartsWith "never ran: queued for 600.4s" @>
+    test <@ report.StartsWith "Build never ran: queued for 600.4s" @>
+    test <@ not (summary.Contains "overran") && not (report.Contains "overran") @>
+
+[<Fact>]
+let ``only a build that queued and was never admitted never ran`` () =
+    let killed =
+        "heavy-run: worker: dotnet build killed while queued after 1200s, never ran"
+
+    let admitted = "heavy-run: worker: dotnet build admitted after 90s (priority 6)"
+
+    test <@ neverAdmitted queuedLines @>
+    test <@ neverAdmitted killed @>
+    test <@ not (neverAdmitted $"%s{queuedLines}\n%s{admitted}\nCompiling") @>
+    test <@ not (neverAdmitted "Lib.fs(1,1): error FS0001: job queued behind another") @>
+    test <@ not (neverAdmitted "") @>
+
+[<Fact>]
+let ``an exit the build did not choose is no answer; its own exit is one`` () =
+    let after = TimeSpan.FromSeconds 5.0
+
+    let failed code (output: string) =
+        Failed(code, ProcessOutput.Drained output)
+
+    test <@ stoppedFromOutside after (failed 143 "") = Some "terminated by SIGTERM after 5.0s" @>
+    test <@ stoppedFromOutside after (failed 75 queuedLines) = Some "never ran: queued for 5.0s, then stopped" @>
+    // What `dotnet build` printed when it was sent SIGINT (SDK 10.0.404); either line will do.
+    test <@ stoppedFromOutside after (failed 1 "Attempting to cancel the build...") = Some "cancelled after 5.0s" @>
+
+    let toolStopped = "a.proj(1,31): warning MSB5021: Terminating the task executable"
+    test <@ stoppedFromOutside after (failed 1 toolStopped) = Some "cancelled after 5.0s" @>
+    test <@ stoppedFromOutside after (failed 1 "Lib.fs(1,1): error FS0001: Bad type") = None @>

@@ -1019,6 +1019,7 @@ let private stubCoverageCtx
       ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
+      WithholdFromCache = ignore
       RunExclusive = claim
       Processes = None
       RunExclusiveShared = fun _ _ _ _ _ -> failwith "coverage takes no shared lease"
@@ -1562,7 +1563,8 @@ let ``a full-suite run whose named report predates it fails the plugin`` () =
 
         host.EmitTestRunStarted
             { RunId = runId
-              StartedAt = DateTime.UtcNow.AddMinutes -1.0 }
+              StartedAt = DateTime.UtcNow.AddMinutes -1.0
+              Origin = TestRunOrigin.Launched }
 
         host.EmitTestRunCompleted
             { RunId = runId
@@ -1715,7 +1717,8 @@ let private writeRunReport (repoRoot: string) (runId: Guid) (project: string) (f
 let private emitFullRun (host: PluginHost) (runId: Guid) =
     host.EmitTestRunStarted
         { RunId = runId
-          StartedAt = DateTime.UtcNow.AddMinutes -1.0 }
+          StartedAt = DateTime.UtcNow.AddMinutes -1.0
+          Origin = TestRunOrigin.Launched }
 
     host.EmitTestRunCompleted
         { RunId = runId
@@ -1822,6 +1825,98 @@ let ``a full-suite run whose own directory holds no report is unreadable, whatev
         match terminalStatus host with
         | Some(Failed _) -> test <@ host.GetErrorsByPlugin("coverage") |> Map.containsKey configPath @>
         | other -> failwith $"expected Failed, got %A{other}")
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a full-suite run that wrote only some of its reports is red, naming the one it did not write`` () =
+    withTempDir "coverage-run-scoped-partly-missing" (fun root ->
+        let files = [ "A.fs" ]
+        let configPath = Path.Combine(root, "floors.json")
+        File.WriteAllText(configPath, floorsFor files)
+
+        let runId = Guid.NewGuid()
+        writeRunReport root runId "A.Tests" files
+
+        let host = PluginHost.create (Unchecked.defaultof<_>) root
+
+        host.RegisterHandler(
+            CovPlugin.createWith configPath (Judgement.CoverageReports.OfRun(root, [ "A.Tests"; "B.Tests" ]))
+        )
+
+        emitFullRun host runId
+
+        match terminalStatus host with
+        | Some(Failed(reason, _, _)) ->
+            test <@ reason.Contains "not written by this run" @>
+            test <@ reason.Contains "B.Tests.coverage.cobertura.xml" @>
+            test <@ not (reason.Contains "A.Tests.coverage.cobertura.xml") @>
+        | other -> failwith $"expected Failed, got %A{other}")
+
+[<Fact(Timeout = 60000)>]
+let ``a build that completes again on the tree of a green full run leaves that run's coverage verdict standing`` () =
+    // What a suspect re-check does (FSHW-166): its scan completes the build again on an
+    // unchanged tree, no test run is due, and test-prune answers from its cached green. The
+    // replay is announced under a run id of its own, whose directory was never created, and
+    // coverage went red looking for the reports there.
+    withTempDir "coverage-replayed-run" (fun root ->
+        let project = "A.Tests"
+        let files = [ "A.fs" ]
+        let configPath = Path.Combine(root, "floors.json")
+        File.WriteAllText(configPath, floorsFor files)
+        File.WriteAllText(Path.Combine(root, "measured.xml"), fullyCoveredReport files)
+
+        // The "test project": it leaves its coverage report in the run's own directory, the
+        // only one there is, as the real runner does.
+        File.WriteAllText(
+            Path.Combine(root, "run.sh"),
+            $"for dir in .fshw/test-runs/*/; do cp measured.xml \"${{dir}}%s{project}.coverage.cobertura.xml\" || exit 1; done\n"
+        )
+
+        // A repository with no baseline widens its first run, which salts the cache key the
+        // second completion looks up.
+        TestPrunePluginTestSupport.seedBaseline root [ project ]
+
+        let host =
+            PluginHost(
+                Unchecked.defaultof<_>,
+                root,
+                taskCache = (FsHotWatch.TaskCache.InMemoryTaskCache() :> FsHotWatch.TaskCache.ITaskCache)
+            )
+
+        let config =
+            { TestPrunePluginTestSupport.testConfigNamed project with
+                Command = "sh"
+                Args = "run.sh" }
+
+        host.RegisterHandler(CovPlugin.createWith configPath (Judgement.CoverageReports.OfRun(root, [ project ])))
+
+        host.RegisterHandler(
+            FsHotWatch.TestPrune.TestPrunePlugin.create
+                (Path.Combine(root, "tp.db"))
+                root
+                (Some [ config ])
+                None
+                None
+                None
+                None
+                []
+        )
+
+        let coverageChecks () = host.GetHistory("coverage").Length
+
+        host.EmitBuildCompleted BuildSucceeded
+        test <@ waitUntilTrue (fun () -> coverageChecks () = 1 && not (host.AnyPluginBusy())) 30000 @>
+
+        match host.GetStatus "coverage" with
+        | Some(Completed _) -> ()
+        | other -> failwith $"expected the full run's coverage to pass, got %A{other}"
+
+        host.EmitBuildCompleted BuildSucceeded
+        test <@ waitForCachedReplay host "test-prune" 30000 @>
+        test <@ waitUntilTrue (fun () -> coverageChecks () = 2 && not (host.AnyPluginBusy())) 30000 @>
+
+        match host.GetStatus "coverage" with
+        | Some(Completed _) -> test <@ host.GetErrorsByPlugin "coverage" |> Map.isEmpty @>
+        | other -> failwith $"expected the full run's coverage verdict to stand, got %A{other}")
 
 // ---------------------------------------------------------------------------
 // Several floor sets (AUTOMATION-1642). This repository grades three floors files,

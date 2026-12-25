@@ -987,7 +987,9 @@ let internal tracesForIn
 
                     ctx.Post(IndexFoldProbe folded)
                     folded.Task
-              Bound = TraceRun.indexFoldBound } })
+              Bound = TraceRun.indexFoldBound }
+          // A run a client waits on by its own clock says so (`commandForceRunWith`).
+          EndWait = UntilStored })
 
 /// The test-evidence plan of a run about to launch `configs`: every project the model
 /// can key, and a lookup for each one `launching` admits that has no outstanding
@@ -1149,6 +1151,7 @@ type internal ForceRunner =
         -> TestMode
         -> TestConfig list
         -> string option
+        -> TraceWait
         -> Tasks.TaskCompletionSource<string>
         -> Async<TestPruneMsg>
 
@@ -1158,10 +1161,11 @@ let internal requestTestRunWith
     (state: TestPruneState)
     configs
     filter
+    traceWait
     reply
     =
     let workOf runCtx =
-        PluginWork.cooperativeSafe (commandForceRun runCtx state.Mode configs filter reply)
+        PluginWork.cooperativeSafe (commandForceRun runCtx state.Mode configs filter traceWait reply)
 
     match runTestHostExclusive ctx Set.empty (Some reply) workOf with
     | Claimed ->
@@ -1184,7 +1188,7 @@ let internal requestTestRunWith
         // the IPC command bounds its own wait on `reply`.
         ctx.Log "  ↳ queued run-tests force-run (tests already running)"
 
-        ctx.EnqueueExclusiveIntent "tests" None (RunTestsRequested(configs, filter, reply))
+        ctx.EnqueueExclusiveIntent "tests" None (RunTestsRequested(configs, filter, traceWait, reply))
         |> ignore
 
         state

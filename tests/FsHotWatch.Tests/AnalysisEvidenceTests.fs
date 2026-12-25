@@ -97,6 +97,7 @@ let private analysisContext root generation : PluginCtx<TestPruneMsg> =
       ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
+      WithholdFromCache = ignore
       RunExclusive = fun _ _ -> Claimed
       Processes = None
       RunExclusiveShared = fun _ _ _ _ _ -> SharedClaimed
