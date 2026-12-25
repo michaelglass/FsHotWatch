@@ -197,6 +197,10 @@ let internal exampleAnalyzerPath =
 let private conventionRulesPath =
     lazy (buildAnalyzerProject "FsHotWatch.Rules" (Path.Combine(findRepoRoot (), "analyzers/FsHotWatch.Rules")))
 
+/// FSHW-WALK-001, its own assembly so `.fshw.json` can scope it apart from the house rules.
+let private walkRulesPath =
+    lazy (buildAnalyzerProject "FsHotWatch.Walk" (Path.Combine(findRepoRoot (), "analyzers/FsHotWatch.Walk")))
+
 /// FSHW-WALL-001, its own assembly so `.fshw.json` can scope it apart from the house rules.
 let private wallClockRulesPath =
     lazy (buildAnalyzerProject "FsHotWatch.WallClock" (Path.Combine(findRepoRoot (), "analyzers/FsHotWatch.WallClock")))
@@ -3664,7 +3668,7 @@ let ``FSHW-TIME-001 stays silent on timing taken from the runtime`` () =
 // ---------------------------------------------------------------------------
 
 let private walkFindings (source: string) =
-    runRulesOn source
+    runAnalyzersOnFile walkRulesPath.Value "Temp.fs" source
     |> List.filter (fun e -> e.Message.Contains "Unguarded recursive directory walk")
 
 [<Fact(Timeout = 60000)>]

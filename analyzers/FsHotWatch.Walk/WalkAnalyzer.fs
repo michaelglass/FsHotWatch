@@ -273,8 +273,8 @@ let unguardedWalkAnalyzer: Analyzer<CliContext> =
                          `let rec` over `GetDirectories`/`EnumerateDirectories` does the same unless it checks for reparse points itself. \
                          `.devenv/profile -> /nix/store` sits one hop off the repository root, and its ncurses `include/{ncurses,ncursesw} -> .` \
                          self-loops double the path count per level: such a walk never terminates. Use FsHotWatch.SafeWalk \
-                         (`bestEffortFilePaths`, `walk`, `enumerateEntriesPruning`, or `subdirectories` for one level) — it never enters a \
-                         symlinked directory and is depth-capped. A genuine exception states its reason: \
+                         (`bestEffortFilePaths`, `walk`, `enumerateEntriesPruning`, or `subdirectories` for one level), or in TestPrune's code \
+                         TestPrune.SafeWalk (`enumerateFiles`, `enumerateEntries`): neither enters a symlinked directory, and both are depth-capped. A genuine exception states its reason: \
                          `// FSHW-WALK-001 ok: <reason>` on this line or the comment block above it."
                       Code = "FSHW-WALK-001"
                       Severity = Severity.Error

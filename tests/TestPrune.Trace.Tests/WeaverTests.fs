@@ -23,10 +23,7 @@ let copyFixture (sourceDir: string) =
 
     Directory.CreateDirectory dir |> ignore
 
-    for f in Directory.GetFiles(sourceDir, "*", SearchOption.AllDirectories) do
-        let dst = Path.Combine(dir, Path.GetRelativePath(sourceDir, f))
-        Directory.CreateDirectory(Path.GetDirectoryName dst) |> ignore
-        File.Copy(f, dst)
+    FileCensus.copyTree sourceDir dir
 
     dir
 

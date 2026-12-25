@@ -286,7 +286,7 @@ let ``the file census names the reading tests, those that break outside the repo
         // The outside run's dumps outlive its temp directory, for a run directory kept to inspect.
         let keptDumps = Path.Combine(req.RunDir, "file-census", "outside", "traces")
 
-        test <@ Directory.GetFiles(keptDumps, "*.ndjson", SearchOption.AllDirectories).Length > 0 @>
+        test <@ not (List.isEmpty (TestPrune.SafeWalk.enumerateFiles "*.ndjson" keptDumps)) @>
 
         test
             <@

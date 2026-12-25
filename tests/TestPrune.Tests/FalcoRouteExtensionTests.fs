@@ -444,9 +444,7 @@ module ``debug db roundtrip`` =
             // Verify the file exists at the expected location
             let expectedDir = Path.Combine(tempDir, "tests/IntTests")
 
-            let files =
-                Directory.GetFiles(expectedDir, "*.fs", SearchOption.AllDirectories)
-                |> Array.toList
+            let files = TestPrune.SafeWalk.enumerateFiles "*.fs" expectedDir
 
             test <@ files.Length = 1 @>
 

@@ -2422,13 +2422,12 @@ module ``Example solution integration`` =
     let private exampleSource () =
         Path.Combine(findRepoRootFromAssembly (), "examples", "SampleSolution")
 
-    /// Copy the example solution to a unique temp directory so tests can run in parallel.
+    /// Copy the example solution's sources to a unique temp directory so tests can run in parallel.
     let private copyDir (sourceDir: string) (destDir: string) =
-        for dirPath in Directory.GetDirectories(sourceDir, "*", SearchOption.AllDirectories) do
-            Directory.CreateDirectory(dirPath.Replace(sourceDir, destDir)) |> ignore
-
-        for filePath in Directory.GetFiles(sourceDir, "*.*", SearchOption.AllDirectories) do
-            File.Copy(filePath, filePath.Replace(sourceDir, destDir), true)
+        for filePath in TestPrune.SafeWalk.enumerateFiles "*" sourceDir do
+            let copy = filePath.Replace(sourceDir, destDir)
+            Directory.CreateDirectory(Path.GetDirectoryName copy) |> ignore
+            File.Copy(filePath, copy, true)
 
     let private withExampleCopy (f: string -> unit) =
         let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-example"

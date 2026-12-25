@@ -284,17 +284,27 @@ let private effectsOf (req: IngestRequest) (versions: Map<string, string>) : Eff
 
     effects, unmapped, probed
 
-/// The hash of a directory's entries (paths relative to it, '/'-separated, sorted), or
-/// "absent" when it does not exist.
-let private listingHash (dir: string) (option: SearchOption) =
+/// The hash of the entries `list` finds in a directory (paths relative to it,
+/// '/'-separated, sorted), or "absent" when it does not exist.
+let private listingHash (list: string -> string list) (dir: string) =
     if Directory.Exists dir then
-        Directory.GetFileSystemEntries(dir, "*", option)
+        list dir
         |> Seq.map (fun e -> Path.GetRelativePath(dir, e).Replace('\\', '/'))
         |> Seq.sort
         |> String.concat "\n"
         |> sha256Text
     else
         "absent"
+
+/// The hash of a directory's own entries.
+let private ownEntriesHash: string -> string =
+    listingHash (Directory.GetFileSystemEntries >> List.ofArray)
+
+/// The hash of a directory's whole tree, as `SafeWalk` walks it: a directory it does not
+/// enter (`.git`, `node_modules`, `bin`, `obj`, a symlinked one) counts as an entry, and
+/// what lies under that directory does not. `TraceSelect` claims no file there either.
+let private treeHash: string -> string =
+    listingHash TestPrune.SafeWalk.enumerateEntries
 
 /// A path's permissions as `metaHash` hashes them: the read-only and hidden attributes when
 /// `isWindows`, else the Unix file mode. The attributes read works on every OS, so both
@@ -318,7 +328,7 @@ let metaHash (path: string) : string =
     if File.Exists path then
         sha256Text (hex (SHA256.HashData(File.ReadAllBytes path)) + "|" + permissions ())
     elif Directory.Exists path then
-        sha256Text (listingHash path SearchOption.TopDirectoryOnly + "|" + permissions ())
+        sha256Text (ownEntriesHash path + "|" + permissions ())
     else
         "absent"
 
@@ -374,10 +384,10 @@ let currentInputHash (root: string) (kind: string, rel: string) : string option 
     match kind with
     | "read" -> Some(Fingerprint.hashFile root rel)
     | "exists" -> Some(if Path.Exists p then "present" else "absent")
-    | "list" -> Some(listingHash p SearchOption.TopDirectoryOnly)
-    // Every entry of the tree, whatever pattern the listing used: an entry added or
-    // removed at any depth changes the hash.
-    | "list-deep" -> Some(listingHash p SearchOption.AllDirectories)
+    | "list" -> Some(ownEntriesHash p)
+    // Every entry of the tree `treeHash` walks, whatever pattern the listing used: one
+    // added or removed at any depth changes the hash.
+    | "list-deep" -> Some(treeHash p)
     | "meta" -> Some(metaHash p)
     | "types" -> Some(typeSetHash p)
     | _ -> None

@@ -332,6 +332,8 @@ let ``every file shim notes its input and does what the original does`` () =
             // A listing that recurses is its own kind: its input is the whole tree.
             test
                 <@
+                    // FSHW-WALK-001 ok: the recursing shim is what is tested, on an empty
+                    // directory this test made.
                     Io.Directory_GetFiles(scratch, "*", SearchOption.AllDirectories)
                     |> Array.isEmpty
                 @>
@@ -366,7 +368,12 @@ let ``every overload shim notes its input and does what the original does`` () =
     state.EnterScope "T:overloads"
     let ct = CancellationToken.None
     let options = EnumerationOptions()
-    let deep = EnumerationOptions(RecurseSubdirectories = true)
+
+    let deep =
+        // FSHW-WALK-001 ok: the recursing shim is what is tested, and skipping reparse points
+        // keeps the walk out of every symlinked directory.
+        EnumerationOptions(RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint)
+
     let srcDir = Path.Combine(root, "src")
     let di = DirectoryInfo srcDir
 

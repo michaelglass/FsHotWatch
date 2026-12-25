@@ -19,7 +19,6 @@
   <ItemGroup>
     <Compile Include="TestSource.fs" />
     <Compile Include="ConventionAnalyzers.fs" />
-    <Compile Include="WalkAnalyzer.fs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="FSharp.Core" />

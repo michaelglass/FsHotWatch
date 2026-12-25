@@ -9,6 +9,10 @@
 - feat: `IngestSummary.Steps` says how long each step of an ingestion took (`IngestStep`, `ingestStepName`).
 - fix!: `TraceIngest.detectUnstable`, which compared one test, is replaced by `TraceIngest.unstableSymbols`, which
   compares all the tests of a run and finds the same symbols; `IngestSummary` has the new field `Steps`.
+- fix: hashing a `list-deep` input no longer follows directory symlinks, which on a symlink loop never ended, nor
+  enters `.git`, `node_modules`, `bin`, `obj` and the other directories `SafeWalk` excludes. A changed file under such a
+  directory is no longer claimed by the listing, so the static file rules decide for it. A trace whose listing covers
+  such a directory is reselected once (FSHW-165).
 
 ## 0.11.4 - 2026-12-25
 
