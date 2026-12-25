@@ -116,7 +116,8 @@ let private finished (repoRoot: string) (report: string option) (result: TestRes
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId

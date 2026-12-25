@@ -88,6 +88,7 @@ let private fixture (beforeRun: (string -> unit) option) =
           ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> Claimed
           Processes = None
           RunExclusiveShared =

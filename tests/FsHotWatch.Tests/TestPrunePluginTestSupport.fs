@@ -398,6 +398,7 @@ let makeTestPruneRecordingCtx () =
           ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun _ -> ()
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed
           Processes = None
           RunExclusiveShared = fun _ _ _ _ _ -> FsHotWatch.PluginFramework.SharedClaimed

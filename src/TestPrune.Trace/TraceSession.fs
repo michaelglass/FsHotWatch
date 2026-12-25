@@ -121,9 +121,10 @@ let prepareProjectWith
 let prepareProject (req: PrepareRequest) : Result<TraceLaunch, string> =
     prepareProjectWith Launch.direct CancellationToken.None req
 
-/// Store the traces of a finished run. `repoRoot` is the root the joiner resolves PDB
-/// documents against (the repository root in production). Never throws.
-let ingestProject
+/// `ingestProject`, storing nothing more once `ct` is cancelled (`TraceIngest.ingestWith`):
+/// it then raises `OperationCanceledException`, the one exception it lets through.
+let ingestProjectWith
+    (ct: CancellationToken)
     (store: TraceStore.Store)
     (repoRoot: string)
     (launch: TraceLaunch)
@@ -131,7 +132,8 @@ let ingestProject
     : Result<TraceIngest.IngestSummary, string> =
     try
         Ok(
-            TraceIngest.ingest
+            TraceIngest.ingestWith
+                ct
                 store
                 { RunId = c.RunId
                   TestProject = launch.TestProject
@@ -148,8 +150,19 @@ let ingestProject
                   FingerprintEnv = c.FingerprintEnv
                   RecordedAt = DateTimeOffset.UtcNow }
         )
-    with ex ->
-        Error $"trace ingestion failed: %s{ex.Message}"
+    with
+    | :? OperationCanceledException when ct.IsCancellationRequested -> reraise ()
+    | ex -> Error $"trace ingestion failed: %s{ex.Message}"
+
+/// Store the traces of a finished run. `repoRoot` is the root the joiner resolves PDB
+/// documents against (the repository root in production). Never throws.
+let ingestProject
+    (store: TraceStore.Store)
+    (repoRoot: string)
+    (launch: TraceLaunch)
+    (c: Completion)
+    : Result<TraceIngest.IngestSummary, string> =
+    ingestProjectWith CancellationToken.None store repoRoot launch c
 
 /// Store a project the host could not trace (a `prepareProject` error) as a refused run,
 /// so its absence of traces is explained rather than silent.

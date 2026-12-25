@@ -180,21 +180,25 @@ let internal formatStandingResultsJson
 let internal DefaultRunTestsWaitMs = 600_000
 
 /// Read the `waitSec` slot-wait budget (seconds) from a `run-tests` argument
-/// JSON object and convert it to milliseconds, falling back to `fallbackMs` when
-/// the argument is absent, unparseable, or lacks a numeric `waitSec` field. Pure
-/// so the wait budget is unit-testable without round-tripping the IPC command.
-let internal parseRunTestsWaitMs (argStr: string) (fallbackMs: int) : int =
+/// JSON object and convert it to milliseconds: `None` when the argument is absent,
+/// unparseable, or lacks a positive numeric `waitSec` field. Pure so the wait budget is
+/// unit-testable without round-tripping the IPC command.
+let internal statedRunTestsWaitMs (argStr: string) : int option =
     try
         use doc = JsonDocument.Parse(argStr)
 
         match doc.RootElement.TryGetProperty("waitSec") with
         | true, v when v.ValueKind = JsonValueKind.Number ->
             match v.TryGetInt32() with
-            | true, secs when secs > 0 -> secs * 1000
-            | _ -> fallbackMs
-        | _ -> fallbackMs
+            | true, secs when secs > 0 -> Some(secs * 1000)
+            | _ -> None
+        | _ -> None
     with _ ->
-        fallbackMs
+        None
+
+/// `statedRunTestsWaitMs`, or `fallbackMs` when the argument states no wait.
+let internal parseRunTestsWaitMs (argStr: string) (fallbackMs: int) : int =
+    statedRunTestsWaitMs argStr |> Option.defaultValue fallbackMs
 
 /// Every configured test project, each with an EMPTY affected-class list — which
 /// `buildFilterArgs` reads as "no filter, run this project in full". This is the

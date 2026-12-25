@@ -2069,7 +2069,8 @@ let ``the TestsFinished WRITE is not gated on session evidence`` () =
         Custom(
             TestsFinished(
                 { RunId = Guid.NewGuid()
-                  StartedAt = DateTime.UtcNow },
+                  StartedAt = DateTime.UtcNow
+                  Origin = TestRunOrigin.Launched },
                 { RunId = Guid.NewGuid()
                   TotalElapsed = TimeSpan.Zero
                   Outcome = Normal

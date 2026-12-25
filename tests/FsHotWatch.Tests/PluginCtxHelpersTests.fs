@@ -37,6 +37,7 @@ let private makeRecordingCtx () =
           ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun r -> calls.Add(sprintf "Timeout %s" r)
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed
           Processes = None
           RunExclusiveShared = fun _ _ _ _ _ -> FsHotWatch.PluginFramework.SharedClaimed
