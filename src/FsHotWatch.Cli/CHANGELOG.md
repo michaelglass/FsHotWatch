@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: `fshw stop` says that output may be incomplete only when it stopped a running plugin (FSHW-172).
+
 ## 0.14.0-alpha.174 - 2026-12-25
 
 - fix: a `check --run-once` or `confirm --run-once` whose wait for the plugins times out exits 2, and its message and

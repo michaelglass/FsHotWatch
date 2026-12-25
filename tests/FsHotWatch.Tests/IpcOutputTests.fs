@@ -1407,6 +1407,7 @@ let ``a check whose daemon stops for memory is told so, and is neither green nor
                 { At = System.DateTime.UtcNow
                   Pid = 18328
                   InFlight = [ "scan" ]
+                  Plugins = FsHotWatch.Interruption.NoneRunning
                   Cause = FsHotWatch.Interruption.Stopped stoppedForMemory }
 
             raise (System.IO.IOException "pipe is broken")

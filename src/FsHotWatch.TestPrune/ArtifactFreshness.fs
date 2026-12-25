@@ -122,6 +122,8 @@ let private excludedDirs = SafeWalk.SourceExcludedDirs
 /// One-line human phrasing of a stale verdict, naming the offending file pair.
 let describe (stale: StaleInput) : string =
     match stale with
+    | AssemblyOlderThanSource(project, _, _, assemblyMtime) when Interruption.wasLeftIncomplete assemblyMtime ->
+        $"%s{project} may have been left incomplete when a daemon was stopped while it ran a build — no build has replaced it since"
     | AssemblyOlderThanSource(project, source, sourceMtime, assemblyMtime) ->
         sprintf
             "%s was compiled at %O but its source %s was edited at %O — the build has not run since the edit"
