@@ -65,6 +65,7 @@ let private recordWith (analyses: Map<string, TestBaseline.RowAnalysis>) : TestB
       FullKeys = Map.empty
       KnownInputs = Map.empty
       FiledAt = DateTimeOffset.MinValue
+      RuntimeCoverage = Map.empty
       CompileModel = Map.empty }
 
 /// File `path`'s analysis as `project`'s check in checkout `root` would have, under
@@ -290,6 +291,7 @@ let ``a test-baseline record filed by checkout A resolves in checkout B through 
                 (fun () -> Map.ofList [ "TA", Ok (fullKeyOf "TA").Value.Text ])
                 (fun () -> [])
                 (fun () -> identities)
+                (fun () -> Map.empty)
                 producer
                 facts
         with

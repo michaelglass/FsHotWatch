@@ -162,6 +162,13 @@ type RuntimeCoverageAvailability =
     | Missing
     | Stale of observedAt: System.DateTimeOffset
 
+/// One test project's complete runtime-coverage baseline: every source file its tests
+/// reached, the run whose full receipt it is, and when that receipt was ingested.
+type RuntimeCoverageBaseline =
+    { RunId: string
+      ObservedAt: System.DateTimeOffset
+      SourceFiles: Set<string> }
+
 type SelectionReason =
     | SymbolChanged of symbolName: string * change: ChangeKind
     | MultipleChanges of symbolNames: string list

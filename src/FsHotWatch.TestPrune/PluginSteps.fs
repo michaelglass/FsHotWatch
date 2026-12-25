@@ -797,6 +797,7 @@ let private boxBaselineIn
     (repoRoot: string)
     (dbPath: string)
     (write: AnalysisResult list -> (string * string) list -> unit)
+    (adoptCoverage: Map<string, RuntimeCoverageBaseline> -> unit)
     (projectsOf: string -> string list)
     (judge: BoxBaseline.Judge)
     (coldScan: ColdScan)
@@ -822,6 +823,7 @@ let private boxBaselineIn
                       ProjectsOf = projectsOf
                       DbPath = dbPath
                       Write = write
+                      AdoptCoverage = adoptCoverage
                       Judge = judge wiring store
                       Log = Logging.info "test-prune" }
                     tree
@@ -837,6 +839,7 @@ let internal restartBaselineForIn
     (repoRoot: string)
     (dbPath: string)
     (write: AnalysisResult list -> (string * string) list -> unit)
+    (adoptCoverage: Map<string, RuntimeCoverageBaseline> -> unit)
     (projectsOf: string -> string list)
     (judge: BoxBaseline.Judge)
     (coldScan: ColdScan)
@@ -852,7 +855,7 @@ let internal restartBaselineForIn
         | Ok baseline -> Ok(RestartBaseline.OwnBaseline baseline)
         | Error OwnMiss.Unmoved -> Error unmovedText
         | Error(OwnMiss.NoOwnBaseline why) ->
-            boxBaselineIn evidence repoRoot dbPath write projectsOf judge coldScan
+            boxBaselineIn evidence repoRoot dbPath write adoptCoverage projectsOf judge coldScan
             |> Result.map RestartBaseline.BoxBaseline
             |> Result.mapError (fun box -> $"%s{why}; box baseline: %s{box}")
 
@@ -910,7 +913,8 @@ let internal projectsOfIn (repoRoot: string) (graph: ProjectGraphAccessor) (path
 /// File the shadow `test-baseline` record a completion may earn (AUTOMATION-1587 step 2) and
 /// log one line saying whether it did, and if not, which conditions refused it. The K_P keys
 /// are those `test-scope` reports, with why a project has none (`currentOutcomeKeyResultsIn`), and the per-file analysis
-/// identities are the index's `file_keys`. Each analysable file is pinned to its analysis record
+/// identities are the index's `file_keys`, its runtime coverage each project's complete
+/// baseline there. Each analysable file is pinned to its analysis record
 /// through the projects the graph compiles it in (`projectsOfIn`). Never fails the completion: a baseline that
 /// cannot be written is logged as `not-filed`.
 let internal fileBaselineIn
@@ -919,6 +923,7 @@ let internal fileBaselineIn
     (currentOutcomeKeys: ProjectGraphAccessor -> Map<string, Result<string, string>>)
     (currentContentInputs: ProjectGraphAccessor -> (string * string) list)
     (fileKeys: unit -> Map<string, string>)
+    (runtimeCoverage: unit -> Map<string, RuntimeCoverageBaseline>)
     (ctx: PluginCtx<TestPruneMsg>)
     (facts: TestBaseline.Facts)
     : unit =
@@ -941,6 +946,7 @@ let internal fileBaselineIn
                 (fun () -> currentOutcomeKeys ctx.ProjectGraph)
                 (fun () -> currentContentInputs ctx.ProjectGraph)
                 fileKeys
+                runtimeCoverage
                 producer
                 facts
         with ex ->

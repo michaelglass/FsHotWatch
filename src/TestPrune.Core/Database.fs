@@ -2,6 +2,7 @@ module TestPrune.Database
 
 open System
 open System.Collections.Generic
+open System.Globalization
 open System.IO
 open System.Text.Json
 open Microsoft.Data.Sqlite
@@ -2291,6 +2292,97 @@ type Database internal (dbPath: string, policy: Domain.WalkPolicy, busyTimeout: 
 
         use reader = cmd.ExecuteReader()
         readAll reader (fun row -> row.GetString(0), row.GetString(1))
+
+    /// Every project's complete runtime-coverage baseline, read in one snapshot: what
+    /// `AdoptRuntimeCoverage` gives another index. A project with positive rows from
+    /// partial runs only has no complete baseline and is not named.
+    member _.GetCompleteRuntimeCoverage() : Map<string, Domain.RuntimeCoverageBaseline> =
+        use conn = openConnection dbPath
+        use snapshot = conn.BeginTransaction(deferred = true)
+
+        let filesByProject =
+            use cmd = conn.CreateCommand()
+            cmd.Transaction <- snapshot
+            cmd.CommandText <- "SELECT test_project, source_file FROM runtime_coverage"
+            use reader = cmd.ExecuteReader()
+
+            readAll reader (fun row -> row.GetString(0), row.GetString(1))
+            |> List.groupBy fst
+            |> List.map (fun (project, edges) -> project, edges |> List.map snd |> Set.ofList)
+            |> Map.ofList
+
+        use cmd = conn.CreateCommand()
+        cmd.Transaction <- snapshot
+        cmd.CommandText <- "SELECT test_project, run_id, observed_at FROM runtime_coverage_baselines"
+        use reader = cmd.ExecuteReader()
+
+        readAll reader (fun row ->
+            let project = row.GetString(0)
+
+            project,
+            ({ RunId = row.GetString(1)
+               ObservedAt = DateTimeOffset.Parse(row.GetString(2), CultureInfo.InvariantCulture)
+               // A complete run may honestly reach no source file: a baseline with no rows.
+               SourceFiles = filesByProject |> Map.tryFind project |> Option.defaultValue Set.empty }
+            : Domain.RuntimeCoverageBaseline))
+        |> Map.ofList
+
+    /// Take another index's complete runtime-coverage baselines, each with the time it was
+    /// observed there, so it goes stale when it would have there. A project whose own
+    /// baseline here is at least as new keeps it. Rows this index already holds for a
+    /// project that adopts stay: an extra edge only widens selection. One transaction.
+    member _.AdoptRuntimeCoverage(baselines: Map<string, Domain.RuntimeCoverageBaseline>) : unit =
+        writing (fun () ->
+            use conn = openConnection dbPath
+            use txn = conn.BeginTransaction()
+
+            let ownObservedAt =
+                use cmd = conn.CreateCommand()
+                cmd.Transaction <- txn
+                cmd.CommandText <- "SELECT test_project, observed_at FROM runtime_coverage_baselines"
+                use reader = cmd.ExecuteReader()
+
+                readAll reader (fun row ->
+                    row.GetString(0), DateTimeOffset.Parse(row.GetString(1), CultureInfo.InvariantCulture))
+                |> Map.ofList
+
+            use edgeCmd = conn.CreateCommand()
+            edgeCmd.Transaction <- txn
+
+            edgeCmd.CommandText <-
+                "INSERT OR IGNORE INTO runtime_coverage (test_project, source_file) VALUES (@project, @file)"
+
+            let edgeProject = edgeCmd.Parameters.Add("@project", SqliteType.Text)
+            let edgeFile = edgeCmd.Parameters.Add("@file", SqliteType.Text)
+
+            use baselineCmd = conn.CreateCommand()
+            baselineCmd.Transaction <- txn
+
+            baselineCmd.CommandText <-
+                "INSERT OR REPLACE INTO runtime_coverage_baselines (test_project, run_id, observed_at) VALUES (@project, @run, @observedAt)"
+
+            let baselineProject = baselineCmd.Parameters.Add("@project", SqliteType.Text)
+            let run = baselineCmd.Parameters.Add("@run", SqliteType.Text)
+            let observedAt = baselineCmd.Parameters.Add("@observedAt", SqliteType.Text)
+
+            for KeyValue(project, baseline) in baselines do
+                let ownIsAsNew =
+                    ownObservedAt
+                    |> Map.tryFind project
+                    |> Option.exists (fun own -> own >= baseline.ObservedAt)
+
+                if not ownIsAsNew then
+                    for file in baseline.SourceFiles do
+                        edgeProject.Value <- project
+                        edgeFile.Value <- file
+                        edgeCmd.ExecuteNonQuery() |> ignore
+
+                    baselineProject.Value <- project
+                    run.Value <- baseline.RunId
+                    observedAt.Value <- baseline.ObservedAt.ToString("O", CultureInfo.InvariantCulture)
+                    baselineCmd.ExecuteNonQuery() |> ignore
+
+            txn.Commit())
 
     /// Expected projects whose last complete coverage baseline is absent or older
     /// than the caller's freshness boundary. Callers widen those projects rather

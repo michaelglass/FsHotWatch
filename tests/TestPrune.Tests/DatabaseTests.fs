@@ -2571,6 +2571,62 @@ module ``Unqualified symbol names are rejected`` =
 
             test <@ (db.GetAllSymbolNames()).Count = 7 @>)
 
+/// One index's complete runtime coverage given to another (AUTOMATION-2329).
+module ``Runtime coverage adopted from another index`` =
+
+    let private baseline (run: string) (observedAt: DateTimeOffset) (files: string list) : RuntimeCoverageBaseline =
+        { RunId = run
+          ObservedAt = observedAt
+          SourceFiles = Set.ofList files }
+
+    let private anHourAgo = DateTimeOffset.UtcNow.AddHours -1.0
+
+    [<Fact>]
+    let ``a complete baseline is read back whole, and partial rows alone are none`` () =
+        withDb (fun db ->
+            db.ReplaceRuntimeCoverage("A.Tests", "run-1", [ "src/Lib.fs"; "src/B.fs" ])
+            db.ReplaceRuntimeCoverage("Empty.Tests", "run-1", Seq.empty)
+            db.MergeRuntimeCoverage("Partial.Tests", [ "src/Lib.fs" ])
+
+            let files =
+                db.GetCompleteRuntimeCoverage() |> Map.map (fun _ b -> b.RunId, b.SourceFiles)
+
+            test
+                <@
+                    files = Map.ofList
+                        [ "A.Tests", ("run-1", set [ "src/Lib.fs"; "src/B.fs" ])
+                          "Empty.Tests", ("run-1", Set.empty) ]
+                @>)
+
+    [<Fact>]
+    let ``an adopted baseline keeps the run and time it was observed with`` () =
+        withDb (fun db ->
+            let given = Map.ofList [ "A.Tests", baseline "run-1" anHourAgo [ "src/Lib.fs" ] ]
+            db.AdoptRuntimeCoverage given
+            test <@ db.GetCompleteRuntimeCoverage() = given @>)
+
+    [<Fact>]
+    let ``a project's own newer baseline is kept, and an older one is extended`` () =
+        withDb (fun db ->
+            let own =
+                Map.ofList
+                    [ "Newer.Tests", baseline "own" anHourAgo [ "src/Own.fs" ]
+                      "Older.Tests", baseline "own" (anHourAgo.AddDays -1.0) [ "src/Own.fs" ] ]
+
+            db.AdoptRuntimeCoverage own
+
+            let given = baseline "box" (anHourAgo.AddHours -1.0) [ "src/Box.fs" ]
+            db.AdoptRuntimeCoverage(Map.ofList [ "Newer.Tests", given; "Older.Tests", given ])
+
+            test
+                <@
+                    db.GetCompleteRuntimeCoverage() = Map.ofList
+                        [ "Newer.Tests", own["Newer.Tests"]
+                          "Older.Tests",
+                          { given with
+                              SourceFiles = set [ "src/Own.fs"; "src/Box.fs" ] } ]
+                @>)
+
 /// The runtime-coverage writers take a sequence of files; an empty one is a run that
 /// executed nothing, and each writer has one meaning for it.
 module ``Runtime coverage with empty inputs`` =
