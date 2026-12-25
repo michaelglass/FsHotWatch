@@ -9,8 +9,17 @@ open Xunit
 open Swensen.Unquote
 open FsHotWatch.Events
 open FsHotWatch.Watcher
+open FsHotWatch.Tests.FakeClock
 open FsHotWatch.Tests.FileEventControl
 open FsHotWatch.Tests.TestHelpers
+
+/// Time that only a pause moves, by exactly its length. A wait then looks for its event as often as
+/// its pace allows, however late this machine would wake it (FSHW-189).
+let private pausedTime () : Time =
+    let clock = ManualClock()
+
+    { AwakeNow = clock.AwakeNow
+      Pause = clock.Advance }
 
 /// The steps of `defaultPace`, in milliseconds instead of seconds.
 let private quick =
@@ -41,7 +50,7 @@ let ``an event that comes at once opens no control`` () =
     let mutable written = 0
 
     let ending =
-        awaitWith quick neverOpened (fun _ -> written <- written + 1) (fun () -> written > 0) budget
+        awaitWith (pausedTime ()) quick neverOpened (fun _ -> written <- written + 1) (fun () -> written > 0) budget
 
     test <@ ending = Ending.Came @>
 
@@ -49,7 +58,7 @@ let ``an event that comes at once opens no control`` () =
 let ``no event and a silent control is the machine's silence, with the figures`` () =
     let control = new FakeControl(fun () -> false)
 
-    match awaitWith quick (opening control) ignore (fun () -> false) budget with
+    match awaitWith (pausedTime ()) quick (opening control) ignore (fun () -> false) budget with
     | Ending.MachineSilent silence ->
         test <@ silence.ControlWrites = control.Writes && control.Writes > 0 @>
         test <@ silence.Waited >= budget && silence.ControlWaited >= quick.Silence @>
@@ -60,12 +69,15 @@ let ``no event and a silent control is the machine's silence, with the figures``
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``no event though the control was served is the watcher's loss`` () =
     use control = new FakeControl(fun () -> true)
-    test <@ awaitWith quick (opening control) ignore (fun () -> false) budget = Ending.TimedOut @>
+    test <@ awaitWith (pausedTime ()) quick (opening control) ignore (fun () -> false) budget = Ending.TimedOut @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a budget shorter than the control needs still asks it`` () =
     use control = new FakeControl(fun () -> true)
-    test <@ awaitWith quick (opening control) ignore (fun () -> false) TimeSpan.Zero = Ending.TimedOut @>
+
+    test
+        <@ awaitWith (pausedTime ()) quick (opening control) ignore (fun () -> false) TimeSpan.Zero = Ending.TimedOut @>
+
     test <@ control.Writes > 0 @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
@@ -85,11 +97,11 @@ let ``an event that comes just after the control was served still counts`` () =
 
         asks > 2
 
-    test <@ awaitWith quick (opening control) ignore came TimeSpan.Zero = Ending.Came @>
+    test <@ awaitWith (pausedTime ()) quick (opening control) ignore came TimeSpan.Zero = Ending.Came @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a platform without a control never excuses a missing event`` () =
-    test <@ awaitWith quick None ignore (fun () -> false) budget = Ending.TimedOut @>
+    test <@ awaitWith (pausedTime ()) quick None ignore (fun () -> false) budget = Ending.TimedOut @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``only the machine's silence skips a test`` () =

@@ -127,6 +127,14 @@ let ``a table whose tools cannot run says why, and lsof naming no peer is an err
 let ``terminate stops nothing when nothing it is given is alive`` () =
     test <@ Leftovers.terminate Leftovers.current [] = Leftovers.Termination.Stopped 0 @>
 
+/// Time that only a pause moves, by exactly its length. `terminateWith` then looks at a process as
+/// often as its grace allows, however late this machine would wake it (FSHW-189).
+let private pausedTime () : Leftovers.Time =
+    let mutable now = TimeSpan.Zero
+
+    { AwakeNow = fun () -> now
+      Pause = fun by -> now <- now + by }
+
 /// A process as `terminateWith` reaches it: it ignores TERM, and KILL takes effect only after
 /// `checksToDie` more checks of whether it runs, as a kernel finishes a kill (and a reaper
 /// collects it) some time after the signal is sent.
@@ -157,7 +165,7 @@ type private DyingProcess(pid: int, checksToDie: int) =
 [<Fact>]
 let ``terminate returns only once a killed process is gone`` () =
     let dying = DyingProcess(4242, 3)
-    test <@ Leftovers.terminateWith dying.Signals [ 4242 ] = Leftovers.Termination.Stopped 1 @>
+    test <@ Leftovers.terminateWith (pausedTime ()) dying.Signals [ 4242 ] = Leftovers.Termination.Stopped 1 @>
     test <@ not dying.Running @>
 
 [<Fact>]
@@ -172,7 +180,8 @@ let ``a process still running after KILL and its grace is reported as a survivor
                 unkillable.Signals.Send p signal
                 other.Signals.Send p signal }
 
-    test <@ Leftovers.terminateWith signals [ 4242; 4343 ] = Leftovers.Termination.StillRunning(1, 4242, []) @>
+    let termination = Leftovers.terminateWith (pausedTime ()) signals [ 4242; 4343 ]
+    test <@ termination = Leftovers.Termination.StillRunning(1, 4242, []) @>
 
 [<Fact>]
 let ``a termination names how many it stopped and what still runs`` () =
