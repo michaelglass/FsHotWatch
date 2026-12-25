@@ -22,7 +22,9 @@ from pathlib import Path
 GB = 2**30
 PROJECTS = (("Core", 0.23), ("App", 0.23), ("UnitTests", 0.27), ("DbTests", 0.27))
 TEST_PROJECTS = ("UnitTests", "DbTests")
-BUILD_SECS = 240  # longer than --secs, so the whole re-check runs beside the build
+BUILD_SECS = 600  # longer than --secs, so the whole re-check runs beside the build
+QUIET_SECS = 30  # settled: this long without a check started or a record filed
+WARM_ROUNDS = 5
 
 
 def project_dir(name: str) -> str:
@@ -226,10 +228,18 @@ class Daemon:
         print(line, flush=True)
         return now
 
-    def wait_for(self, text: str) -> None:
-        while text not in self.log.read_text(errors="replace"):
+    def logged(self, text: str) -> int:
+        return self.log.read_text(errors="replace").count(text)
+
+    def wait_quiet(self) -> None:
+        """Late file events start further rounds of checks after the scan."""
+        seen, since = (-1, -1), time.monotonic()
+        while time.monotonic() - since < QUIET_SECS:
             if self.process.poll() is not None or time.monotonic() - self.began > 1500:
-                raise SystemExit(f"never logged {text!r}: see {self.log}")
+                raise SystemExit(f"the daemon did not settle: see {self.log}")
+            now = (self.logged("check start"), self.logged("check record(s) in"))
+            if now != seen:
+                seen, since = now, time.monotonic()
             time.sleep(1)
 
     def finish_scan(self, cap: float) -> None:
@@ -252,19 +262,25 @@ class Daemon:
 
 
 def warm(tree: Path, out: Path, cli: Path, analyzers: list[Path], cap: float) -> None:
-    """Check everything once and stop, so that the measured daemon scans from records.
+    """Run daemons until one finds every check record, so that the measured one does too.
 
     One check at a time: with two, the digests already outran the finalizer thread.
     """
     out.mkdir(parents=True)
     configure(tree, analyzers, out / "edited", checks=1)
-    daemon = Daemon(cli, tree, out, "warm", {})
-    try:
-        daemon.finish_scan(cap)
-        daemon.wait_for("check record(s) in")  # filed a little after the scan ends
-        daemon.stop()
-    finally:
-        daemon.kill()
+    for n in range(1, WARM_ROUNDS + 1):
+        daemon = Daemon(cli, tree, out, f"warm-{n}", {})
+        try:
+            daemon.finish_scan(cap)
+            daemon.wait_quiet()
+            checks = daemon.logged("check start")
+            daemon.stop()
+        finally:
+            daemon.kill()
+        print(f"warm round {n}: {checks} checks started", flush=True)
+        if checks == 0:
+            return
+    raise SystemExit(f"still checking files after {WARM_ROUNDS} rounds: see {out}")
 
 
 def drive(
@@ -283,15 +299,27 @@ def drive(
     pid = daemon.process.pid
     try:
         daemon.finish_scan(cap)
-        if "check start" in daemon.log.read_text(errors="replace"):
+        if daemon.logged("check start"):
             raise SystemExit("the scan checked files: run warm on this tree first")
+        settled = daemon.logged("settled epoch=")
         (out / "edited").touch()
         edited.write_text(original + "\ntype Extra = { X: int }\n")
         began = time.monotonic()
+        end = "time ran out before the re-check settled"
         while time.monotonic() - began < secs:
             if daemon.note("edit").footprint > cap * GB:
+                end = "the footprint passed the cap"
+                break
+            if daemon.logged("settled epoch=") > settled:
+                end = "the re-check settled"
                 break
             time.sleep(1)
+        checks = daemon.logged("check start")
+        ended = (
+            f"end: {end} after {time.monotonic() - began:.0f}s, {checks} checks started"
+        )
+        print(ended, file=daemon.samples, flush=True)
+        print(ended, flush=True)
         os.kill(pid, signal.SIGSTOP)  # it must not grow while it is read
         daemon.note("read")
         readings = {
@@ -326,7 +354,7 @@ def main() -> None:
         d.add_argument("--analyzers", type=Path, action="append", required=True)
         d.add_argument("--cap-gb", type=float, default=17)
         if verb == "drive":
-            d.add_argument("--secs", type=int, default=200)
+            d.add_argument("--secs", type=int, default=500)
     a = parser.parse_args()
     if a.verb == "gen":
         gen(a.tree, a.files)
