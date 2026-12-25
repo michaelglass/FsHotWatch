@@ -124,7 +124,8 @@ let internal abortedRunLifecycle
         emittedStart
         |> Option.defaultWith (fun () ->
             { RunId = Guid.NewGuid()
-              StartedAt = DateTime.UtcNow })
+              StartedAt = DateTime.UtcNow
+              Origin = TestRunOrigin.Launched })
 
     let completed: TestRunCompleted =
         { RunId = started.RunId

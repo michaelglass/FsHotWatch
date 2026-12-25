@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a format check whose Fantomas timed out, was killed, is not restored, or failed itself runs again on the next
+  check instead of replaying that failure (FSHW-190).
+
 ## 0.7.0-alpha.44 - 2026-12-24
 
 - chore: rebuild to bundle updated dependencies

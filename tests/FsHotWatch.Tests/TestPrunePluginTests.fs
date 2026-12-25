@@ -5550,7 +5550,8 @@ let private outcomeCacheKey event =
 let ``TestPrune CacheKey is None for a failing TestsFinished, Some for an all-pass`` () =
     let started: TestRunStarted =
         { RunId = Guid.NewGuid()
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completedWith (results: (string * TestResult) list) : TestRunCompleted =
         { RunId = started.RunId
@@ -5599,7 +5600,8 @@ let ``TestPrune CacheKey is None for a failing TestsFinished, Some for an all-pa
 let ``a green partial receipt cannot write a whole-tree cache entry`` () =
     let started: TestRunStarted =
         { RunId = Guid.NewGuid()
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed verification : TestRunCompleted =
         { RunId = started.RunId
@@ -5715,7 +5717,8 @@ let ``a project-scoped rerun cannot satisfy the next whole-suite check`` () =
 let ``a run where every project matched zero tests is not cacheable as a green`` () =
     let started: TestRunStarted =
         { RunId = Guid.NewGuid()
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completedWith (results: (string * TestResult) list) : TestRunCompleted =
         { RunId = started.RunId

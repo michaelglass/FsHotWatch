@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat!: `TestRunStarted` gains `Origin`, a `TestRunOrigin`: `Launched`, or `ReplayOf` the run a task-cache replay
+  repeats. A replay is announced under a run id of its own, so a subscriber that reads a run's files needs the id of the
+  run that wrote them (FSHW-166).
 - fix: the scan after a daemon was stopped in mid-work no longer changes the time of any source file. It gave every
   source the moment of that stop plus 5 s, so files nobody edited read as newer than the build and the next `test-rerun`
   was refused as "stale build output". It now dates back only the project assemblies written while the stopped
@@ -13,6 +16,10 @@
 - feat!: `OutcomeStore.GcRun` gains `AlreadyRunning`, since one process runs one `GcIfDue` per store at a time.
   `OutcomeStore.Wired` gains `RunCollection`, `Wired.diskBeside` is new, and `collectDue` and `Wired.disk` take a
   function of the whole `GcRun` (FSHW-180).
+- fix: an event a plugin reports with `CompleteWithTimeout` is not stored in the task cache, so a timed-out lint or
+  analyzer run of a file is not replayed as a failure (FSHW-190).
+- feat!: `PluginCtx.WithholdFromCache` says that an event's report is no verdict on its inputs, and stores nothing for
+  it (FSHW-190).
 
 ## 0.10.0-alpha.137 - 2026-12-25
 
