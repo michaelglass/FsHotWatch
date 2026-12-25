@@ -5,6 +5,7 @@ module FsHotWatch.Daemon
 
 open System
 open System.IO
+open System.Runtime.ExceptionServices
 open System.Threading
 open System.Threading.Tasks
 open FSharp.Compiler.CodeAnalysis
@@ -2248,8 +2249,13 @@ let internal runDependentChecks
             let mutable unfinished = work.Length
             let mutable stopped = false
 
+            // Completes with the first failure as a value: `Async.AwaitTask` raises a faulted
+            // task's failure wrapped in an `AggregateException`, and both callers start again
+            // on `ModelSupersededException` itself (FSHW-173).
             let finished =
-                TaskCompletionSource<unit>(TaskCreationOptions.RunContinuationsAsynchronously)
+                TaskCompletionSource<Result<unit, ExceptionDispatchInfo>>(
+                    TaskCreationOptions.RunContinuationsAsynchronously
+                )
 
             for node in work do
                 byKey[node.Key] <- node
@@ -2284,7 +2290,7 @@ let internal runDependentChecks
                         startRound dependent byKey[dependent].Files
 
                 if unfinished = 0 then
-                    finished.TrySetResult() |> ignore
+                    finished.TrySetResult(Ok()) |> ignore
 
             let returned (key: 'k) (f: AbsFilePath) (gotResult: bool) =
                 inFlight <- inFlight - 1
@@ -2310,7 +2316,9 @@ let internal runDependentChecks
             let fail (failure: exn) =
                 stopped <- true
                 runnable.Clear()
-                finished.TrySetException failure |> ignore
+
+                finished.TrySetResult(Result.Error(ExceptionDispatchInfo.Capture failure))
+                |> ignore
 
             // The checks to start now, taken under `gate`.
             let takeRunnable () =
@@ -2370,7 +2378,9 @@ let internal runDependentChecks
                     takeRunnable ())
             )
 
-            do! Async.AwaitTask finished.Task
+            match! Async.AwaitTask finished.Task with
+            | Ok() -> ()
+            | Result.Error failure -> failure.Throw()
 
             if unchecked.Count = 0 then
                 return ScanCheckOutcome.AllChecked extraRounds
