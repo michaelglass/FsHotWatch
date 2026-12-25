@@ -47,6 +47,25 @@ type IngestRequest =
         RecordedAt: DateTimeOffset
     }
 
+/// A step of an ingestion that stores traces, in the order they run.
+type IngestStep =
+    /// Reading the dumps and joining them to symbols, inputs and tests.
+    | JoinStep
+    /// Reading the tests' previous traces and finding the order-unstable symbols.
+    | PreviousTracesStep
+    | RecordStep
+    | CollectGarbageStep
+    | SymbolFactsStep
+
+/// An ingestion step as the log names it.
+let ingestStepName =
+    function
+    | JoinStep -> "join"
+    | PreviousTracesStep -> "previous traces"
+    | RecordStep -> "record"
+    | CollectGarbageStep -> "collect garbage"
+    | SymbolFactsStep -> "facts"
+
 /// What an ingestion did, for the host's log line and status.
 type IngestSummary =
     {
@@ -73,8 +92,10 @@ type IngestSummary =
         CpuMs: int64
         /// Distinct executed probe ids that mapped to neither a symbol nor a file.
         UnmappedIds: int
-        /// Symbols this ingestion found order-unstable (`detectUnstable`).
+        /// Symbols this ingestion found order-unstable (`unstableSymbols`).
         UnstableSymbols: int
+        /// How long each step took, in the order they ran; empty when no trace was stored.
+        Steps: (IngestStep * TimeSpan) list
     }
 
 /// The `stats_json` of a recorded run. Field names are the serialized names; the type is
@@ -433,26 +454,97 @@ let reflectedSymbols
          | Error r -> Some r
          | Ok _ -> None))
 
+/// The number of each distinct value, in the order they were first seen.
+type private Numbering<'k when 'k: equality>() =
+    let numbers = Collections.Generic.Dictionary<'k, int>()
+    let values = ResizeArray<'k>()
+
+    member _.Of(value: 'k) : int =
+        match numbers.TryGetValue value with
+        | true, n -> n
+        | _ ->
+            let n = values.Count
+            numbers.[value] <- n
+            values.Add value
+            n
+
+    member _.Value(n: int) : 'k = values.[n]
+    member _.Count = values.Count
+
+/// The numbers in exactly one of two unions of number sets.
+let private differing (count: int) (left: int array seq) (right: int array seq) : int list =
+    let unionOf (sets: int array seq) =
+        let bits = Collections.BitArray count
+
+        // `Seq.iter` rather than `for`, here and below: `for` over a sequence compiles a null
+        // check on the enumerator that no test can take.
+        sets |> Seq.iter (Array.iter (fun n -> bits.[n] <- true))
+
+        bits
+
+    let difference = (unionOf left).Xor(unionOf right)
+
+    if difference.HasAnySet() then
+        List.init count id |> List.filter (fun n -> difference.[n])
+    else
+        []
+
 /// Symbols that appeared in or vanished from a test's trace although nothing the test ran
 /// or read changed: every symbol of the old trace still has the version it was recorded at,
 /// the inputs are identical, and both traces are complete. A deterministic test runs the
 /// same code then, so a difference is order or memoisation (a factory only the first test
 /// to force it records). Those symbols are a fallback class for selection (R6).
-let detectUnstable
+///
+/// `previous` holds the tests' traces before this run, `contents` the content of this run's
+/// scopes, `traces` this run's tests. Each scope's content is gone through once, whatever
+/// number of tests share it; a test then only unions numbers.
+let unstableSymbols
     (currentVersions: Map<string, string>)
-    (old: StoredTrace)
-    (newSymbols: Set<string * string>)
-    (newInputs: Set<string * string * string>)
-    (newComplete: bool)
+    (previous: StoredTraces)
+    (contents: Map<string, ScopeContent>)
+    (traces: TestTrace list)
     : Set<string> =
-    let unchanged =
-        old.Symbols |> Set.forall (fun (n, h) -> currentVersions.TryFind n = Some h)
+    let names = Numbering<string>()
+    let inputs = Numbering<string * string * string>()
 
-    if not (old.Complete && newComplete && unchanged && old.Inputs = newInputs) then
-        Set.empty
-    else
-        let o, n = Set.map fst old.Symbols, Set.map fst newSymbols
-        Set.union (Set.difference o n) (Set.difference n o)
+    let numbered (symbols: (string * string) seq) (read: (string * string * string) seq) =
+        symbols |> Seq.map (fst >> names.Of) |> Array.ofSeq, read |> Seq.map inputs.Of |> Array.ofSeq
+
+    let oldScopes = Collections.Generic.Dictionary<int64, int array * int array>()
+    let changedScopes = Collections.Generic.HashSet<int64>()
+
+    previous.Scopes
+    |> Seq.iter (fun (KeyValue(id, scope)) ->
+        oldScopes.[id] <- numbered scope.Symbols scope.Inputs
+
+        if
+            scope.Symbols
+            |> Array.exists (fun (n, h) -> currentVersions.TryFind n <> Some h)
+        then
+            changedScopes.Add id |> ignore)
+
+    let newScopes =
+        contents |> Map.map (fun _ content -> numbered content.Symbols content.Inputs)
+
+    traces
+    |> Seq.collect (fun t ->
+        match previous.Tests.TryFind t.TestKey with
+        | Some old when old.Complete && t.Reasons.IsEmpty ->
+            let oldIds = old.OwnScopes @ old.StaticInitScopes
+
+            if oldIds |> List.exists changedScopes.Contains then
+                []
+            else
+                let before = oldIds |> List.map (fun id -> oldScopes.[id])
+                let now = t.ScopeKeys |> List.map (fun key -> newScopes.[key])
+
+                match differing inputs.Count (List.map snd before) (List.map snd now) with
+                | [] -> differing names.Count (List.map fst before) (List.map fst now)
+                | _ -> []
+        | _ -> [])
+    |> Seq.distinct
+    |> Seq.map names.Value
+    |> Set.ofSeq
 
 let private summaryOf status reason (executed: string list) counters rejected cpu =
     { Status = status
@@ -467,13 +559,15 @@ let private summaryOf status reason (executed: string list) counters rejected cp
       RejectedDumps = rejected
       CpuMs = cpu
       UnmappedIds = 0
-      UnstableSymbols = 0 }
+      UnstableSymbols = 0
+      Steps = [] }
 
 /// Ingest one traced run of one test project into `store`. A run with an empty weave set
 /// is stored `refused`; a run with no usable main-process dump is stored `failed` with no
 /// tests (those keep any older trace). Otherwise every recorded test gets a trace, complete
 /// or with its reasons, and a full run drops the traces of tests it did not trace.
 let ingest (store: Store) (req: IngestRequest) : IngestSummary =
+    let clock = Diagnostics.Stopwatch.StartNew()
     let manifest = req.Shadow.Manifest
 
     let results =
@@ -705,24 +799,6 @@ let ingest (store: Store) (req: IngestRequest) : IngestSummary =
             else
                 Recorded
 
-        // Order-unstable symbols: read each test's previous trace before this run replaces it.
-        let unstable =
-            traces
-            |> List.collect (fun t ->
-                match store.TryRead(t.TestKey, fp) with
-                | None -> []
-                | Some old ->
-                    let content = t.ScopeKeys |> List.map (fun k -> fst contents.[k])
-
-                    detectUnstable
-                        versions
-                        old
-                        (content |> List.collect _.Symbols |> Set.ofList)
-                        (content |> List.collect _.Inputs |> Set.ofList)
-                        t.Reasons.IsEmpty
-                    |> Set.toList)
-            |> List.distinct
-
         // Symbols run only by type initializers no test of this run inherited: no trace
         // names them, so a change to one is verified by nothing but the static walk.
         let staticInitOnly =
@@ -732,19 +808,37 @@ let ingest (store: Store) (req: IngestRequest) : IngestSummary =
             |> List.collect (fun (_, (content, _)) -> content.Symbols |> List.map fst)
             |> List.distinct
 
-        store.RecordRun(run fp status "" (JsonSerializer.Serialize stats), scopes, traces)
+        let joined = clock.Elapsed
 
-        store.CollectGarbage(
-            req.TestProject,
-            fp,
-            (match req.Kind with
-             | FullRun -> Some(traces |> List.map (fun t -> t.TestKey) |> Set.ofList)
-             | PartialRun -> None)
-        )
+        let timed (work: unit -> 'a) : 'a * TimeSpan =
+            let before = clock.Elapsed
+            let result = work ()
+            result, clock.Elapsed - before
 
-        store.RecordSymbolFacts(req.TestProject, fp, ProbedFact, probed)
-        store.RecordSymbolFacts(req.TestProject, fp, StaticInitFact, staticInitOnly)
-        store.RecordSymbolFacts(req.TestProject, fp, UnstableFact, unstable)
+        // Each test's previous trace is read before this run replaces it.
+        let unstable, previousTraces =
+            timed (fun () ->
+                let previous = store.ReadByScope(traces |> List.map _.TestKey, fp)
+                unstableSymbols versions previous (contents |> Map.map (fun _ (content, _) -> content)) traces)
+
+        let (), recorded =
+            timed (fun () -> store.RecordRun(run fp status "" (JsonSerializer.Serialize stats), scopes, traces))
+
+        let (), collected =
+            timed (fun () ->
+                store.CollectGarbage(
+                    req.TestProject,
+                    fp,
+                    (match req.Kind with
+                     | FullRun -> Some(traces |> List.map (fun t -> t.TestKey) |> Set.ofList)
+                     | PartialRun -> None)
+                ))
+
+        let (), facts =
+            timed (fun () ->
+                store.RecordSymbolFacts(req.TestProject, fp, ProbedFact, probed)
+                store.RecordSymbolFacts(req.TestProject, fp, StaticInitFact, staticInitOnly)
+                store.RecordSymbolFacts(req.TestProject, fp, UnstableFact, Set.toList unstable))
 
         { Status = status
           Reason = ""
@@ -762,4 +856,10 @@ let ingest (store: Store) (req: IngestRequest) : IngestSummary =
           RejectedDumps = rejected
           CpuMs = cpu
           UnmappedIds = unmappedIds
-          UnstableSymbols = unstable.Length }
+          UnstableSymbols = unstable.Count
+          Steps =
+            [ JoinStep, joined
+              PreviousTracesStep, previousTraces
+              RecordStep, recorded
+              CollectGarbageStep, collected
+              SymbolFactsStep, facts ] }

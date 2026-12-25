@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- perf: storing the traces of a run whose tests already have traces no longer reads the same scopes again for every
+  test, which held a full check's verdict for 7 to 8 minutes (FSHW-182). The log now says where the time of each
+  project's trace storage went: `traces: <project> ingestion steps: join …s, previous traces …s, record …s, collect
+  garbage …s, facts …s`.
 - fix: a checkout that restarts from a box baseline (`tests.restartFromBoxBaseline`) also takes the runtime coverage the
   baseline's tree was filed with, for every project the baseline vouches for. Before, its rebuilt index held none, so
   runtime coverage reported "no complete baseline" and ran each of those projects in full. The coverage keeps the time

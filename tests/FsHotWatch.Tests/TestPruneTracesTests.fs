@@ -126,11 +126,19 @@ let private storePath (root: string) =
 let private foldLinePrefix =
     "traces: the symbol index folded the events admitted before ingestion in "
 
-/// The per-project lines, without the fold lines.
+/// The line after a stored project's counts, with how long each step of storing it took.
+let private stepsLinePrefix = "traces: T ingestion steps: "
+
+/// The per-project lines, without the fold and step lines.
 let private projectLines (lines: ResizeArray<string>) =
     lines
     |> List.ofSeq
-    |> List.filter (fun l -> not (l.StartsWith foldLinePrefix || l = TraceRun.indexWaitLine))
+    |> List.filter (fun l ->
+        not (
+            l.StartsWith foldLinePrefix
+            || l.StartsWith stepsLinePrefix
+            || l = TraceRun.indexWaitLine
+        ))
 
 let private runsOf (root: string) name =
     use store = TraceStore.Store.Open(storePath root)
@@ -484,6 +492,15 @@ let ``a traced run is ingested with its CTRF outcomes and logged with its counts
         lines
 
     test <@ projectLines lines = [ "traces: T 1/1 traced, 1 complete" ] @>
+    let steps = lines |> Seq.filter _.StartsWith(stepsLinePrefix) |> List.ofSeq
+
+    test
+        <@
+            steps
+            |> List.map (fun l -> System.Text.RegularExpressions.Regex.Replace(l, @"\d+\.\d", "N")) = [ stepsLinePrefix
+                                                                                                        + "join Ns, previous traces Ns, record Ns, collect garbage Ns, facts Ns" ]
+        @>
+
     let run = runsOf root "T" |> List.exactlyOne
     test <@ (run.Status, run.Kind, run.RunId) = (TraceStore.Recorded, TraceStore.FullRun, "run1") @>
 
@@ -584,6 +601,8 @@ let ``a traced run whose processes wrote no dump is stored failed and logged`` (
         lines
 
     test <@ projectLines lines = [ "traces: T not recorded — recorder-no-output" ] @>
+    // Nothing was stored, so no step took any time.
+    test <@ lines |> Seq.exists _.StartsWith(stepsLinePrefix) |> not @>
     test <@ (runsOf root "T" |> List.exactlyOne).Status = TraceStore.FailedToRecord @>
 
 [<Fact>]
@@ -947,11 +966,12 @@ let ``every join logs how long the index took to fold, before the project's line
 
     ingestTypeUseLogging root behind log |> ignore
 
-    test <@ lines.Count = 3 @>
+    test <@ lines.Count = 4 @>
     test <@ lines[0] = TraceRun.indexWaitLine @>
     let waitedMs = lines[1].Substring(foldLinePrefix.Length).TrimEnd('m', 's') |> int
     test <@ lines[1].StartsWith foldLinePrefix && waitedMs >= 300 @>
     test <@ lines[2] = "traces: T 1/1 traced, 1 complete" @>
+    test <@ lines[3].StartsWith stepsLinePrefix @>
 
 // --- untracedRetry: a traced launch that verified nothing is repeated untraced ---
 

@@ -603,3 +603,84 @@ let ``a fingerprint's inputs are stored once under it and read back`` () =
     store.RecordFingerprintInputs("fp1", """{"runtime":"a"}""")
     test <@ store.FingerprintInputs "fp1" = Some """{"runtime":"a"}""" @>
     test <@ store.FingerprintInputs "other" = None @>
+
+// ---------------------------------------------------------------------------------------
+// Reading many tests by scope (FSHW-182)
+// ---------------------------------------------------------------------------------------
+
+/// The trace `ReadByScope` holds for a test, as `TryRead` returns it.
+let private unionOf (traces: StoredTraces) (key: string) =
+    traces.Tests.TryFind key
+    |> Option.map (fun t ->
+        let scopes =
+            t.OwnScopes @ t.StaticInitScopes |> List.map (fun id -> traces.Scopes.[id])
+
+        t.Complete,
+        t.Reasons,
+        scopes |> Seq.collect _.Symbols |> Set.ofSeq,
+        scopes |> Seq.collect _.Inputs |> Set.ofSeq)
+
+[<Fact>]
+let ``reading by scope gives each test the trace TryRead gives it`` () =
+    use store = Store.Open(tempPath ())
+    let scopes, tests = sharedStatics ()
+
+    let incomplete =
+        { passed "P|Ns.C|four" [ "T:1"; "T:4" ] with
+            Reasons = [ NoOutcome ] }
+
+    store.RecordRun(
+        run "r1",
+        { Key = "T:4"
+          Symbols = []
+          Inputs = [] }
+        :: scopes,
+        incomplete :: tests
+    )
+
+    // The same tests under another fingerprint are other traces.
+    store.RecordRun(
+        { run "r2" with EnvFingerprint = "E2" },
+        [ testScope "T:9" [ "Lib.z", "h9" ] ],
+        [ passed "P|Ns.C|one" [ "T:9" ] ]
+    )
+
+    let keys = "P|Ns.C|unknown" :: (incomplete :: tests |> List.map _.TestKey)
+
+    for fingerprint in [ "E1"; "E2"; "E3" ] do
+        let byScope = store.ReadByScope(keys, fingerprint)
+
+        for key in keys do
+            let expected =
+                store.TryRead(key, fingerprint)
+                |> Option.map (fun t -> t.Complete, t.Reasons, t.Symbols, t.Inputs)
+
+            test <@ unionOf byScope key = expected @>
+
+    let onlyOne = store.ReadByScope([ "P|Ns.C|three" ], "E1")
+    test <@ onlyOne.Tests |> Map.toList |> List.map fst = [ "P|Ns.C|three" ] @>
+    // T:3 and S:A: no scope of a test that was not asked for is read.
+    test <@ onlyOne.Scopes.Count = 2 @>
+
+[<Fact>]
+let ``reading by scope reads a shared scope once, however many tests share it`` () =
+    let rowsFor (tests: int) (sharedSymbols: int) =
+        use store = Store.Open(tempPath ())
+
+        let shared: ScopeContent =
+            { Key = "S:A"
+              Symbols = [ for j in 1..sharedSymbols -> $"Lib.f%d{j}", "h" ]
+              Inputs = [ for j in 1..sharedSymbols -> "read", $"cfg/%d{j}.json", "fh" ] }
+
+        let own = [ for i in 1..tests -> testScope $"T:%d{i}" [ $"Lib.t%d{i}", "h" ] ]
+        let traces = [ for i in 1..tests -> passed $"P|Ns.C|m%d{i}" [ $"T:%d{i}"; "S:A" ] ]
+        store.RecordRun(run "r1", shared :: own, traces)
+
+        let before = store.RowsRead
+        store.ReadByScope(traces |> List.map _.TestKey, "E1") |> ignore
+        store.RowsRead - before
+
+    // What a further test costs does not depend on how much its shared scope holds.
+    let perTest shared = rowsFor 20 shared - rowsFor 10 shared
+    let few, many = perTest 2, perTest 200
+    test <@ many = few @>

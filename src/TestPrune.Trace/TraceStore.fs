@@ -72,6 +72,36 @@ type StoredTrace =
       Symbols: Set<string * string>
       Inputs: Set<string * string * string> }
 
+/// One stored scope's content.
+type StoredScope =
+    {
+        /// (symbol full name, content hash)
+        Symbols: (string * string) array
+        /// (kind, key, hash)
+        Inputs: (string * string * string) array
+    }
+
+/// A test's current trace as the scopes it draws from, whose content `StoredTraces.Scopes` holds.
+type StoredTest =
+    {
+        Complete: bool
+        Reasons: string list
+        /// The scopes linked to the test itself.
+        OwnScopes: int64 list
+        /// The members of its static-init scope set: one list, shared by every test of the set.
+        StaticInitScopes: int64 list
+    }
+
+/// The current traces of many tests, with each scope's content held once however many of
+/// them share it. A test's trace is the union of the content of its scopes.
+type StoredTraces =
+    {
+        /// By test key; a test with no stored trace is absent.
+        Tests: Map<string, StoredTest>
+        /// Every scope a test of `Tests` names, by the id it is named by.
+        Scopes: Collections.Generic.IReadOnlyDictionary<int64, StoredScope>
+    }
+
 /// What kind of run a shadow row measured.
 type ShadowRunMode =
     /// The project ran a selection (`check`): the static side is what it launched.
@@ -484,15 +514,22 @@ let private statusOf (code: string) =
     | "failed" -> FailedToRecord
     | _ -> TreeMovedDuringRun
 
-/// How many commands each connection has created: the measure `Store.CommandsCreated` reads,
-/// so a test can pin that a write compiles its statements once, not once per row.
-let private created =
-    System.Runtime.CompilerServices.ConditionalWeakTable<SqliteConnection, int64 ref>()
+/// What a connection has done so far, so a test can pin that a write compiles its statements
+/// once, not once per row, and that a read reads a shared scope once, not once per test.
+type private Usage() =
+    member val CommandsCreated = 0L with get, set
+    member val RowsRead = 0L with get, set
+
+let private usages =
+    System.Runtime.CompilerServices.ConditionalWeakTable<SqliteConnection, Usage>()
+
+let private usageOf (conn: SqliteConnection) =
+    usages.GetValue(conn, (fun _ -> Usage()))
 
 let private newCommand (conn: SqliteConnection) =
     // A store is used by one writer at a time (see `Store`), so a plain increment is enough.
-    let count = created.GetValue(conn, fun _ -> ref 0L)
-    count.Value <- count.Value + 1L
+    let usage = usageOf conn
+    usage.CommandsCreated <- usage.CommandsCreated + 1L
     conn.CreateCommand()
 
 let private command (conn: SqliteConnection) (tx: SqliteTransaction) (sql: string) (ps: (string * obj) list) =
@@ -514,15 +551,39 @@ let private exec conn tx sql ps =
 let private scalar conn tx sql ps : int64 =
     using (command conn tx sql ps) (fun cmd -> cmd.ExecuteScalar() :?> int64)
 
-let private readRows conn sql ps (f: SqliteDataReader -> 'a) : 'a list =
+let private eachRow conn sql ps (f: SqliteDataReader -> unit) : unit =
     using (command conn null sql ps) (fun cmd ->
         using (cmd.ExecuteReader()) (fun r ->
-            let rows = ResizeArray()
+            let usage = usageOf conn
 
             while r.Read() do
-                rows.Add(f r)
+                usage.RowsRead <- usage.RowsRead + 1L
+                f r))
 
-            List.ofSeq rows))
+let private readRows conn sql ps (f: SqliteDataReader -> 'a) : 'a list =
+    let rows = ResizeArray()
+    eachRow conn sql ps (f >> rows.Add)
+    List.ofSeq rows
+
+/// The rows of a query of (group id, value) pairs, as each group's values.
+let private readGroups conn sql ps (value: SqliteDataReader -> 'v) =
+    let groups = Collections.Generic.Dictionary<int64, ResizeArray<'v>>()
+
+    eachRow conn sql ps (fun r ->
+        let id = r.GetInt64 0
+
+        match groups.TryGetValue id with
+        | true, values -> values.Add(value r)
+        | _ -> groups.[id] <- ResizeArray [ value r ])
+
+    fun (id: int64) ->
+        match groups.TryGetValue id with
+        | true, values -> values
+        | _ -> ResizeArray()
+
+/// Ids or keys as the one JSON parameter `json_each` expands (ADR 0003).
+let private jsonParameter (values: 'a seq) : obj =
+    box (JsonSerializer.Serialize(Array.ofSeq values))
 
 /// Run `f` in one transaction, committed only when `f` returns; an exception rolls it back.
 let private inTransaction (conn: SqliteConnection) (f: SqliteTransaction -> 'a) : 'a =
@@ -636,8 +697,10 @@ type Store private (conn: SqliteConnection) =
             [ "@r", box run.RunId; "@p", box run.TestProject ]
 
     /// Commands this store's connection has created so far.
-    member internal _.CommandsCreated: int64 =
-        created.GetValue(conn, fun _ -> ref 0L).Value
+    member internal _.CommandsCreated: int64 = (usageOf conn).CommandsCreated
+
+    /// Rows this store's connection has read so far.
+    member internal _.RowsRead: int64 = (usageOf conn).RowsRead
 
     /// Store a run that produced no traces (refused, failed, tree moved) as bookkeeping.
     member this.RecordRunWithoutTraces(run: TraceRun) : unit =
@@ -898,6 +961,112 @@ type Store private (conn: SqliteConnection) =
                            JOIN trace_inputs i ON i.scope_id = ts.scope_id""" ps (fun r ->
                         r.GetString 0, r.GetString 1, r.GetString 2)
                     |> Set.ofList }
+
+    /// The current traces of `testKeys` under a fingerprint, reading each stored scope once
+    /// however many of the tests share it. `TryRead` reads a shared scope again for every test,
+    /// so use this for more than a few tests: nearly every test of a project inherits the same
+    /// type initializers, which are nearly all of a trace's rows (FSHW-182).
+    member _.ReadByScope(testKeys: string seq, envFingerprint: string) : StoredTraces =
+        let heads =
+            readRows
+                conn
+                """SELECT t.id, t.test_key, t.complete, t.incomplete_reasons, t.scope_set_id
+                   FROM trace_tests t WHERE t.env_fingerprint = @e AND t.test_key IN (SELECT value FROM json_each(@keys))"""
+                [ "@e", box envFingerprint; "@keys", jsonParameter testKeys ]
+                (fun r ->
+                    r.GetInt64 0,
+                    r.GetString 1,
+                    r.GetInt64 2 = 1L,
+                    r.GetString 3,
+                    (if r.IsDBNull 4 then None else Some(r.GetInt64 4)))
+
+        let ownScopes =
+            readGroups
+                conn
+                "SELECT test_id, scope_id FROM trace_test_scopes WHERE test_id IN (SELECT value FROM json_each(@ids))"
+                [ "@ids", jsonParameter (heads |> List.map (fun (id, _, _, _, _) -> id)) ]
+                (fun r -> r.GetInt64 1)
+
+        let setIds = heads |> List.choose (fun (_, _, _, _, set) -> set) |> List.distinct
+
+        let membersOfSet =
+            let members =
+                readGroups
+                    conn
+                    "SELECT set_id, scope_id FROM trace_scope_set_members WHERE set_id IN (SELECT value FROM json_each(@ids))"
+                    [ "@ids", jsonParameter setIds ]
+                    (fun r -> r.GetInt64 1)
+
+            setIds |> List.map (fun id -> id, List.ofSeq (members id)) |> Map.ofList
+
+        let tests =
+            heads
+            |> List.map (fun (id, key, complete, reasons, set) ->
+                key,
+                { Complete = complete
+                  Reasons = JsonSerializer.Deserialize<string[]> reasons |> List.ofArray
+                  OwnScopes = List.ofSeq (ownScopes id)
+                  StaticInitScopes =
+                    match set with
+                    | Some set -> membersOfSet.[set]
+                    | None -> [] })
+
+        let scopeIds =
+            let ids = Collections.Generic.HashSet<int64>()
+
+            for _, test in tests do
+                ids.UnionWith test.OwnScopes
+
+            membersOfSet |> Map.iter (fun _ members -> ids.UnionWith members)
+
+            Array.ofSeq ids
+
+        let ofScopes = [ "@ids", jsonParameter scopeIds ]
+
+        // A version or an input recurs in many scopes: one value each, shared by them all.
+        let versions = Collections.Generic.Dictionary<int64, string * string>()
+
+        eachRow
+            conn
+            """SELECT id, symbol_full_name, content_hash FROM symbol_versions WHERE id IN
+                   (SELECT symbol_version_id FROM trace_entries WHERE scope_id IN (SELECT value FROM json_each(@ids)))"""
+            ofScopes
+            (fun r -> versions.[r.GetInt64 0] <- (r.GetString 1, r.GetString 2))
+
+        let symbols =
+            readGroups
+                conn
+                "SELECT scope_id, symbol_version_id FROM trace_entries WHERE scope_id IN (SELECT value FROM json_each(@ids))"
+                ofScopes
+                (fun r -> versions.[r.GetInt64 1])
+
+        let knownInputs =
+            Collections.Generic.Dictionary<string * string * string, string * string * string>()
+
+        let inputs =
+            readGroups
+                conn
+                "SELECT scope_id, kind, key, hash FROM trace_inputs WHERE scope_id IN (SELECT value FROM json_each(@ids))"
+                ofScopes
+                (fun r ->
+                    let input = r.GetString 1, r.GetString 2, r.GetString 3
+
+                    match knownInputs.TryGetValue input with
+                    | true, known -> known
+                    | _ ->
+                        knownInputs.[input] <- input
+                        input)
+
+        { Tests = Map.ofList tests
+          Scopes =
+            scopeIds
+            |> Seq.map (fun id ->
+                Collections.Generic.KeyValuePair(
+                    id,
+                    { Symbols = (symbols id).ToArray()
+                      Inputs = (inputs id).ToArray() }
+                ))
+            |> Collections.Generic.Dictionary }
 
     /// Every test of a project that has a trace under a fingerprint.
     member _.TestKeysOf(testProject: string, envFingerprint: string) : Set<string> =

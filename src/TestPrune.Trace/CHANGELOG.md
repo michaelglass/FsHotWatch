@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- perf: ingesting a run whose tests already have traces reads each stored scope once instead of once per test
+  (FSHW-182). Finding the order-unstable symbols read the previous trace of every test on its own, and nearly all of
+  each trace was the same shared type-initializer scopes. New: `Store.ReadByScope`, with `StoredTraces`, `StoredTest`
+  and `StoredScope`.
+- feat: `IngestSummary.Steps` says how long each step of an ingestion took (`IngestStep`, `ingestStepName`).
+- fix!: `TraceIngest.detectUnstable`, which compared one test, is replaced by `TraceIngest.unstableSymbols`, which
+  compares all the tests of a run and finds the same symbols; `IngestSummary` has the new field `Steps`.
+
 ## 0.11.3 - 2026-12-24
 
 - chore: rebuild to bundle updated dependencies
