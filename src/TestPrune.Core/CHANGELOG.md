@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 17.4.0 - 2026-12-25
+
 - feat: `Database.GetCompleteRuntimeCoverage` reads every project's complete runtime-coverage baseline
   (`RuntimeCoverageBaseline`: its run, when it was observed and its source files), and `Database.AdoptRuntimeCoverage`
   gives them to another index, which keeps its own baseline where that is as new (AUTOMATION-2329).

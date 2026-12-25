@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.137 - 2026-12-25
+
 - feat: on macOS a daemon notices when file events stop reaching it, and logs why. Its stream also watches a directory of
   its own in the temporary directory, where it writes a small file at start and every minute. When that file's event is
   10 s overdue it warns `NO FILE EVENTS`, and a second stream tells an `fseventsd` that is behind for every process from
