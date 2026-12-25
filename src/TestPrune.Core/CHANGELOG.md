@@ -2,10 +2,13 @@
 
 ## Unreleased
 
+## 17.4.0 - 2026-12-25
+
 - feat: `Database.GetCompleteRuntimeCoverage` reads every project's complete runtime-coverage baseline
   (`RuntimeCoverageBaseline`: its run, when it was observed and its source files), and `Database.AdoptRuntimeCoverage`
   gives them to another index, which keeps its own baseline where that is as new (AUTOMATION-2329).
-- build: restore, build and test on our own FCS 43.14.200-mg.3 (FSHW-140)
+- build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes the MD5 it creates for each hash
+  (FSHW-140, FSHW-178)
 
 ## 17.3.0 - 2026-12-24
 
