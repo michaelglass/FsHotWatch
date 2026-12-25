@@ -357,6 +357,16 @@ module TraceRun =
         | TraceStore.Refused
         | TraceStore.FailedToRecord -> $"traces: %s{project} not recorded — %s{s.Reason}"
 
+    /// How long each step of a stored ingestion took: the check waits for it, so its log says where
+    /// the time went.
+    let private stepsLine (project: string) (steps: (TraceIngest.IngestStep * TimeSpan) list) =
+        let each =
+            steps
+            |> List.map (fun (step, took) -> $"%s{TraceIngest.ingestStepName step} %.1f{took.TotalSeconds}s")
+            |> String.concat ", "
+
+        $"traces: %s{project} ingestion steps: %s{each}"
+
     /// What ingestion does for one project it has something to store for.
     type private Recordable =
         | Refusal of reason: string
@@ -459,7 +469,11 @@ module TraceRun =
                                   FingerprintEnv = rt.Settings.FingerprintEnv }
 
                             match ingest store rt.RepoRoot session completion with
-                            | Ok summary -> log (summaryLine run.Project (not outcomes.IsEmpty) summary)
+                            | Ok summary ->
+                                log (summaryLine run.Project (not outcomes.IsEmpty) summary)
+
+                                if not summary.Steps.IsEmpty then
+                                    log (stepsLine run.Project summary.Steps)
                             | Error reason ->
                                 failed run.Project kind reason
                                 log $"traces: %s{run.Project} not recorded — %s{reason}"
