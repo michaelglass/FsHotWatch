@@ -18,11 +18,11 @@ open Xunit
 open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
 
-let private fcsVersion = "43.14.200-mg.2"
+let private fcsVersion = "43.14.200-mg.3"
 let private fsharpCoreVersion = "11.0.102"
 
 /// How a package we built against `fcsVersion` names it: upstream's version, then the FCS
-/// build (docs/upstream-fcs.md), so `0.43.1-fcs.43.14.200.mg.2`.
+/// build (docs/upstream-fcs.md), so `0.43.1-fcs.43.14.200.mg.3`.
 let private fcsBuildSuffix = $"fcs.%s{fcsVersion.Replace('-', '.')}"
 
 let private pinnedPackages =

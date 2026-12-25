@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- build: restore, build and test on our own FCS 43.14.200-mg.3 (FSHW-140)
+
 ## 0.1.0-alpha.8 - 2026-12-19
 
 - build: restore, build and test on our own FCS 43.14.200-mg.2 (FSHW-61)
