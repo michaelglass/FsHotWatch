@@ -8,6 +8,7 @@ open System.IO
 open System.Security.Cryptography
 open System.Text.Json
 open System.Threading
+open System.Threading.Tasks
 open System.Xml.Linq
 open FSharp.Compiler.Diagnostics
 open FsHotWatch.Events
@@ -102,9 +103,10 @@ type TestRunLaunch =
         /// every project in full, and would read as "check would have run everything": a
         /// perfect, permanent, false agreement).
         WouldHaveRun: Map<string, ProjectSelection> option
-        /// The trace selection computed beside this run's static one (`TraceShadow.atLaunch`),
-        /// stored at completion. Empty unless `tests.traces.select` is shadow. It selects nothing.
-        TraceShadow: ShadowReading list
+        /// The trace selection being computed beside this run (`TraceShadow.atLaunch`), stored
+        /// once it is done and the run has completed. `None` when no shadow was started. It
+        /// selects nothing, and nothing may wait for it.
+        TraceShadow: Task<ShadowReading list> option
         /// The seeds that selected this run, captured atomically with its scope.
         Seeds: string list
         ZeroSelection: ZeroSelection

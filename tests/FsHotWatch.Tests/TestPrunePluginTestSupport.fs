@@ -74,7 +74,7 @@ let emptyLaunch: TestRunLaunch =
       RuntimeShadow = Map.empty
       Selection = Map.empty
       WouldHaveRun = None
-      TraceShadow = []
+      TraceShadow = None
       Reused = Map.empty
       Seeds = []
       ZeroSelection = ZeroSelection.NotAZero
@@ -99,7 +99,7 @@ let fullSuiteLaunch (projects: string list) : TestRunLaunch =
       RuntimeShadow = Map.empty
       Selection = projects |> List.map (fun p -> p, ProjectInFull) |> Map.ofList
       WouldHaveRun = None
-      TraceShadow = []
+      TraceShadow = None
       Reused = Map.empty
       Seeds = []
       ZeroSelection = ZeroSelection.NotAZero
@@ -127,7 +127,7 @@ let filteredLaunch (selection: (string * string list) list) : TestRunLaunch =
         |> List.map (fun (p, classes) -> p, ProjectClasses(Set.ofList classes))
         |> Map.ofList
       WouldHaveRun = None
-      TraceShadow = []
+      TraceShadow = None
       Reused = Map.empty
       Seeds = []
       ZeroSelection = ZeroSelection.NotAZero
