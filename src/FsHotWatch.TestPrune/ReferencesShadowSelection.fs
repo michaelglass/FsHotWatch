@@ -60,11 +60,25 @@ module internal IndexAtRun =
             Error $"%d{pendingAnalyses} analyses are pending a flush, so the index does not hold them yet"
         | Some sealedTree, Some _ -> Ok(SealedAt sealedTree)
 
+/// `analysis` as `project` would hold it: an analysis names the project it was made under in one
+/// place, on each of its tests.
+let private heldUnder (project: string) (analysis: AnalysisResult) : AnalysisResult =
+    { analysis with
+        TestMethods =
+            analysis.TestMethods
+            |> List.map (fun test -> { test with TestProject = project }) }
+
 /// What reuse would have kept for `servable`. `fileKeys` are this run's indexed identities by
 /// repository-relative path; `store` holds the filed analyses.
+///
+/// The index holds one analysis per path. For a file compiled into several projects (`projectsOf`)
+/// it can be another project's than the one the scan named the file by, and an identity is filed
+/// only under its own project, so this run's analysis is looked up under each (FSHW-162). The reused
+/// analysis is compared, and substituted, as that project would hold it.
 let internal reusedAnalysisOf
     (store: OutcomeRecords.IOutcomeStore)
     (repoRoot: string)
+    (projectsOf: string -> string list)
     (fileKeys: Map<string, string>)
     (servable: ServableFile)
     : ReusedAnalysis =
@@ -79,16 +93,32 @@ let internal reusedAnalysisOf
         let reusedIdentity = IndexedAnalysis.identity source servable.FcsSignature used
         let project = AnalysisRecords.projectNameOf servable.Project
 
-        let lookup identity =
+        let lookup identity project =
             AnalysisRecords.lookup store repoRoot (AnalysisRecords.keyOf identity servable.File project)
 
         match Map.tryFind servable.File fileKeys with
         | Some fresh when fresh = reusedIdentity -> ReusedAnalysis.Same
         | fresh ->
-            match lookup reusedIdentity with
+            match lookup reusedIdentity project with
             | None -> ReusedAnalysis.Unverifiable
-            | Some reused when Some reused = (fresh |> Option.bind lookup) -> ReusedAnalysis.Same
-            | Some reused -> ReusedAnalysis.Differs(servable.File, reused)
+            | Some reused ->
+                let indexed =
+                    fresh
+                    |> Option.bind (fun identity ->
+                        project :: projectsOf servable.File
+                        |> List.tryPick (fun holder ->
+                            lookup identity holder |> Option.map (fun analysis -> holder, analysis)))
+
+                match indexed with
+                // Nothing of this run's to compare with, so nothing shows the reused one equal.
+                | None -> ReusedAnalysis.Differs(servable.File, reused)
+                | Some(holder, analysis) ->
+                    let reused = heldUnder holder reused
+
+                    if reused = analysis then
+                        ReusedAnalysis.Same
+                    else
+                        ReusedAnalysis.Differs(servable.File, reused)
 
 /// A test as both selections name it.
 let internal testName (t: TestMethodInfo) = $"%s{t.TestClass}.%s{t.TestMethod}"

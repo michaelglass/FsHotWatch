@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: the nightly shadow of the references key no longer counts a file compiled into several projects as a differing
+  test-prune analysis when the impact index holds the analysis of another of its projects (FSHW-162). The daemon's log
+  now names the files that do differ.
 - fix: `confirm` no longer ends red with "symbol(s) waiting on build (tests did not run)" after its second full run
   passed every test (FSHW-148). When the first run lost its test host, the full run that `confirm` then forced
   recorded none of the symbols still owed, so its pass cleared none of them. A `run-tests` run now captures what is owed
