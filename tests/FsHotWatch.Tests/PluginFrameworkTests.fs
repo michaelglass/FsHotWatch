@@ -845,6 +845,47 @@ let ``pre-populated cache replays on the very first dispatch`` () =
     }
     |> Async.RunSynchronously
 
+/// How a handler reports an event whose run was stopped. Lint and the analyzers report a
+/// file's timeout through `timedOutOnFiles`.
+let private stoppedReport (how: string) (ctx: PluginCtx<unit>) =
+    match how with
+    | "timed out" ->
+        PluginCtxHelpers.timedOutOnFiles ctx "lint" [ "/tmp/repo/A.fs" ] "after 1s" (System.TimeSpan.FromSeconds 1.0)
+    | "withheld" ->
+        ctx.WithholdFromCache()
+        PluginCtxHelpers.failedWith ctx "killed" "killed" System.TimeSpan.Zero
+    | _ -> PluginCtxHelpers.failedWith ctx "a finding" "a finding" System.TimeSpan.Zero
+
+[<Theory(Timeout = 20000)>]
+[<InlineData("timed out", 2)>]
+[<InlineData("withheld", 2)>]
+[<InlineData("answered", 1)>]
+let ``a stopped run is not stored, an answered one is`` (how: string, expectedRuns: int) =
+    let runs = ref 0
+
+    let handler: PluginHandler<unit, unit> =
+        { Name = PluginName.create "stopped-run"
+          Init = ()
+          Update =
+            fun ctx state _event ->
+                async {
+                    System.Threading.Interlocked.Increment runs |> ignore
+                    stoppedReport how ctx
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.singleton SubscribeFileChanged
+          PrepareCommit = None
+          CacheKey = Some(fun _ _ -> Some(ContentHash.create "k"))
+          Teardown = None }
+
+    let reg =
+        registerHandler (servicesWithCache (TaskCache.InMemoryTaskCache()) ignore) handler
+
+    dispatchAndSettle reg (DispatchFileChanged(SourceChanged [ "/tmp/repo/A.fs" ]))
+    dispatchAndSettle reg (DispatchFileChanged(SourceChanged [ "/tmp/repo/A.fs" ]))
+    test <@ runs.Value = expectedRuns @>
+
 // --- Cache key computed ONCE per dispatched event (lookup + store share it) ---
 
 [<Fact(Timeout = 20000)>]

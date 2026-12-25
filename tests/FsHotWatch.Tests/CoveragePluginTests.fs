@@ -1019,6 +1019,7 @@ let private stubCoverageCtx
       ReportProgress = ignore
       Log = ignore
       CompleteWithTimeout = ignore
+      WithholdFromCache = ignore
       RunExclusive = claim
       Processes = None
       RunExclusiveShared = fun _ _ _ _ _ -> failwith "coverage takes no shared lease"

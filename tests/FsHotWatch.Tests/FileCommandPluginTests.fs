@@ -1752,6 +1752,7 @@ let ``Update is a no-op for FileChanged when trigger has no FilePattern`` () =
           ReportProgress = ignore
           Log = fun _ -> ()
           CompleteWithTimeout = fun _ -> ()
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> FsHotWatch.PluginFramework.Claimed
           Processes = None
           RunExclusiveShared = fun _ _ _ _ _ -> FsHotWatch.PluginFramework.SharedClaimed

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a build that ran out of its budget, was killed, or could not be run is no longer stored and replayed: the next
+  check of the same tree builds again. A compile error is still replayed (FSHW-190).
+- fix: a build whose budget ended while it waited in heavy-run's queue says "never ran: queued for N s" instead of
+  "overran its budget" (FSHW-190).
+- feat!: `BuildOutcome` has a new case, `BuildStopped`, for a build that reached no answer (FSHW-190).
+
 ## 0.7.0-alpha.63 - 2026-12-24
 
 - fix: a build re-stamps only the repository's own inputs edited while the build before it ran, never a package source

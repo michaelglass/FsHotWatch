@@ -23,6 +23,10 @@ type BuildOutcome =
     /// replay reproduces the same diagnostic deterministically.
     | BuildArtifactsStale of stale: StaleArtifact list * output: string
     | BuildOutputFailed of outputs: string list
+    /// The build was stopped (its budget ran out, something killed it) or could not be run,
+    /// so it answered nothing about its inputs. Red for this check, and never stored: the
+    /// next check of the same tree builds again (FSHW-190). `cause` is the one-line reason.
+    | BuildStopped of cause: string * outputs: string list
 
 /// A `force-rebuild` request, stamped so only a build LAUNCHED after it can spend it.
 ///
@@ -127,7 +131,8 @@ let internal classifyBuildMsg (summary: BuildOutcome -> ErrorEntry list -> strin
     match message with
     | BuildDone(BuildPassed _, _, _) -> Ready
     | BuildDone(BuildArtifactsStale(stale, _), _, _) -> Invalid(Unusable.StaleOutputs stale)
-    | BuildDone(BuildOutputFailed _ as outcome, entries, _) -> Invalid(Unusable.Failed(summary outcome entries))
+    | BuildDone((BuildOutputFailed _ | BuildStopped _) as outcome, entries, _) ->
+        Invalid(Unusable.Failed(summary outcome entries))
     | ForceRebuildRequested -> Invalid(Unusable.Failed "a build worker returned a command instead of a build outcome")
 
 /// Diagnostic for the "MSBuild exited non-zero but produced no parseable
@@ -235,7 +240,8 @@ let internal withRebuiltCount
     match outcome with
     | BuildPassed(output, _) -> BuildPassed(output, Some(countRebuilt writtenAt buildStarted output))
     | BuildArtifactsStale _
-    | BuildOutputFailed _ -> outcome
+    | BuildOutputFailed _
+    | BuildStopped _ -> outcome
 
 let private outputWrittenAt (path: string) : DateTime option =
     if File.Exists path then
@@ -349,7 +355,8 @@ let verifyCopyRetryWarningsWith
 
             BuildOutputFailed [ diagnostic ], entries @ [ ErrorEntry.error diagnostic ]
     | BuildArtifactsStale _
-    | BuildOutputFailed _ -> outcome, entries
+    | BuildOutputFailed _
+    | BuildStopped _ -> outcome, entries
 
 let private verifyCopyRetryWarnings repoRoot =
     verifyCopyRetryWarningsWith FsHotWatch.ContentHash.ofFile repoRoot
@@ -365,8 +372,9 @@ let internal computeBuildCacheKey
     (inputsHash: string)
     : ContentHash =
     FsHotWatch.TaskCache.merkleCacheKey
-        // v2: a v1 store can hold a stale-artifact red this version no longer writes.
-        [ "plugin-version", "build-merkle-v2"
+        // v3: a v2 store can hold the red of a build that was stopped (FSHW-190), as a v1
+        // store can a stale-artifact red. This version writes neither.
+        [ "plugin-version", "build-merkle-v3"
           "command", buildCommand
           "args", buildArgs
           "depends-on", String.concat "," (List.sort dependsOn)
@@ -1028,6 +1036,40 @@ let private renderRows (rows: ProcessRow list) =
 
 let private seconds (span: TimeSpan) = $"%.1f{span.TotalSeconds}s"
 
+/// Whether a build that was stopped never started: its `dotnet` goes through heavy-run, a
+/// wrapper that queues a command for a slot on the machine, and was still in that queue.
+/// heavy-run says it queued at once, and says it was admitted before the command starts.
+// slop: allow line scan over CLI output: heavy-run's lines come mixed into the build's own
+// output, and it prints no structured line for a job that is queued.
+let internal neverAdmitted (output: string) : bool =
+    let said (words: string) =
+        output.Split('\n')
+        |> Array.exists (fun line ->
+            line.StartsWith("heavy-run: ", StringComparison.Ordinal)
+            && line.Contains(words, StringComparison.Ordinal))
+
+    (said " queued behind " || said " killed while queued ")
+    && not (said " admitted after ")
+
+/// Whether MSBuild said it was cancelled. An interrupted `dotnet build` exits 1, as a compile
+/// error does, so its exit code cannot tell: it announces the cancel, and warns MSB5021 for
+/// each tool it stopped.
+// slop: allow text match over CLI output: MSBuild reports a cancel nowhere else.
+let internal msbuildCancelled (output: string) : bool =
+    output.Contains("warning MSB5021:", StringComparison.Ordinal)
+    || output.Contains("Attempting to cancel the build...", StringComparison.Ordinal)
+
+/// Why a build that exited by itself, after `elapsed`, gave no answer about its inputs:
+/// something killed or cancelled it, or it never left heavy-run's queue. `None`: its exit is its answer.
+let internal stoppedFromOutside (elapsed: TimeSpan) (result: ProcessOutcome) : string option =
+    match result with
+    | Failed(_, output) when neverAdmitted (ProcessOutput.text output) ->
+        Some $"never ran: queued for %s{seconds elapsed}, then stopped"
+    | Failed(_, output) when msbuildCancelled (ProcessOutput.text output) -> Some $"cancelled after %s{seconds elapsed}"
+    | _ ->
+        terminatingSignalOf result
+        |> Option.map (fun signal -> $"terminated by %s{signal.Name} after %s{seconds elapsed}")
+
 /// The report for a build that overran its budget: `(summary, report)`. The summary is
 /// the one line a status shows; the report answers, one line each, what the budget was
 /// and where it is set, what was being built, how far it got, which process tree the
@@ -1087,8 +1129,15 @@ let internal describeBuildOverrun
 
             $" while in target %s{innermost.Target} (%s{Path.GetFileName innermost.Project})%s{others}"
 
+    let started, stopped = elapsed
+    let awake = stopped.Awake - started.Awake
+    let neverRan = neverAdmitted output
+
     let summary =
-        [ $"timed out: %s{subject} overran its %s{budgetText} budget%s{whileIn}"
+        [ (if neverRan then
+               $"never ran: queued for %s{seconds awake}, all of its %s{budgetText} budget: %s{subject}"
+           else
+               $"timed out: %s{subject} overran its %s{budgetText} budget%s{whileIn}")
           treeBrief ]
         |> List.filter (String.IsNullOrWhiteSpace >> not)
         |> String.concat "; "
@@ -1225,12 +1274,11 @@ let internal describeBuildOverrun
     // figure set against it is awake time too. Across a host suspension the wall clock
     // ran on, and the report names both, with the gap (AUTOMATION-1391).
     let overran =
-        let started, stopped = elapsed
-        let awake = stopped.Awake - started.Awake
-
         let suspended = FsHotWatch.HostClock.suspendedBetween started stopped
 
-        if suspended >= FsHotWatch.HostClock.SuspensionFloor then
+        if neverRan then
+            $"Build never ran: queued for %s{seconds awake} in heavy-run, so its %s{budgetText} budget ended before it started."
+        elif suspended >= FsHotWatch.HostClock.SuspensionFloor then
             let wall = stopped.Wall - started.Wall
 
             $"Build overran its %s{budgetText} budget after %s{seconds awake} awake (%s{seconds wall} wall clock: \
@@ -1650,6 +1698,7 @@ let internal createArmedWith
                 |> List.length
 
             $"build failed: %d{errCount} errors"
+        | BuildStopped(cause, _) -> $"build did not finish: %s{cause}"
 
     /// Run from the async build worker. Logging happens here (live UI), but
     /// the *captured* operations (ReportErrors / ClearErrors /
@@ -1669,7 +1718,8 @@ let internal createArmedWith
             // Each artifact by path and time, not just the count in the summary.
             ctx.Log(staleDiagnostic stale)
             error "build" (staleDiagnostic stale)
-        | BuildOutputFailed _ -> ()
+        | BuildOutputFailed _
+        | BuildStopped _ -> ()
 
         BuildDone(outcome, entries, elapsed)
 
@@ -1696,6 +1746,10 @@ let internal createArmedWith
             | [] -> outcome
             | stale -> BuildArtifactsStale(stale, out)
         | _ -> outcome
+
+    /// The outcome of a build whose command, or fshw's own work around it, threw.
+    let couldNotRun (ex: exn) : BuildOutcome =
+        BuildStopped($"could not run: %s{ex.Message}", [ ex.Message ])
 
     /// What a launch leaves owed. A claim the framework accepted owns the input. A
     /// refused one means "build" is held — by a finished build's result fold whenever
@@ -1792,13 +1846,22 @@ let internal createArmedWith
                                     | Failed(code, _) -> Some code
                                     | _ -> None
 
-                                let (rawOutcome, parsedEntries) =
+                                let (decidedOutcome, parsedEntries) =
                                     decideBuildOutcome (isSucceeded result) exitCode outputText
 
-                                let entries =
+                                // Why the build was stopped, and what heads its entries.
+                                let stopped =
                                     match overrun with
-                                    | Some(_, _, text) -> leadWithOverruns [ text ] parsedEntries
-                                    | None -> parsedEntries
+                                    | Some(summary, _, text) -> Some(summary, text)
+                                    | None ->
+                                        stoppedFromOutside (DateTime.UtcNow - buildStarted) result
+                                        |> Option.map (fun cause -> cause, $"Build did not finish: %s{cause}")
+
+                                let rawOutcome, entries =
+                                    match stopped, decidedOutcome with
+                                    | Some(cause, lead), BuildOutputFailed outputs ->
+                                        BuildStopped(cause, outputs), leadWithOverruns [ lead ] parsedEntries
+                                    | _ -> decidedOutcome, parsedEntries
 
                                 let copyVerifiedOutcome, verifiedEntries =
                                     verifyCopyRetryWarnings ctx.RepoRoot rawOutcome entries
@@ -1808,13 +1871,16 @@ let internal createArmedWith
                                     |> withRebuiltCount outputWrittenAt buildStarted
 
                                 match outcome, result, overrun with
-                                | BuildOutputFailed _, TimedOut _, Some(summary, report, _) ->
+                                | BuildStopped _, _, Some(summary, report, _) ->
                                     // The full report rides in `entries` (it heads `outputText`)
                                     // and in the log; the summary is the status one-liner. Both
                                     // name the command, the budget and what the kill left behind.
                                     ctx.Log report
                                     error "build" report
                                     ctx.CompleteWithTimeout summary
+                                | BuildStopped(cause, _), _, None ->
+                                    ctx.Log $"Build did not finish: %s{cause}"
+                                    error "build" $"Build did not finish: %s{cause}"
                                 | BuildOutputFailed _, Failed(exitCode, output), _ ->
                                     ctx.Log "Build FAILED"
                                     error "build" "Build FAILED"
@@ -1841,20 +1907,10 @@ let internal createArmedWith
                                 let crashEntry = ErrorEntry.error ex.Message
                                 // ReportErrors / EmitBuildCompleted belong to the synchronous
                                 // BuildDone handler, not here — see `applyBuildOutcome`.
-                                return
-                                    BuildDone(
-                                        BuildOutputFailed [ ex.Message ],
-                                        [ crashEntry ],
-                                        DateTime.UtcNow - buildStarted
-                                    )
+                                return BuildDone(couldNotRun ex, [ crashEntry ], DateTime.UtcNow - buildStarted)
                         }))
                 (classifyBuildMsg buildSummary)
-                (fun ex ->
-                    BuildDone(
-                        BuildOutputFailed [ ex.Message ],
-                        [ ErrorEntry.error ex.Message ],
-                        DateTime.UtcNow - buildStarted
-                    ))
+                (fun ex -> BuildDone(couldNotRun ex, [ ErrorEntry.error ex.Message ], DateTime.UtcNow - buildStarted))
 
         // State carries the prior idle lifecycle. The synchronous BuildDone
         // handler advances Lifecycle.start ▸ complete when the framework posts
@@ -1915,6 +1971,8 @@ let internal createArmedWith
 
                                     let mutable finished = []
                                     let mutable overruns = []
+                                    // Why each root that gave no answer gave none.
+                                    let mutable stops = []
 
                                     for index, root in List.indexed roots do
                                         let rootStr = AbsProjectPath.value root
@@ -1952,12 +2010,17 @@ let internal createArmedWith
 
                                                 let output = $"%s{report}\n%s{renderOutput tail}"
                                                 overruns <- output :: overruns
+                                                stops <- summary :: stops
                                                 outputs <- output :: outputs
                                                 ctx.Log report
                                                 error "build" report
                                                 ctx.CompleteWithTimeout summary
                                                 failures <- output :: failures
                                             | Failed _ ->
+                                                stoppedFromOutside (DateTime.UtcNow - rootStarted) result
+                                                |> Option.iter (fun cause ->
+                                                    stops <- $"%s{rootStr} %s{cause}" :: stops)
+
                                                 let output = outputOf result
                                                 outputs <- output :: outputs
                                                 ctx.Log $"Template build FAILED for %s{rootStr}"
@@ -1969,6 +2032,7 @@ let internal createArmedWith
                                             ctx.Log $"Template build exception for %s{rootStr}: %s{ex.Message}"
                                             error "build" $"Template build exception for %s{rootStr}: %s{ex.Message}"
                                             failures <- ex.Message :: failures
+                                            stops <- $"%s{rootStr} could not run: %s{ex.Message}" :: stops
 
                                     let failedOutputs = failures |> List.rev
 
@@ -1986,8 +2050,14 @@ let internal createArmedWith
                                                 else
                                                     parsed
 
-                                            BuildOutputFailed failedOutputs,
-                                            leadWithOverruns (List.rev overruns) entries
+                                            // One root without an answer leaves the whole build without
+                                            // one, though another root failed on its own.
+                                            let outcome =
+                                                match List.rev stops with
+                                                | [] -> BuildOutputFailed failedOutputs
+                                                | causes -> BuildStopped(String.concat "; " causes, failedOutputs)
+
+                                            outcome, leadWithOverruns (List.rev overruns) entries
 
                                     let copyVerifiedOutcome, verifiedEntries =
                                         verifyCopyRetryWarnings ctx.RepoRoot rawOutcome entries
@@ -2004,18 +2074,14 @@ let internal createArmedWith
 
                                     return
                                         BuildDone(
-                                            BuildOutputFailed [ ex.Message ],
+                                            couldNotRun ex,
                                             [ ErrorEntry.error ex.Message ],
                                             DateTime.UtcNow - buildStarted
                                         )
                             }))
                     (classifyBuildMsg buildSummary)
                     (fun ex ->
-                        BuildDone(
-                            BuildOutputFailed [ ex.Message ],
-                            [ ErrorEntry.error ex.Message ],
-                            DateTime.UtcNow - buildStarted
-                        ))
+                        BuildDone(couldNotRun ex, [ ErrorEntry.error ex.Message ], DateTime.UtcNow - buildStarted))
 
             { LastBuild = idle
               PendingFiles = retainedOn claim owed
@@ -2198,7 +2264,8 @@ let internal createArmedWith
                         match outcome with
                         | BuildPassed _ -> None
                         | BuildArtifactsStale _
-                        | BuildOutputFailed _ ->
+                        | BuildOutputFailed _
+                        | BuildStopped _ ->
                             let generation =
                                 match ctx.ProjectGraph.ObserveModel() with
                                 | FsHotWatch.ProjectModel.Observation.Available model -> Some model.Generation
@@ -2217,7 +2284,7 @@ let internal createArmedWith
                     // Contract: BuildSucceeded means every project's DLL is
                     // up-to-date with its sources. The async worker already demoted
                     // BuildPassed to BuildArtifactsStale where it wasn't, so this
-                    // handler only dispatches the three terminal cases — each
+                    // handler only dispatches the terminal cases — each
                     // carrying the same `buildSummary` line the worker logged, so
                     // log and status can never disagree.
                     match outcome with
@@ -2250,6 +2317,11 @@ let internal createArmedWith
                                 (buildSummary outcome entries)
                                 elapsed
                         )
+                    | BuildStopped(_, outputs) ->
+                        let summary = buildSummary outcome entries
+                        ctx.ReportErrors "<build>" entries
+                        ctx.EmitBuildCompleted(BuildFailed outputs)
+                        ctx.ReportStatus(PluginStatus.failedNow summary summary elapsed)
 
                     // A manual/forced test can overlap this build. Any changes observed
                     // under that live host remain owed when this older build completes;
@@ -2335,7 +2407,8 @@ let internal createArmedWith
                       | Some(BuildPassed(output, _)) -> BuildReplies.BuildStatus.Passed(truncateOutput 200 output)
                       | Some(BuildArtifactsStale(stale, _)) ->
                           BuildReplies.BuildStatus.Failed(staleDiagnostic stale |> truncateOutput 200)
-                      | Some(BuildOutputFailed outputs) ->
+                      | Some(BuildOutputFailed outputs)
+                      | Some(BuildStopped(_, outputs)) ->
                           BuildReplies.BuildStatus.Failed(outputs |> String.concat "\n" |> truncateOutput 200)
                       | None -> BuildReplies.BuildStatus.NotRun
 
@@ -2379,7 +2452,10 @@ let internal createArmedWith
             // delete `bin/`, rebuild outside fshw, and the next lookup finds nothing stale
             // and replays the red (AUTOMATION-1518). Unstored, the red is simply re-earned
             // by the next build for as long as it stays true.
-            | Custom(BuildDone(BuildArtifactsStale _, _, _)) -> None
+            //
+            // Except, too, a build that was stopped: it says nothing about the inputs, and
+            // stored it made a queue two hours gone fail a green tree (FSHW-190).
+            | Custom(BuildDone((BuildArtifactsStale _ | BuildStopped _), _, _)) -> None
             | Custom _ -> merkleKey ()
 
             // Only events that can actually launch a build are reads, and both gates
