@@ -13,6 +13,7 @@ let private building =
     { Interruption.Record.At = at
       Interruption.Record.Pid = 4242
       Interruption.Record.InFlight = [ "build"; "scan" ]
+      Interruption.Record.Plugins = Interruption.RunningSince(at.AddMinutes -1.0)
       Interruption.Record.Cause = Interruption.Stopped(DaemonStop.Signal DaemonStop.SigTerm) }
 
 /// The recovery message a wedge self-stop records (`PluginWedge.wedgeRecoveryMessage`, with
@@ -115,6 +116,7 @@ let ``a record an older daemon wrote, without a cause, still reads`` () =
             <@
                 Interruption.tryRead repoRoot = Some
                     { building with
+                        Plugins = Interruption.StartUnrecorded
                         Cause = Interruption.Unrecorded }
             @>)
 
@@ -146,6 +148,7 @@ let ``a cause this build cannot read leaves the rest of the record readable`` ()
                 <@
                     Interruption.tryRead repoRoot = Some
                         { building with
+                            Plugins = Interruption.StartUnrecorded
                             Cause = Interruption.Unrecorded }
                 @>)
 
@@ -209,93 +212,150 @@ let ``only a shutdown at or after the moment asked about is that moment's`` () =
     test <@ Interruption.since (at.AddSeconds 1.0) (Some building) = None @>
     test <@ Interruption.since at None = None @>
 
-/// A shutdown two minutes ago, whose killed work wrote its last output one second before it.
+/// A shutdown two minutes ago that killed a build which had run for one minute.
 let private recently = DateTime.UtcNow.AddMinutes -2.0
 
-let private interruptedRecently = { building with At = recently }
+let private buildStarted = recently.AddMinutes -1.0
 
-/// Repair `files` as the scan does: the record on disk, over the repository's own files.
-let private repair (repoRoot: string) (files: string list) =
+let private interruptedRecently =
+    { building with
+        At = recently
+        Plugins = Interruption.RunningSince buildStarted }
+
+/// Repair `assemblies` as the scan does: from the record on disk.
+let private repair (repoRoot: string) (assemblies: string list) =
     let owed = Interruption.tryRead repoRoot |> Option.get
-    Interruption.repair repoRoot owed (RepoFiles.parseAll repoRoot files)
+    Interruption.repair repoRoot owed assemblies
+
+let private written (path: string) (at: DateTime) =
+    Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+    File.WriteAllText(path, "assembly")
+    File.SetLastWriteTimeUtc(path, at)
+    path
+
+let private isDatedBack (path: string) =
+    Interruption.wasLeftIncomplete (File.GetLastWriteTimeUtc path)
 
 [<Fact>]
-let ``repair re-stamps the sources past any output the killed work wrote, then clears the record`` () =
+let ``repair dates back what the killed build wrote, for every framework, then clears the record`` () =
     withTempDir "interruption-repair" (fun repoRoot ->
         let source = Path.Combine(repoRoot, "Lib.fs")
         File.WriteAllText(source, "module Lib\n")
-        // The half-written output the killed build left, newer than the source.
-        let output = Path.Combine(repoRoot, "Lib.dll")
-        File.WriteAllText(output, "partial")
         File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours -1.0)
-        File.SetLastWriteTimeUtc(output, recently.AddSeconds -1.0)
+        let sourceTime = File.GetLastWriteTimeUtc source
+
+        let under (directory: string) =
+            Path.Combine(repoRoot, directory, "Lib.dll")
+
+        let net10 = written (under "obj/Debug/net10.0") (recently.AddSeconds -1.0)
+        // A write already under way when the processes were killed.
+        let net9 = written (under "obj/Debug/net9.0") (recently.AddSeconds 1.0)
         Interruption.record repoRoot interruptedRecently
 
-        repair repoRoot [ source ]
+        let datedBack = repair repoRoot [ net10; under "bin/Debug/net10.0" ]
 
-        test <@ File.GetLastWriteTimeUtc source > File.GetLastWriteTimeUtc output @>
-        test <@ File.ReadAllText source = "module Lib\n" @>
+        test <@ Set.ofList datedBack = Set.ofList [ net10; net9 ] @>
+        test <@ isDatedBack net10 && isDatedBack net9 @>
+        test <@ File.GetLastWriteTimeUtc source = sourceTime @>
         test <@ Interruption.tryRead repoRoot = None @>)
 
 [<Fact>]
-let ``an artifact compiled after the shutdown is still newer than its source once repaired`` () =
-    // FSHW-95: the repair stamped the sources with the present, so a compile that ended
-    // between the shutdown and the next scan read as stale the moment it was done.
-    withTempDir "interruption-compiled-since" (fun repoRoot ->
-        let source = Path.Combine(repoRoot, "Lib.fs")
-        File.WriteAllText(source, "module Lib\n")
-        File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours -1.0)
-        let output = Path.Combine(repoRoot, "Lib.dll")
-        File.WriteAllText(output, "compiled")
-        File.SetLastWriteTimeUtc(output, recently.AddMinutes 1.0)
-        Interruption.record repoRoot interruptedRecently
+let ``what was finished before the killed build, or compiled after the shutdown, keeps its time`` () =
+    // FSHW-95 is the second half: a compile that ended between the shutdown and the next scan
+    // read as stale the moment it was done.
+    withTempDir "interruption-outside-window" (fun repoRoot ->
+        for writtenAt in [ buildStarted.AddMinutes -1.0; recently.AddMinutes 1.0 ] do
+            let assembly = written (Path.Combine(repoRoot, "bin", "Lib.dll")) writtenAt
+            Interruption.record repoRoot interruptedRecently
 
-        repair repoRoot [ source ]
-
-        test <@ File.GetLastWriteTimeUtc source > recently @>
-        test <@ File.GetLastWriteTimeUtc source < File.GetLastWriteTimeUtc output @>)
+            test <@ List.isEmpty (repair repoRoot [ assembly ]) @>
+            test <@ not (isDatedBack assembly) @>)
 
 [<Fact>]
-let ``a source edited after the shutdown keeps its own time`` () =
-    withTempDir "interruption-edited-since" (fun repoRoot ->
-        let source = Path.Combine(repoRoot, "Lib.fs")
-        File.WriteAllText(source, "module Lib\n")
-        let editedAt = recently.AddMinutes 1.0
-        File.SetLastWriteTimeUtc(source, editedAt)
-        Interruption.record repoRoot interruptedRecently
+let ``a shutdown that stopped no plugin dates nothing back`` () =
+    // FSHW-172: a daemon released during its startup scan made the whole repository read as edited.
+    withTempDir "interruption-scan-only" (fun repoRoot ->
+        let assembly =
+            written (Path.Combine(repoRoot, "bin", "Lib.dll")) (recently.AddSeconds -1.0)
 
-        repair repoRoot [ source ]
+        let scanning =
+            { interruptedRecently with
+                InFlight = [ "scan" ]
+                Plugins = Interruption.NoneRunning }
 
-        test <@ File.GetLastWriteTimeUtc source = editedAt @>)
+        Interruption.record repoRoot scanning
 
-[<Fact>]
-let ``a repair right after the shutdown never stamps a source in the future`` () =
-    withTempDir "interruption-just-now" (fun repoRoot ->
-        let source = Path.Combine(repoRoot, "Lib.fs")
-        File.WriteAllText(source, "module Lib\n")
-        File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours -1.0)
-        let shutdownAt = DateTime.UtcNow
-        Interruption.record repoRoot { building with At = shutdownAt }
-
-        repair repoRoot [ source ]
-
-        let stampedAt = File.GetLastWriteTimeUtc source
-        let repairedBy = DateTime.UtcNow
-        test <@ stampedAt >= shutdownAt && stampedAt <= repairedBy @>)
+        test <@ Interruption.tryRead repoRoot = Some scanning @>
+        test <@ List.isEmpty (repair repoRoot [ assembly ]) @>
+        test <@ not ((Interruption.describe scanning).Contains "may be incomplete") @>)
 
 [<Fact>]
-let ``a source that vanished does not stop the repair`` () =
-    withTempDir "interruption-vanished" (fun repoRoot ->
-        let source = Path.Combine(repoRoot, "Lib.fs")
-        File.WriteAllText(source, "module Lib\n")
-        File.SetLastWriteTimeUtc(source, DateTime.UtcNow.AddHours -1.0)
-        let before = File.GetLastWriteTimeUtc source
-        Interruption.record repoRoot interruptedRecently
+let ``a record an older daemon wrote dates back everything up to its shutdown`` () =
+    withTempDir "interruption-older-repair" (fun repoRoot ->
+        let assembly =
+            written (Path.Combine(repoRoot, "bin", "Lib.dll")) (recently.AddHours -1.0)
 
-        repair repoRoot [ Path.Combine(repoRoot, "Gone.fs"); source ]
+        let owed =
+            { interruptedRecently with
+                Plugins = Interruption.StartUnrecorded }
 
-        test <@ File.GetLastWriteTimeUtc source > before @>
-        test <@ Interruption.tryRead repoRoot = None @>)
+        test <@ Interruption.repair repoRoot owed [ assembly ] = [ assembly ] @>)
+
+[<Fact>]
+let ``a reference assembly keeps its time`` () =
+    // MSBuild leaves `ref/X.dll` as it is when a recompile did not change the API, so its dependents
+    // would read as compiled since.
+    withTempDir "interruption-reference" (fun repoRoot ->
+        let under (directory: string) =
+            written (Path.Combine(repoRoot, "obj/Debug/net10.0", directory, "Lib.dll")) (recently.AddSeconds -1.0)
+
+        let compiled = under "osx-arm64"
+        let published = under "ref"
+        let intermediate = under "refint"
+
+        test <@ Interruption.repair repoRoot interruptedRecently [ compiled ] = [ compiled ] @>
+        test <@ not (isDatedBack published || isDatedBack intermediate) @>)
+
+[<Fact>]
+let ``an assembly outside the repository keeps its time`` () =
+    // FSHW-131: a write there reaches every checkout on the machine.
+    withTempDir "interruption-outside" (fun parent ->
+        let repoRoot = Path.Combine(parent, "repo")
+        Directory.CreateDirectory repoRoot |> ignore
+
+        let outside =
+            written (Path.Combine(parent, "elsewhere", "bin", "Lib.dll")) (recently.AddSeconds -1.0)
+
+        test <@ List.isEmpty (Interruption.repair repoRoot interruptedRecently [ outside ]) @>
+        test <@ not (isDatedBack outside) @>)
+
+[<Fact>]
+let ``a shutdown before the last one's repair keeps the earlier start`` () =
+    // The second daemon was stopped in its startup scan, before it repaired what the first left.
+    let plugins earlier later =
+        withTempDir "interruption-twice" (fun repoRoot ->
+            Interruption.record
+                repoRoot
+                { interruptedRecently with
+                    Plugins = earlier }
+
+            Interruption.record
+                repoRoot
+                { interruptedRecently with
+                    At = recently.AddMinutes 1.0
+                    Plugins = later }
+
+            let kept = (Interruption.tryRead repoRoot).Value
+            test <@ kept.At = recently.AddMinutes 1.0 @>
+            kept.Plugins)
+
+    let early = Interruption.RunningSince buildStarted
+    let late = Interruption.RunningSince recently
+
+    test <@ plugins early Interruption.NoneRunning = early @>
+    test <@ plugins Interruption.NoneRunning late = late @>
+    test <@ plugins early late = early @>
+    test <@ plugins Interruption.StartUnrecorded late = Interruption.StartUnrecorded @>
 
 [<Fact>]
 let ``a record that cannot be written does not throw out of a stopping daemon`` () =

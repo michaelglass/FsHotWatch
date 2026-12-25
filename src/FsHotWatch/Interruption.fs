@@ -10,10 +10,11 @@
 /// the work it owned and what stopped it (FSHW-128), and only when it owned some: an idle
 /// daemon that stops leaves nothing behind. Three readers use it. `fshw stop` says what it interrupted. A `check`
 /// whose daemon went away under it names the shutdown as its reason. And the next
-/// daemon's first scan repairs the damage: it re-stamps every repository source it dispatches, so
-/// that no output written by the killed work is newer than the sources it was built
+/// daemon's first scan repairs the damage: it dates back every project assembly the killed work
+/// may have been writing, so that none is newer than the sources it was built
 /// from. A timestamp up-to-date check (MSBuild's, and fshw's artifact-freshness gate)
-/// then rebuilds instead of trusting it. The record is removed once that is done.
+/// then rebuilds instead of trusting it. No source is touched (FSHW-172). The record is removed
+/// once that is done.
 module FsHotWatch.Interruption
 
 open System
@@ -29,6 +30,15 @@ type RecordedCause =
     /// or a newer one wrote a kind this build does not know.
     | Unrecorded
 
+/// The plugins that were running when the daemon stopped: only their processes write build output.
+/// A scan writes none itself.
+type RunningPlugins =
+    | NoneRunning
+    /// When the run that had been going longest began (UTC).
+    | RunningSince of DateTime
+    /// The record is from an fshw older than FSHW-172, which did not write it.
+    | StartUnrecorded
+
 /// What a daemon was doing when it was shut down.
 type Record =
     {
@@ -38,6 +48,8 @@ type Record =
         Pid: int
         /// The work it owned at that instant: plugin names, and `scan` for a scan.
         InFlight: string list
+        /// Which build output that work may have left incomplete.
+        Plugins: RunningPlugins
         /// What stopped it. Before FSHW-128 every record read as "a requested stop", a wedge
         /// self-stop included, so the hang behind a wedge could not be traced from it.
         Cause: RecordedCause
@@ -58,6 +70,15 @@ let private causeText (cause: RecordedCause) : string =
         "the daemon did not record what stopped it (an fshw older than this one): `fshw stop`, \
          a signal, a .fshw.json edit or a wedged plugin's self-stop"
 
+/// What the interruption means for the build output, as a sentence without its full stop.
+let aftermath (record: Record) : string =
+    match record.Plugins with
+    | NoneRunning -> "No plugin was running, so no build output was left incomplete"
+    | RunningSince _
+    | StartUnrecorded ->
+        "Output that work was writing may be incomplete; the next scan marks it out of date so the next \
+         build replaces it"
+
 /// One sentence naming the shutdown and its cause, for a log line or a verdict reason.
 let describe (record: Record) : string =
     let work = String.concat ", " record.InFlight
@@ -65,8 +86,7 @@ let describe (record: Record) : string =
 
     $"the daemon (pid %d{record.Pid}) was shut down at %s{at} while %s{work} was running — \
       %s{causeText record.Cause}; not a crash or an out-of-memory kill. \
-      Output that work was writing may be incomplete; the next scan re-stamps the sources so the next \
-      build replaces it"
+      %s{aftermath record}"
 
 // The cause on disk. Each kind is written here and read back by `parseCause`, nowhere else.
 
@@ -199,28 +219,12 @@ let private parseCause (root: JsonElement) : RecordedCause =
 
     parsed |> Option.map Stopped |> Option.defaultValue Unrecorded
 
-/// Write the record when the daemon owned work. Never throws: the daemon is stopping.
-/// A root that has gone is not recreated to hold it.
-let record (repoRoot: string) (record: Record) : unit =
-    if not record.InFlight.IsEmpty && Directory.Exists repoRoot then
-        try
-            let node = JsonObject()
-            node["at"] <- JsonValue.Create(record.At.ToUniversalTime())
-            node["pid"] <- JsonValue.Create record.Pid
-            let inFlight = JsonArray()
-
-            for name in record.InFlight do
-                inFlight.Add(JsonValue.Create name :> JsonNode)
-
-            node["inFlight"] <- inFlight
-
-            match record.Cause with
-            | Stopped cause -> node["cause"] <- causeNode cause
-            | Unrecorded -> ()
-
-            FsHwPaths.atomicWriteAllText (path repoRoot) (node.ToJsonString())
-        with ex ->
-            Logging.warn "daemon" $"could not record the interrupted shutdown: %s{ex.GetType().Name}: %s{ex.Message}"
+/// Which plugins a record says were running. Absent from an older fshw's record.
+let private parsePlugins (root: JsonElement) : RunningPlugins =
+    match root.TryGetProperty "runningSince" with
+    | true, started when started.ValueKind = JsonValueKind.Null -> NoneRunning
+    | true, started -> RunningSince(started.GetDateTime().ToUniversalTime())
+    | false, _ -> StartUnrecorded
 
 /// The record the last interrupted shutdown left, if any. `None` when absent or unreadable.
 let tryRead (repoRoot: string) : Record option =
@@ -235,6 +239,7 @@ let tryRead (repoRoot: string) : Record option =
                 root.GetProperty("inFlight").EnumerateArray()
                 |> Seq.map (fun name -> name.GetString())
                 |> Seq.toList
+              Plugins = parsePlugins root
               Cause = parseCause root }
     with
     | :? FileNotFoundException
@@ -242,6 +247,51 @@ let tryRead (repoRoot: string) : Record option =
     | ex ->
         Logging.debug "daemon" $"could not read the interruption record: %s{ex.GetType().Name}: %s{ex.Message}"
         None
+
+/// The running plugins of two shutdowns, the earlier one's output not repaired yet.
+let private both (earlier: RunningPlugins) (later: RunningPlugins) : RunningPlugins =
+    match earlier, later with
+    | StartUnrecorded, _
+    | _, StartUnrecorded -> StartUnrecorded
+    | NoneRunning, plugins
+    | plugins, NoneRunning -> plugins
+    | RunningSince a, RunningSince b -> RunningSince(min a b)
+
+/// Write the record when the daemon owned work. Never throws: the daemon is stopping.
+/// A root that has gone is not recreated to hold it.
+///
+/// A record still on disk is one no scan has repaired: this daemon stopped before its first scan got
+/// that far. Its running plugins are carried into the new record, or what they left would be trusted.
+let record (repoRoot: string) (record: Record) : unit =
+    if not record.InFlight.IsEmpty && Directory.Exists repoRoot then
+        try
+            let node = JsonObject()
+            node["at"] <- JsonValue.Create(record.At.ToUniversalTime())
+            node["pid"] <- JsonValue.Create record.Pid
+            let inFlight = JsonArray()
+
+            for name in record.InFlight do
+                inFlight.Add(JsonValue.Create name :> JsonNode)
+
+            node["inFlight"] <- inFlight
+
+            let plugins =
+                match tryRead repoRoot with
+                | Some unrepaired -> both unrepaired.Plugins record.Plugins
+                | None -> record.Plugins
+
+            match plugins with
+            | NoneRunning -> node["runningSince"] <- null
+            | RunningSince started -> node["runningSince"] <- JsonValue.Create(started.ToUniversalTime())
+            | StartUnrecorded -> ()
+
+            match record.Cause with
+            | Stopped cause -> node["cause"] <- causeNode cause
+            | Unrecorded -> ()
+
+            FsHwPaths.atomicWriteAllText (path repoRoot) (node.ToJsonString())
+        with ex ->
+            Logging.warn "daemon" $"could not record the interrupted shutdown: %s{ex.GetType().Name}: %s{ex.Message}"
 
 /// The record, when it describes a shutdown at or after `since`.
 let since (since: DateTime) (record: Record option) : Record option =
@@ -251,28 +301,90 @@ let since (since: DateTime) (record: Record option) : Record option =
 /// processes are killed, so this covers a write already under way and the disk's clock.
 let WriteGrace = TimeSpan.FromSeconds 5.0
 
-/// Re-stamp `files` past anything the killed work `owed` names wrote, and remove its record. A
-/// file that cannot be re-stamped is logged and skipped.
-///
-/// Only the repository's own files: a project also compiles in package sources from the NuGet
-/// cache, and a write there reaches every checkout on the machine (FSHW-131).
-///
-/// The stamp is the shutdown's own moment plus `WriteGrace`, never the present: an output
-/// a later compile wrote is newer than it and stays fresh. Stamped "now", every artifact
-/// a compile had written since the shutdown read as stale, and a project fshw's own build
-/// command does not cover stayed so (FSHW-95). A source written after that moment keeps its
-/// own, newer time.
-let repair (repoRoot: string) (owed: Record) (files: RepoFiles.RepoFile list) : unit =
-    let stamp = min DateTime.UtcNow (owed.At + WriteGrace)
+/// The write time `repair` gives an assembly the killed work may have left incomplete: older
+/// than any source, so every timestamp up-to-date check rebuilds it. A reader that shows an
+/// output's time says what this one means (`wasLeftIncomplete`).
+let IncompleteStamp = DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc)
 
-    for file in files |> List.map RepoFiles.path do
-        try
-            if File.Exists file && File.GetLastWriteTimeUtc file < stamp then
-                File.SetLastWriteTimeUtc(file, stamp)
-        with ex ->
-            Logging.warn "scan" $"could not re-stamp %s{file} after an interrupted shutdown: %s{ex.Message}"
+/// Is `writtenAt` the time `repair` gives an assembly?
+let wasLeftIncomplete (writtenAt: DateTime) : bool = writtenAt = IncompleteStamp
+
+/// `assembly` and the same file for each other target framework: the framework is the name of
+/// the directory it is in (`bin/Debug/net10.0/X.dll`, `obj/Debug/net10.0/X.dll`). Those that exist.
+///
+/// Never a reference assembly (`ref/`, `refint/`), which sits beside a runtime identifier's
+/// directory. MSBuild leaves `ref/X.dll` alone when a recompile did not change the API, so one
+/// dated back would stay so, and a dependent that has yet to compile against it would read as
+/// up to date.
+let private acrossFrameworks (assembly: string) : string list =
+    let directory = Path.GetDirectoryName assembly
+    let name = Path.GetFileName assembly
+
+    let siblings =
+        match SafeWalk.subdirectories (Path.GetDirectoryName directory) with
+        | Ok directories ->
+            directories
+            |> Array.toList
+            |> List.filter (fun sibling ->
+                match Path.GetFileName sibling with
+                | "ref"
+                | "refint" -> false
+                | _ -> true)
+            |> List.map (fun sibling -> Path.Combine(sibling, name))
+        | Error hole ->
+            Logging.warn
+                "scan"
+                $"could not look for the other frameworks of %s{assembly}: %s{SafeWalk.describeSkip hole}"
+
+            []
+
+    assembly :: siblings |> List.distinct |> List.filter File.Exists
+
+/// May the killed work have been writing a file last written at `writtenAt`?
+let private mayBeIncomplete (owed: Record) (writtenAt: DateTime) : bool =
+    writtenAt <= owed.At + WriteGrace
+    && match owed.Plugins with
+       | NoneRunning -> false
+       | RunningSince started -> writtenAt >= started
+       | StartUnrecorded -> not (wasLeftIncomplete writtenAt)
+
+/// Date back each of `assemblies` that the killed work `owed` names may have left incomplete, for
+/// every target framework, and remove its record. Returns the paths dated back. A file that cannot
+/// be dated back is logged and skipped.
+///
+/// `assemblies` are the projects' own: what each compiles to and what it copies that to. The copies
+/// in dependents' output directories need nothing, since a build copies again when the time of
+/// the original changed.
+///
+/// The outputs are dated back and never the sources forward (FSHW-172). A source nobody edited
+/// that reads as newer than every build makes `test-rerun` refuse assemblies the killed work never
+/// touched. Only the files written between the first running plugin's start and the shutdown plus
+/// `WriteGrace` qualify: what an earlier build finished is whole, and so is what a later compile
+/// wrote (FSHW-95).
+///
+/// Only files inside the repository (FSHW-131).
+let repair (repoRoot: string) (owed: Record) (assemblies: string list) : string list =
+    let incomplete =
+        assemblies
+        |> List.collect acrossFrameworks
+        |> List.distinct
+        |> List.filter (fun assembly ->
+            mayBeIncomplete owed (File.GetLastWriteTimeUtc assembly)
+            && not (PathFilter.resolvesOutsideRepo repoRoot assembly))
+
+    let datedBack =
+        incomplete
+        |> List.filter (fun assembly ->
+            try
+                File.SetLastWriteTimeUtc(assembly, IncompleteStamp)
+                true
+            with ex ->
+                Logging.warn "scan" $"could not date back %s{assembly} after an interrupted shutdown: %s{ex.Message}"
+                false)
 
     try
         File.Delete(path repoRoot)
     with ex ->
         Logging.warn "scan" $"could not clear the interruption record: %s{ex.GetType().Name}: %s{ex.Message}"
+
+    datedBack

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
+  time (FSHW-172).
+
 ## 0.13.0-alpha.135 - 2026-12-25
 
 - fix: `confirm` no longer ends red with "symbol(s) waiting on build (tests did not run)" after its second full run

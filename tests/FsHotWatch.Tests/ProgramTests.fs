@@ -1466,6 +1466,7 @@ let private recordInterruption (root: string) =
         { At = interruptedAt
           Pid = 4242
           InFlight = [ "build" ]
+          Plugins = FsHotWatch.Interruption.RunningSince(interruptedAt.AddMinutes -1.0)
           Cause = FsHotWatch.Interruption.Stopped(FsHotWatch.DaemonStop.Signal FsHotWatch.DaemonStop.SigTerm) }
 
 [<Fact>]
@@ -1506,6 +1507,7 @@ let ``a check whose daemon stopped itself over a wedge names the wedge, not a re
             { At = interruptedAt
               Pid = 4242
               InFlight = [ "test-prune" ]
+              Plugins = FsHotWatch.Interruption.RunningSince(interruptedAt.AddMinutes -65.0)
               Cause =
                 FsHotWatch.Interruption.Stopped(
                     FsHotWatch.DaemonStop.Wedged(

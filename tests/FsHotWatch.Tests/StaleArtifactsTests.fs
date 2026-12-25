@@ -41,6 +41,15 @@ let ``an artifact older than its source is named with both paths and both times`
         @>
 
 [<Fact>]
+let ``an artifact a stopped daemon may have left incomplete is named as that, not by the time it was given`` () =
+    let text =
+        StampedFile.describe
+            { Path = "/repo/bin/Lib.dll"
+              WrittenAt = FsHotWatch.Interruption.IncompleteStamp }
+
+    test <@ text = "/repo/bin/Lib.dll (possibly left incomplete when a daemon was stopped)" @>
+
+[<Fact>]
 let ``an output older than its source counts until it is written again`` () =
     withTempDir "stale-older" (fun dir ->
         let source = writeAt (Path.Combine(dir, "Lib.fs")) "module Lib" editedAt
