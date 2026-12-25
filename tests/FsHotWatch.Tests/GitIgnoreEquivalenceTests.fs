@@ -128,15 +128,19 @@ let private attempt (work: unit -> 'T) : Result<'T, string> =
     with :? System.Text.RegularExpressions.RegexParseException as e ->
         Error e.Message
 
+/// A seed as the F# expression that replays it.
+let private replayText (rnd: Rnd) = $"Rnd(%d{rnd.Seed}UL, %d{rnd.Gamma}UL)"
+
 /// This run's seed, chosen at the START and written to the test output before any case runs, so
 /// a run cancelled at its cap names the draw that can replay it (AUTOMATION-1760): a cancelled
 /// FsCheck run reports nothing of its own.
 let private runSeed (property: string) : Rnd =
     let seed = uint64 (System.Random.Shared.NextInt64())
     let gamma = uint64 (System.Random.Shared.NextInt64()) ||| 1UL
-    System.Console.Out.WriteLine $"%s{property}: replay with Rnd(%d{seed}UL, %d{gamma}UL)"
+    let rnd = Rnd(seed, gamma)
+    System.Console.Out.WriteLine $"%s{property}: replay with %s{replayText rnd}"
     System.Console.Out.Flush()
-    Rnd(seed, gamma)
+    rnd
 
 /// How many distinct lines one run of the line property draws its line sets from. Every distinct
 /// line is a `RegexOptions.Compiled` regex built twice (once for the oracle, once for
@@ -364,23 +368,53 @@ let private disagreements (root: string) (files: string list) (ignores: (string 
 
     wrong, count true, count false
 
+/// How many trees one run of the tree property draws.
+[<Literal>]
+let private TreeCases = 150
+
+/// Ask `disagreementsOf` about every tree `rnd` draws, and fail on the first tree with any,
+/// naming them.
+let private checkTrees (rnd: Rnd) (disagreementsOf: string list -> (string * string list) list -> string list) =
+    Check.One(
+        Config.QuickThrowOnFailure.WithMaxTest(TreeCases).WithReplay(Some { Rnd = rnd; Size = None }),
+        Prop.forAll (Arb.fromGen treeGen) (fun (files, ignores) ->
+            let wrong = disagreementsOf files ignores
+            List.isEmpty wrong |> Prop.label (String.concat "\n" wrong))
+    )
+
 [<Fact(Timeout = PropertyTestCapMs)>]
 let ``GitIgnores answers what the per-file Ignore matcher answers for every file and directory of a tree`` () =
     let ignored = ref 0
     let kept = ref 0
 
-    Check.One(
-        Config.QuickThrowOnFailure.WithMaxTest(150),
-        Prop.forAll (Arb.fromGen treeGen) (fun (files, ignores) ->
-            withTempDir "gitignore-equivalence" (fun root ->
-                let wrong, i, k = disagreements root files ignores
-                ignored.Value <- ignored.Value + i
-                kept.Value <- kept.Value + k
-                List.isEmpty wrong))
-    )
+    let rnd = runSeed "GitIgnores answers what the per-file Ignore matcher answers"
+
+    checkTrees rnd (fun files ignores ->
+        withTempDir "gitignore-equivalence" (fun root ->
+            let wrong, i, k = disagreements root files ignores
+            ignored.Value <- ignored.Value + i
+            kept.Value <- kept.Value + k
+            wrong))
 
     if ignored.Value < 200 || kept.Value < 200 then
-        failwith $"only {ignored.Value} ignored and {kept.Value} kept files: the generator misses a region"
+        failwith
+            $"only {ignored.Value} ignored and {kept.Value} kept files: the generator misses a region (replay with {replayText rnd})"
+
+[<Fact>]
+let ``the tree property draws the same trees from the same seed`` () =
+    let treesFrom (rnd: Rnd) =
+        let drawn = ResizeArray()
+
+        checkTrees rnd (fun files ignores ->
+            drawn.Add((files, ignores))
+            [])
+
+        List.ofSeq drawn
+
+    let first = treesFrom (Rnd(15333788256446128806UL, 614693935018741563UL))
+    let second = treesFrom (Rnd(15333788256446128806UL, 614693935018741563UL))
+    test <@ first.Length = TreeCases @>
+    test <@ first = second @>
 
 /// The case GitHub CI's Linux run 43659129229 found (seed 15333788256446128806,614693935018741563):
 /// on a case-sensitive file system `A` and `a`, `K` and `k`, `AB` and `ab` are different directories.
