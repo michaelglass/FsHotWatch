@@ -16,12 +16,14 @@ $R warm  $T /path/to/out-warm  $DAEMON    # several minutes, one check at a time
 $R drive $T /path/to/out-drive $DAEMON --cap-gb 16.2
 ```
 
-- `warm` checks everything once and files the check records, so that the measured daemon's scan
-  checks nothing. It checks one file at a time to stay small.
+- `warm` files the check records, so that the measured daemon's scan checks nothing. It runs one daemon
+  after another until a daemon's scan and the quiet time after it start no check: file events of a tree
+  just written arrive late and set off further rounds. It checks one file at a time to stay small.
 - `drive` starts a second daemon with one check per processor, edits the file every other file
   depends on, and samples the re-check. The "build" is a `sleep` that outlasts it. Analyzers and
   test-prune are on; the test command is `true`.
-- At the cap, or after `--secs`, `drive` pauses the daemon with SIGSTOP so that it cannot grow,
+- Once the re-check has settled, at the cap, or after `--secs`, `drive` writes which of them ended it as
+  the `end:` line of `samples.log`, pauses the daemon with SIGSTOP so that it cannot grow,
   reads it, and kills it.
 
 The cap is memory the machine must have free, and the reading needs more beside it. Try `--files 300` with
