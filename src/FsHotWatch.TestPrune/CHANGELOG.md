@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: `confirm` no longer ends red with "symbol(s) waiting on build (tests did not run)" after its second full run
+  passed every test (FSHW-148). When the first run lost its test host, the full run that `confirm` then forced
+  recorded none of the symbols still owed, so its pass cleared none of them. A `run-tests` run now captures what is owed
+  when it launches, and clears it if it was the full suite, passed, and no input changed while it ran.
+- fix: a run that leaves symbols owed names them and says why, instead of saying that the tests did not run (FSHW-148).
 - fix: a checkout that restarts from a box baseline (`tests.restartFromBoxBaseline`) also takes the runtime coverage the
   baseline's tree was filed with, for every project the baseline vouches for. Before, its rebuilt index held none, so
   runtime coverage reported "no complete baseline" and ran each of those projects in full. The coverage keeps the time
