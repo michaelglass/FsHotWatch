@@ -127,6 +127,7 @@ type internal RunRequester =
         -> TestPruneState
         -> TestConfig list
         -> string option
+        -> TraceWait
         -> Tasks.TaskCompletionSource<string>
         -> TestPruneState
 
@@ -418,14 +419,15 @@ let internal updateWith
                 return launchHeld ctx state "its wait expired, so it selects without the diff"
             | _ -> return state
 
-        | Custom(RunTestsRequested(configs, filter, reply)) -> return requestTestRun ctx state configs filter reply
+        | Custom(RunTestsRequested(configs, filter, traceWait, reply)) ->
+            return requestTestRun ctx state configs filter traceWait reply
 
         | Custom(IndexFoldProbe folded) ->
             return
                 { state with
                     ColdScan = ColdScan.onProbe folded state.ColdScan }
 
-        | Custom(RunFailedTestsRequested(filter, reply)) ->
+        | Custom(RunFailedTestsRequested(filter, traceWait, reply)) ->
             match failedTestConfigs (defaultArg testConfigs []) state.LastResults state.OutstandingFailures with
             | Error msg ->
                 reply.TrySetResult(JsonSerializer.Serialize({| error = msg |})) |> ignore
@@ -435,7 +437,7 @@ let internal updateWith
                 |> ignore
 
                 return state
-            | Ok configs -> return requestTestRun ctx state configs filter reply
+            | Ok configs -> return requestTestRun ctx state configs filter traceWait reply
 
         | _ -> return state
     }

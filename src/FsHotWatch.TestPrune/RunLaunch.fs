@@ -355,11 +355,18 @@ type TestPruneMsg =
     /// `AnyPluginBusy()` reads false, letting a concurrent `fshw check` resolve its
     /// verdict wait and exit 0 while the test process is still alive. `reply` carries
     /// the results JSON back to the awaiting command; every completion path must
-    /// resolve it.
-    | RunTestsRequested of configs: TestConfig list * filter: string option * reply: Tasks.TaskCompletionSource<string>
+    /// resolve it. `traceWait` is how long the run may keep that command waiting for its traces.
+    | RunTestsRequested of
+        configs: TestConfig list *
+        filter: string option *
+        traceWait: TraceWait *
+        reply: Tasks.TaskCompletionSource<string>
     /// `run-tests --only-failed`. Which projects failed is resolved by `Update` from the
     /// state it folds this message into, never from a snapshot the command read earlier.
-    | RunFailedTestsRequested of filter: string option * reply: Tasks.TaskCompletionSource<string>
+    | RunFailedTestsRequested of
+        filter: string option *
+        traceWait: TraceWait *
+        reply: Tasks.TaskCompletionSource<string>
     /// Posted by a traced run before it joins its traces against the symbol index, and
     /// resolved when folded. Messages this plugin posts fold in the order they were
     /// admitted, interleaved with dispatched events; they are folded ahead of those events

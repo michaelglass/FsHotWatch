@@ -365,7 +365,8 @@ let internal concludeRun
                     Logging.warn "test-prune" $"flakiness: failed to record run: %s{ex.Message}")
 
         // Traces: every project still being stored, and any that never settled, before
-        // `tidyRunsDir` can rotate the run directory holding the dumps. Each ingestion first
+        // `tidyRunsDir` can rotate the run directory holding the dumps, or until the client
+        // that asked for the run must be answered (`TraceWait`). Each ingestion first
         // waits, bounded, for this plugin's mailbox to fold the analysis events admitted
         // before it began, so the traces join against the index those events write. The
         // folds never wait on this run, whose result is posted only after it returns. It
@@ -561,16 +562,19 @@ let internal executeTests
             |> Option.map (fun (host: TraceRunHost) ->
                 TraceIngestion(
                     collected,
-                    (fun runs ->
+                    (fun runOver runs ->
                         TraceRun.ingestAll
                             host.TraceRuntime
                             (TestPrune.Ports.toSymbolStore db)
                             host.IndexFold
+                            runOver
                             (runId.ToString("N"))
                             (Settlement.bound settlement |> Option.map _.Identity)
                             (fun () -> ReceiptInputTree.read repoRoot)
                             runs
                             host.TraceLog),
+                    host.EndWait,
+                    host.TraceLog,
                     runCancellation
                 ))
 
