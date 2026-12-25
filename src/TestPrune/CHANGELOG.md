@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- build: restore, build and test on our own FCS 43.14.200-mg.3 (FSHW-140)
+
 ## 17.3.0 - 2026-12-24
 
 - test-prune: fshw honours DependsOnFile and DependsOnGlob (AUTOMATION-1597)

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat: `Database.GetCompleteRuntimeCoverage` reads every project's complete runtime-coverage baseline
+  (`RuntimeCoverageBaseline`: its run, when it was observed and its source files), and `Database.AdoptRuntimeCoverage`
+  gives them to another index, which keeps its own baseline where that is as new (AUTOMATION-2329).
+- build: restore, build and test on our own FCS 43.14.200-mg.3 (FSHW-140)
+
 ## 17.3.0 - 2026-12-24
 
 - test-prune: fshw honours DependsOnFile and DependsOnGlob (AUTOMATION-1597)

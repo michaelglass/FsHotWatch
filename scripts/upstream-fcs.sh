@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # upstream-fcs: build our FSharp.Compiler.Service (and, when it must, FSharp.Core) from the
 # dotnet/fsharp commit named in upstream-fcs/pin.json with each of our pull requests merged on
-# top, versioned <upstream version>-mg.<build> (FSHW-59). docs/upstream-fcs.md says why and what
-# the build carries.
+# top and the pin's patches applied, versioned <upstream version>-mg.<build> (FSHW-59).
+# docs/upstream-fcs.md says why and what the build carries.
 #
 #   scripts/upstream-fcs.sh <work dir> <out dir>
 #
@@ -51,6 +51,11 @@ while read -r number head; do
         exit 1
     fi
 done < <(jq -er '.pullRequests[] | "\(.number) \(.head)"' "$pin")
+# Committed, so that the `git checkout -- .` before the two-package build below keeps them.
+while read -r file; do
+    git apply --index "$repo_root/upstream-fcs/$file"
+    git commit --quiet -m "Apply $file"
+done < <(jq -er '.patches[].file' "$pin")
 merged_tree="$(git rev-parse HEAD)"
 
 common_args=(--configuration Release --ci --binaryLog --pack "/p:VersionSuffix=$suffix")

@@ -39,6 +39,7 @@ open System.Globalization
 open System.Text.Json
 open System.Text.Json.Nodes
 open FsHotWatch
+open TestPrune.Domain
 
 /// The kind of a baseline record.
 [<Literal>]
@@ -242,6 +243,11 @@ type CheckoutRecord =
         /// Each project's shape at T (`Facts.CompileModel`). Empty for a record filed before
         /// it was recorded, or one whose shapes did not read.
         CompileModel: Map<string, AdditiveModelChange.ProjectShape>
+        /// Each project's complete runtime-coverage baseline in the index T was filed from
+        /// (AUTOMATION-2329): what a checkout that rebuilds its index at T starts with, so
+        /// runtime coverage selects there as it would here. A project that had none, and every
+        /// project of a record filed before it was recorded, is absent and widens as before.
+        RuntimeCoverage: Map<string, RuntimeCoverageBaseline>
     }
 
 /// One cell of a manifest row, as JSON holds it.
@@ -282,6 +288,51 @@ let private stringsOf (o: JsonElement) (name: string) : Map<string, string> =
         named.EnumerateObject()
         |> Seq.filter (fun p -> p.Value.ValueKind = JsonValueKind.String)
         |> Seq.map (fun p -> p.Name, p.Value.GetString())
+        |> Map.ofSeq
+    | _ -> Map.empty
+
+/// The record's `runtimeCoverage`: each project's complete runtime-coverage baseline. A
+/// project whose entry does not read whole is left out: a partial file list would read as
+/// files its tests never reach.
+let private runtimeCoverageOf (o: JsonElement) : Map<string, RuntimeCoverageBaseline> =
+    let filesOf (e: JsonElement) =
+        match e.ValueKind with
+        | JsonValueKind.Array ->
+            let cells = [ for file in e.EnumerateArray() -> cellOf file ]
+
+            let files =
+                cells
+                |> List.choose (fun cell ->
+                    match cell with
+                    | Text file -> Some file
+                    | Null
+                    | Other -> None)
+
+            if files.Length = cells.Length then
+                Some(Set.ofList files)
+            else
+                None
+        | _ -> None
+
+    let baselineOf (e: JsonElement) : RuntimeCoverageBaseline option =
+        match
+            Json.tryString e "runId", Json.tryString e "observedAt", Json.tryProp e "files" |> Option.bind filesOf
+        with
+        | Some runId, Some observedAt, Some files ->
+            match DateTimeOffset.TryParse(observedAt, CultureInfo.InvariantCulture, DateTimeStyles.None) with
+            | true, observedAt ->
+                Some
+                    { RunId = runId
+                      ObservedAt = observedAt
+                      SourceFiles = files }
+            | false, _ -> None
+        | _ -> None
+
+    match Json.tryProp o "runtimeCoverage" with
+    | Some projects when projects.ValueKind = JsonValueKind.Object ->
+        projects.EnumerateObject()
+        |> Seq.filter (fun p -> p.Value.ValueKind = JsonValueKind.Object)
+        |> Seq.choose (fun p -> baselineOf p.Value |> Option.map (fun baseline -> p.Name, baseline))
         |> Map.ofSeq
     | _ -> Map.empty
 
@@ -373,7 +424,8 @@ let private parseRecord
                       FullKeys = stringsOf o "projects"
                       KnownInputs = stringsOf o "knownInputs"
                       FiledAt = filedAt
-                      CompileModel = compileModelOf o }
+                      CompileModel = compileModelOf o
+                      RuntimeCoverage = runtimeCoverageOf o }
         | _ -> Error "the record has no run or no manifest"
 
 /// The `test-baseline` record for exactly `tree`, when it is still the store's passing
@@ -557,6 +609,7 @@ let private baselineOutputs
     (rows: FiledRow list)
     (projects: Map<string, FullPass>)
     (knownInputs: (string * string) list)
+    (runtimeCoverage: Map<string, RuntimeCoverageBaseline>)
     : string =
     let o = JsonObject()
     o["schema"] <- Schema
@@ -599,6 +652,16 @@ let private baselineOutputs
         model[project] <- s
 
     o["compileModel"] <- model
+    let coverage = JsonObject()
+
+    for KeyValue(project, baseline) in runtimeCoverage do
+        let c = JsonObject()
+        c["runId"] <- baseline.RunId
+        c["observedAt"] <- baseline.ObservedAt.ToString("o", CultureInfo.InvariantCulture)
+        c["files"] <- strings (Set.toList baseline.SourceFiles)
+        coverage[project] <- c
+
+    o["runtimeCoverage"] <- coverage
     let manifest = JsonArray()
 
     let text (value: string) = JsonValue.Create value :> JsonNode
@@ -633,6 +696,7 @@ let internal knownInputsAt
 /// (`fullKeys`, which hashes the tree) and the index's file keys are read only once those
 /// hold. Every analysable file is pinned to its analysis record in `store`, read under
 /// `root` through each project `projectsOf` says compiles it (`pinRows`), or nothing is filed.
+/// The index's complete runtime coverage (`runtimeCoverage`) is filed for the projects T passed.
 /// Never throws for a store that cannot be written: that is `NotFiled`.
 let file
     (store: OutcomeRecords.IOutcomeStore option)
@@ -641,6 +705,7 @@ let file
     (fullKeys: unit -> Map<string, Result<string, string>>)
     (contentInputs: unit -> (string * string) list)
     (fileKeys: unit -> Map<string, string>)
+    (runtimeCoverage: unit -> Map<string, RuntimeCoverageBaseline>)
     (producer: Producer)
     (facts: Facts)
     : Result<Written, Refusal list> =
@@ -664,7 +729,13 @@ let file
             let key = keyOf tree
 
             let outputs =
-                baselineOutputs facts tree rows projects (knownInputsAt root entries (contentInputs ()))
+                baselineOutputs
+                    facts
+                    tree
+                    rows
+                    projects
+                    (knownInputsAt root entries (contentInputs ()))
+                    (runtimeCoverage () |> Map.filter (fun project _ -> projects.ContainsKey project))
 
             match
                 OutcomeStore.Through.supersede store (recordOf key tree (Some facts.RunId) producer) (Some outputs)

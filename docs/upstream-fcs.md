@@ -10,8 +10,8 @@ hosts and publishes them with it (FSHW-60, FSHW-135). This repository restores f
 | | |
 |---|---|
 | Feed | `https://michaelglass.github.io/nuget-feed/index.json` (no token needed) |
-| FCS package | `FSharp.Compiler.Service` `43.14.200-mg.2` |
-| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.2`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.2`<br>`FSharpLintAnalyzerShim` `0.6.0-alpha.1.fcs.43.14.200.mg.2`<br>`MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2.fcs.43.14.200.mg.2` |
+| FCS package | `FSharp.Compiler.Service` `43.14.200-mg.3` |
+| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.3`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.3`<br>`FSharpLintAnalyzerShim` `0.7.0-alpha.1.fcs.43.14.200.mg.3`<br>`MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2.fcs.43.14.200.mg.3` |
 | FSharp.Core | nuget.org's `11.0.102`, served unchanged on the feed too |
 | Pin | [`upstream-fcs/pin.json`](../upstream-fcs/pin.json) |
 | Scripts | [`scripts/upstream-fcs.sh`](../scripts/upstream-fcs.sh), then [`scripts/upstream-analyzers.sh`](../scripts/upstream-analyzers.sh) |
@@ -53,6 +53,15 @@ All three merge onto the pin without conflicts. Not carried:
 [#21092](https://github.com/dotnet/fsharp/pull/21092), a release-notes helper that changes no
 compiler code.
 
+Then this patch of our own, which is no pull request:
+
+| Patch | What it fixes |
+|---|---|
+| [`dispose-md5.patch`](../upstream-fcs/dispose-md5.patch) | `Md5Hasher.computeHash` disposes the MD5 it creates (`let` becomes `use`). Undisposed, each one holds 224 bytes outside the GC until the finalizer reaches it, and a daemon checking thousands of files grew by tens of GB ([FSHW-160](decisions/2026-12-24-FSHW-160.md)) |
+
+Drop it when the pin or a carried pull request contains
+[#20275](https://github.com/dotnet/fsharp/pull/20275), which rewrites the same function.
+
 ## The analyzer packages
 
 Each is built from the commit the pin names, against the FCS of the same build. The version is
@@ -69,8 +78,8 @@ upstream's own, then the FCS build it was compiled against.
 ## How it is built
 
 `scripts/upstream-fcs.sh <work dir> <out dir>` clones dotnet/fsharp afresh, checks out the pin,
-merges each PR head, and runs upstream's own `build.sh` (its Proto bootstrap compiler, then the
-FCS project alone) with `/p:VersionSuffix=mg.<build>`, where `<build>` is `build` in the pin.
+merges each PR head, applies the pin's patches, and runs upstream's own `build.sh` (its Proto
+bootstrap compiler, then the FCS project alone) with `/p:VersionSuffix=mg.<build>`, where `<build>` is `build` in the pin.
 
 It first builds FCS against nuget.org's FSharp.Core (`fsharpCoreFromNuGet` in the pin, 11.0.102),
 applying [`upstream-fcs/fcs-on-nuget-fsharp-core.patch`](../upstream-fcs/fcs-on-nuget-fsharp-core.patch)
@@ -114,7 +123,9 @@ check fails until it matches.
 5 min 10 s, against a target of under 60 minutes.
 [Run 49784810374](https://github.com/michaelglass/FsHotWatch/actions/runs/49784810374) (2026-12-16) published
 `43.14.200-mg.2` and the three analyzer packages: 4 min 13 s for FCS, 31 s for the analyzers and
-their check, 5 min 9 s for the job. Each run writes its own FCS time to
+their check, 5 min 9 s for the job.
+[Run 51667714036](https://github.com/michaelglass/FsHotWatch/actions/runs/51667714036) (2026-12-24) published
+`43.14.200-mg.3` and all four analyzer packages: 5 min 17 s for FCS, 7 min 13 s for the job. Each run writes its own FCS time to
 `build-result.json` in the `upstream-fcs` artifact and to the run's summary.
 
 ## The analyzers run from the feed
@@ -146,7 +157,7 @@ findings: ["MGA-WILDCARD-001"]
 
 ### In a released fshw
 
-The same day `fshotwatch.cli` `0.14.0-alpha.172` from nuget.org checked a one-file project (macOS,
+On 2026-12-22 `fshotwatch.cli` `0.14.0-alpha.172` from nuget.org checked a one-file project (macOS,
 arm64) whose `analyzers.paths` name the three packages restored from the feed. It refused no set,
 no analyzer crashed, and each package reported the finding the file holds for it:
 
@@ -157,6 +168,10 @@ src/Sample/Sample.fs(3,15): error FL0039: …
 src/Sample/Sample.fs(8,30): error GRA-STRING-002: …
 src/Sample/Sample.fs(17,6): error MGA-WILDCARD-001: …
 ```
+
+On 2026-12-24 `fshotwatch.cli` `0.14.0-alpha.173` did the same with the `mg.3` packages, the lint shim
+`0.7.0-alpha.1` among them: 19 analyzers loaded from 3 paths, none refused, no crash, and the same
+finding from each package.
 
 A consumer's `packageSourceMapping` must map `FSharp.Compiler.Service` and `FSharp.Analyzers.SDK`
 to the feed as well as the analyzer packages: `G-Research.FSharp.Analyzers` depends on our builds

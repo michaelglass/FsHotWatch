@@ -13,6 +13,8 @@
 ///   3. REBUILD the index at T: each resolved analysis written exactly as the cold scan writes a
 ///      live one (`FileCheckedHandler.indexedAnalysisOf`, `IndexMaintenance.writeAnalyses`), in
 ///      one transaction, with the `file_keys` identities T's manifest names; then SEAL it at T.
+///   4. ADOPT T's runtime coverage for each project T's pass vouches for (AUTOMATION-2329), or
+///      runtime selection would find no complete baseline and widen each to every test.
 ///
 /// The restart then diffs T to T' through the existing path, as a daemon that had passed T
 /// would. Every failure leaves the index not sealed at T, and is no baseline.
@@ -23,6 +25,7 @@ open System.IO
 open FsHotWatch
 open FsHotWatch.Events
 open TestPrune.AstAnalyzer
+open TestPrune.Domain
 open FsHotWatch.TestPrune.InputTrees
 open FsHotWatch.TestPrune.PluginState
 
@@ -244,6 +247,9 @@ type RebuildEnv =
         /// Write analyses (one per file) and their `file_keys` identities to the index in one
         /// transaction, or throw having written none (`IndexMaintenance.writeAnalyses`).
         Write: AnalysisResult list -> (string * string) list -> unit
+        /// Give the index other checkouts' complete runtime-coverage baselines, per project
+        /// (`Database.AdoptRuntimeCoverage`), or throw having adopted none.
+        AdoptCoverage: Map<string, RuntimeCoverageBaseline> -> unit
         /// What T's full pass vouches for per project now (`judge` over the current model and
         /// the working tree T is diffed to).
         Judge: TestBaseline.CheckoutRecord -> ReceiptTree -> Map<string, BoxProject>
@@ -290,6 +296,41 @@ let private writeAndSeal
             Ok()
         else
             Error $"the index was rebuilt at %s{record.Tree} but its seal could not be written")
+
+/// Adopt T's runtime coverage for every project T's pass vouches for, and log which got it.
+/// A refused project runs whole, and that run measures its coverage again, so it takes none.
+/// A write that fails leaves the index without it: those projects widen, as they would with
+/// no recorded coverage, and the rebuilt baseline stands.
+let private adoptCoverage
+    (env: RebuildEnv)
+    (record: TestBaseline.CheckoutRecord)
+    (projects: Map<string, BoxProject>)
+    : unit =
+    let vouched =
+        projects
+        |> Map.filter (fun _ project ->
+            match project with
+            | BoxProject.Vouched _ -> true
+            | BoxProject.Refused _ -> false)
+
+    let adopted =
+        record.RuntimeCoverage
+        |> Map.filter (fun project _ -> vouched.ContainsKey project)
+
+    let without =
+        vouched
+        |> Map.keys
+        |> Seq.filter (adopted.ContainsKey >> not)
+        |> String.concat ", "
+
+    try
+        env.AdoptCoverage adopted
+
+        env.Log
+            $"box-baseline: runtime coverage of tree %s{record.Tree} adopted for %d{adopted.Count} of %d{vouched.Count} vouched project(s); not recorded for: %s{without}"
+    with ex ->
+        env.Log
+            $"box-baseline: runtime coverage of tree %s{record.Tree} not adopted: %s{ex.GetType().Name}: %s{ex.Message}"
 
 /// The retained tree closest to `current`, unless it IS `current`; or why none.
 let private candidate
@@ -344,6 +385,9 @@ let rebuild (env: RebuildEnv) (current: ReceiptTree) : Result<BoxRebuilt, string
         | Ok ledger, Ok resolved ->
             writeAndSeal env record resolved
             |> Result.map (fun () ->
+                let projects = env.Judge record current
+                adoptCoverage env record projects
+
                 { Baseline =
                     { Tree = record.Tree
                       Key = record.Key
@@ -353,7 +397,7 @@ let rebuild (env: RebuildEnv) (current: ReceiptTree) : Result<BoxRebuilt, string
                           Entries = record.Entries } }
                   Distance = chosenDistance
                   Ledger = ledger
-                  Projects = env.Judge record current })
+                  Projects = projects })
 
 /// `state` once it restarts from the box baseline `rebuilt` (AUTOMATION-1793 step 2b), as it
 /// would after an own full pass at T: T's pass becomes the ledger's full-suite baseline (the

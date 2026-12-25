@@ -641,6 +641,7 @@ let internal createWithShadow
                 (currentOutcomeKeyResultsIn evidence repoRoot testConfigs)
                 (currentContentInputsIn evidence repoRoot testConfigs)
                 db.GetFileKeys
+                db.GetCompleteRuntimeCoverage
           IndexInputs =
             fun ctx -> ReceiptInputTree.indexInput (compileInputsOf ctx ()) (db.GetFileKeys() |> Map.keys |> Set.ofSeq)
           LoadSeal = fun () -> IndexSeal.load dbPath
@@ -672,6 +673,7 @@ let internal createWithShadow
                     dbPath
                     (writeAnalyses db dbPath busyTimeout (fun label ->
                         ctx.DeclareBoundedWork label ImpactSelectionDeadline))
+                    db.AdoptRuntimeCoverage
                     (projectsOfIn repoRoot ctx.ProjectGraph)
                     (boxJudgeIn repoRoot testConfigs ctx.ProjectGraph)
                     coldScan
