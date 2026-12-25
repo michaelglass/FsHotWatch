@@ -30,7 +30,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="FSharpLintAnalyzerShim" Version="0.7.0-alpha.1.fcs.43.14.200.mg.3" />
+    <PackageReference Include="FSharpLintAnalyzerShim" Version="0.7.0-alpha.1.fcs.43.14.200.mg.4" />
     <!-- The security pins Directory.Packages.props applies to every CPM project (see there). -->
     <PackageReference Include="System.Security.Cryptography.Xml" Version="10.0.13" />
     <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />

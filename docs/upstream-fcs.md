@@ -10,8 +10,8 @@ hosts and publishes them with it (FSHW-60, FSHW-135). This repository restores f
 | | |
 |---|---|
 | Feed | `https://michaelglass.github.io/nuget-feed/index.json` (no token needed) |
-| FCS package | `FSharp.Compiler.Service` `43.14.200-mg.3` |
-| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.3`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.3`<br>`FSharpLintAnalyzerShim` `0.7.0-alpha.1.fcs.43.14.200.mg.3`<br>`MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2.fcs.43.14.200.mg.3` |
+| FCS package | `FSharp.Compiler.Service` `43.14.200-mg.4` |
+| Analyzer packages | `FSharp.Analyzers.SDK` `0.43.1-fcs.43.14.200.mg.4`<br>`G-Research.FSharp.Analyzers` `0.28.0-fcs.43.14.200.mg.4`<br>`FSharpLintAnalyzerShim` `0.7.0-alpha.1.fcs.43.14.200.mg.4`<br>`MichaelGlass.FSharp.Analyzers` `0.2.0-alpha.2.fcs.43.14.200.mg.4` |
 | FSharp.Core | nuget.org's `11.0.102`, served unchanged on the feed too |
 | Pin | [`upstream-fcs/pin.json`](../upstream-fcs/pin.json) |
 | Scripts | [`scripts/upstream-fcs.sh`](../scripts/upstream-fcs.sh), then [`scripts/upstream-analyzers.sh`](../scripts/upstream-analyzers.sh) |
@@ -125,7 +125,9 @@ check fails until it matches.
 `43.14.200-mg.2` and the three analyzer packages: 4 min 13 s for FCS, 31 s for the analyzers and
 their check, 5 min 9 s for the job.
 [Run 51667714036](https://github.com/michaelglass/FsHotWatch/actions/runs/51667714036) (2026-12-24) published
-`43.14.200-mg.3` and all four analyzer packages: 5 min 17 s for FCS, 7 min 13 s for the job. Each run writes its own FCS time to
+`43.14.200-mg.3` and all four analyzer packages: 5 min 17 s for FCS, 7 min 13 s for the job.
+[Run 51678849587](https://github.com/michaelglass/FsHotWatch/actions/runs/51678849587) (2026-12-24) published
+`43.14.200-mg.4` and the same four: 5 min 42 s for FCS, 7 min 37 s for the job. Each run writes its own FCS time to
 `build-result.json` in the `upstream-fcs` artifact and to the run's summary.
 
 ## The analyzers run from the feed
