@@ -257,6 +257,23 @@ let ``a check that skipped no test for want of file events says so`` () =
             <@ summaryOf "file events" output = [ "ci: file events  0 tests skipped for a machine that delivers none" ] @>)
 
 [<Fact>]
+let ``a confirm that timed out before any run completed says what it waited for, not zero tests`` () =
+    withTempDir "ci-halves-timed-out" (fun dir ->
+        let verdict =
+            """{ "runId": null, "producedAt": "PRODUCED_AT", "suites": [],
+  "outcome": { "kind": "incomplete", "reason": "WaitForComplete timed out: test-prune (Slow.Tests 6m 3s)" } }"""
+
+        let code, output =
+            runHalves dir (confirmThatRuns dir verdict 2) (integrationThatRuns 151 0)
+
+        test <@ code = 2 @>
+
+        test
+            <@
+                summaryOf "confirm" output = [ "ci: confirm      no test run completed; incomplete: WaitForComplete timed out: test-prune (Slow.Tests 6m 3s) — FAILED (exit 2)" ]
+            @>)
+
+[<Fact>]
 let ``a red confirm still runs the integration half, and the run is red`` () =
     withTempDir "ci-halves-red-confirm" (fun dir ->
         let verdict = verdictJson "deadbeef" "PRODUCED_AT" [ suite "FsHotWatch.Tests" 10 ]
