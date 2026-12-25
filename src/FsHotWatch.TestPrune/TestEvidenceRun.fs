@@ -799,9 +799,12 @@ let publish
         // into a miss, and it spares what this run just filed. It reads every record in the
         // store, so a run asks for one only when none completed within the interval
         // (AUTOMATION-1665: 110 s of a 125 s post-run tail). The collection is the wiring's
-        // (`OutcomeStore.Wired`): the disk store's GcIfDue, which says when it was not due.
-        PostRunStep.timed producer.RunId "outcome store gc" (fun () ->
-            wired.Collect producer.EarnedAt (Set.ofList filed))
+        // (`OutcomeStore.Wired`): a daemon's runs beside this run, which may complete, and the
+        // next one start, before the collection's last line is logged (FSHW-180).
+        let keep = Set.ofList filed
+
+        wired.RunCollection(fun () ->
+            PostRunStep.timed producer.RunId "outcome store gc" (fun () -> wired.Collect producer.EarnedAt keep))
     | None -> ()
 
     let outcomes =

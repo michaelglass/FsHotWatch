@@ -4,6 +4,10 @@
 
 - fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
   time (FSHW-172).
+- fix: no test run waits for the outcome store's garbage collection, nor does the run queued behind it (FSHW-180). It
+  held one check for 2 minutes after its tests. It now runs beside the runs, one at a time per store, and its lines may
+  follow the run's own completion. A new line gives the number of keys evicted; another says that a run asked for a
+  collection while one was still running. A daemon that stops first leaves the collection to a later run.
 
 ## 0.13.0-alpha.135 - 2026-12-25
 

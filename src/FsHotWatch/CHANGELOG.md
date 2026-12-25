@@ -8,6 +8,11 @@
   daemon's plugins were running, so the next build replaces those; a stop during a scan alone changes nothing (FSHW-172).
 - feat!: `Interruption.Record` gains `Plugins`, and `Interruption.repair` takes the projects' assemblies in place of
   their sources and returns those it dated back (FSHW-172).
+- fix: `OutcomeStore.Store.Gc` can run while records are filed: a key that gets a record after the collection read it is
+  not evicted, and a record filed while its key's directory is being removed is filed all the same (FSHW-180).
+- feat!: `OutcomeStore.GcRun` gains `AlreadyRunning`, since one process runs one `GcIfDue` per store at a time.
+  `OutcomeStore.Wired` gains `RunCollection`, `Wired.diskBeside` is new, and `collectDue` and `Wired.disk` take a
+  function of the whole `GcRun` (FSHW-180).
 
 ## 0.10.0-alpha.137 - 2026-12-25
 

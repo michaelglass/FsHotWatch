@@ -903,6 +903,126 @@ let ``every project a run launched is recorded in the outcome store under its K_
 
         test <@ recorded = List.length testProjects @>)
 
+/// An outcome store beside the checkout `root`.
+let private outcomesBeside (root: string) =
+    OutcomeStore.Store(
+        { Root = Path.Combine(root, "..", "outcomes")
+          Ttl = TimeSpan.FromDays 14.0
+          MaxBytes = 64L * 1024L * 1024L
+          Log = ignore }
+    )
+
+[<Fact(Timeout = RunsTestCapMs)>]
+let ``a collection that does not return holds neither its run nor the run queued behind it (FSHW-180)`` () =
+    withRepo (fun store rootNamed ->
+        let root = rootNamed "a"
+        use release = new System.Threading.ManualResetEventSlim(false)
+        let collections = ref 0
+
+        let wired =
+            { OutcomeStore.Wired.diskBeside (outcomesBeside root) ignore with
+                Collect =
+                    fun _ _ ->
+                        System.Threading.Interlocked.Increment collections |> ignore
+                        release.Wait() }
+
+        let host = ref None
+
+        // A build that arrives while the first run is under way queues the second, and the edit
+        // TZ makes as it runs is what the second has to verify.
+        write root "edit-during-TZ" "X"
+
+        let queueOne =
+            fun _ _ ->
+                match host.Value with
+                | Some(waiting: PluginHost) ->
+                    host.Value <- None
+                    waiting.EmitBuildCompleted(BuildSucceeded)
+                | None -> ()
+
+        let c =
+            checkoutSetUp
+                None
+                (Some queueOne)
+                true
+                root
+                (Some
+                    { wiringFor store with
+                        Outcomes = Some wired })
+                false
+
+        host.Value <- Some c.Host
+
+        try
+            c.Host.EmitBuildCompleted(BuildSucceeded)
+            waitUntilOr "both runs to complete" (fun () -> c.Completions.Count >= 2) HangWaitMs
+            // Positive control: each run did ask for a collection, and none has returned.
+            waitUntilOr "both collections to start" (fun () -> collections.Value >= 2) HangWaitMs
+            test <@ not release.IsSet @>
+        finally
+            release.Set())
+
+[<Fact(Timeout = RunsTestCapMs)>]
+let ``a daemon's own wiring collects beside its runs (FSHW-180)`` () =
+    withRepo (fun _ rootNamed ->
+        let wired = (evidenceWiringWhen true [] (rootNamed "a")).Value.Outcomes.Value
+
+        let collectedOn = System.Threading.Tasks.TaskCompletionSource<int>()
+        wired.RunCollection(fun () -> collectedOn.SetResult Environment.CurrentManagedThreadId)
+        Assert.True(collectedOn.Task.Wait HangWait, "the collection ran")
+        test <@ collectedOn.Task.Result <> Environment.CurrentManagedThreadId @>)
+
+[<Fact(Timeout = RunsTestCapMs)>]
+let ``the log names a collection beside its run: its start, its time and the keys it evicted (FSHW-180)`` () =
+    withRepo (fun store rootNamed ->
+        let root = rootNamed "a"
+        let outcomes = outcomesBeside root
+
+        let expired =
+            OutcomeStore.Record.ofAction
+                (ActionKey.create "check" [ "file", "Old.fs" ])
+                "Old.fs"
+                OutcomeStore.Outcome.Pass
+                "fshw"
+                "ws"
+                (DateTimeOffset.UtcNow.AddDays -15.0)
+
+        test <@ outcomes.Record expired @>
+        let lines = Collections.Concurrent.ConcurrentQueue<string>()
+
+        let logged (text: string) =
+            lines |> Seq.exists (fun line -> line.Contains text)
+
+        using
+            (Logging.installSink
+                { Write = lines.Enqueue
+                  Level = Logging.LogLevel.Info
+                  File = None })
+            (fun _ ->
+                let wired =
+                    OutcomeStore.Wired.diskBeside outcomes (gcLine >> Logging.info "test-prune")
+
+                run (
+                    checkout
+                        root
+                        (Some
+                            { wiringFor store with
+                                Outcomes = Some wired })
+                        false
+                )
+                |> ignore
+
+                waitUntilOr "the collection's last line" (fun () -> logged "outcome store gc: end after") HangWaitMs)
+
+        test <@ logged "outcome store gc: start" @>
+        test <@ logged "outcome store gc: evicted 1 key(s)" @>)
+
+[<Fact>]
+let ``the log says why a run's request for a collection ran none`` () =
+    let at = DateTimeOffset(2026, 12, 24, 18, 0, 0, TimeSpan.Zero)
+    test <@ (gcLine (OutcomeStore.GcRun.NotDue at)).Contains "not due" @>
+    test <@ (gcLine OutcomeStore.GcRun.AlreadyRunning).Contains "still running" @>
+
 /// The `outcomeKeys` a settled `test-scope` reply names, by project.
 let private outcomeKeysIn (c: Checkout) : Map<string, string> =
     match c.Host.RunCommand("test-scope", [||]) |> Async.RunSynchronously with
