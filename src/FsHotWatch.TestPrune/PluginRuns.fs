@@ -79,6 +79,7 @@ let internal commandForceRunWith
     (mode: TestMode)
     (configs: TestConfig list)
     (filter: string option)
+    (traceWait: TraceWait)
     (reply: Tasks.TaskCompletionSource<string>)
     : Async<TestPruneMsg> =
     let repoRoot = env.Config.RepoRoot
@@ -177,7 +178,7 @@ let internal commandForceRunWith
                         launchDeadline
                         maxParallelProjects
                         ctx.Processes
-                        (tracesFor ctx mode)
+                        (tracesFor ctx mode |> Option.map (fun host -> { host with EndWait = traceWait }))
                         commandLaunch.InputTree
                         (compileInputsOf ctx)
                         beforeRun

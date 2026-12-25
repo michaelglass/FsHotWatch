@@ -354,9 +354,10 @@ let internal createFormatCheckWith
 
                         return state
                     | Error(reason, None) ->
-                        // No verdict was earned: the pinned tool could not be run at
-                        // all. A failed status, never a green — and never cached (the
-                        // cache key is `None` for the same reason).
+                        // No verdict was earned: the pinned tool could not be run, or was
+                        // killed. A failed status, never a green — and never cached: with no
+                        // pin the cache key is `None`, and with one the result is withheld.
+                        ctx.WithholdFromCache()
                         ctx.Log $"format check refused: %s{reason}"
 
                         PluginCtxHelpers.failedWith ctx reason $"format check refused: %s{reason}" (elapsed ())

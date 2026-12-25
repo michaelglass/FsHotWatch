@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+- feat!: `TestRunStarted` gains `Origin`, a `TestRunOrigin`: `Launched`, or `ReplayOf` the run a task-cache replay
+  repeats. A replay is announced under a run id of its own, so a subscriber that reads a run's files needs the id of the
+  run that wrote them (FSHW-166).
 - fix: the scan after a daemon was stopped in mid-work no longer changes the time of any source file. It gave every
   source the moment of that stop plus 5 s, so files nobody edited read as newer than the build and the next `test-rerun`
   was refused as "stale build output". It now dates back only the project assemblies written while the stopped
   daemon's plugins were running, so the next build replaces those; a stop during a scan alone changes nothing (FSHW-172).
 - feat!: `Interruption.Record` gains `Plugins`, and `Interruption.repair` takes the projects' assemblies in place of
   their sources and returns those it dated back (FSHW-172).
+- fix: an event a plugin reports with `CompleteWithTimeout` is not stored in the task cache, so a timed-out lint or
+  analyzer run of a file is not replayed as a failure (FSHW-190).
+- feat!: `PluginCtx.WithholdFromCache` says that an event's report is no verdict on its inputs, and stores nothing for
+  it (FSHW-190).
 - fix: a scan or a change batch whose project model is replaced while a checked file's result is published starts again on
   the new model. It ended in `performScan failed: System.AggregateException ... ModelSupersededException`, and the check
   that asked for it had no verdict (FSHW-173).

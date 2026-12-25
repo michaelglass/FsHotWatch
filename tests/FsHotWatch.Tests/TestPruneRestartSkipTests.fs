@@ -244,7 +244,8 @@ let ``a skip's completion with no evidence of this daemon's to keep publishes a 
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = System.DateTime.UtcNow }
+          StartedAt = System.DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId

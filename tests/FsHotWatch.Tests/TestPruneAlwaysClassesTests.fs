@@ -148,6 +148,7 @@ let private fixture (launchConfigs: TestConfig list) =
           ReportProgress = ignore
           Log = ignore
           CompleteWithTimeout = ignore
+          WithholdFromCache = ignore
           RunExclusive = fun _ _ -> Claimed
           Processes = None
           RunExclusiveShared =
@@ -181,7 +182,8 @@ let private finishedGreen (launch: TestRunLaunch) =
 
     let started: TestRunStarted =
         { RunId = runId
-          StartedAt = DateTime.UtcNow }
+          StartedAt = DateTime.UtcNow
+          Origin = TestRunOrigin.Launched }
 
     let completed: TestRunCompleted =
         { RunId = runId
