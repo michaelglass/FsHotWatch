@@ -4,6 +4,9 @@
 
 - fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
   time (FSHW-172).
+- fix: the nightly shadow of the references key no longer counts a file compiled into several projects as a differing
+  test-prune analysis when the impact index holds the analysis of another of its projects (FSHW-162). The daemon's log
+  now names the files that do differ.
 
 ## 0.13.0-alpha.135 - 2026-12-25
 

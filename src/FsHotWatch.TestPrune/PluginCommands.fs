@@ -59,10 +59,11 @@ type internal CommandEnv =
         Queries: ImpactQueries
         BaselineInvalidReason: VerificationDebt -> string option
         /// AUTOMATION-1816 step 2b: S and S' for a nightly's request (`ReferencesShadowSelection`),
-        /// given how many analyses are pending a flush; refused unless the index holds this run's
-        /// analysis (`IndexAtRun`).
+        /// given the graph naming the projects that compile each file and how many analyses are
+        /// pending a flush; refused unless the index holds this run's analysis (`IndexAtRun`).
         ShadowSelections:
-            int
+            ProjectGraphAccessor
+                -> int
                 -> FsHotWatch.ReferencesShadowJson.TestPruneRequest
                 -> FsHotWatch.ReferencesShadowReport.SelectionsAnswer
     }
@@ -605,7 +606,7 @@ let internal pluginCommands (env: CommandEnv) =
 
     let commands =
         [ FsHotWatch.ReferencesShadowJson.TestPruneCommand,
-          PluginCommand.Observe(fun (_ctx: CommandReadCtx) (state: TestPruneState) (args: string array) ->
+          PluginCommand.Observe(fun (ctx: CommandReadCtx) (state: TestPruneState) (args: string array) ->
               async {
                   match
                       args
@@ -616,7 +617,9 @@ let internal pluginCommands (env: CommandEnv) =
                       let pending = state.PendingAnalysis |> Map.toSeq |> Seq.sumBy (snd >> List.length)
 
                       return
-                          FsHotWatch.ReferencesShadowJson.SelectionsReply.toJson (env.ShadowSelections pending request)
+                          FsHotWatch.ReferencesShadowJson.SelectionsReply.toJson (
+                              env.ShadowSelections ctx.ProjectGraph pending request
+                          )
                   | None -> return invalidArg "args" "expects a ReferencesShadowJson.TestPruneRequest"
               })
           |> PluginCommand.typed FsHotWatch.ReferencesShadowJson.SelectionsSchema

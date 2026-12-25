@@ -64,3 +64,6 @@ compare. Rejected:
   since a cohort sealed it), at the tree on disk now, with nothing pending a flush. Otherwise
   test-prune refuses, and the report files the test-prune comparison as `invalid` with the reason:
   loud in the report, never a gate failure.
+- The impact index keeps one analysis per path, so test-prune compares a file compiled into several
+  projects under the project whose analysis the index holds, whichever project the scan named the file
+  by. The two analyses may differ in the project name of their tests alone (FSHW-162).
