@@ -402,7 +402,7 @@ let symbolSelection
         TraceSelect.select
             testProject
             universe
-            (fun key -> store.TryRead(key, fingerprint))
+            (store.ReadByScope(universe, fingerprint))
             (fun symbol ->
                 if changed.Contains symbol then
                     Some "mutant"

@@ -531,7 +531,7 @@ let ``adding a nullary case reselects every test that enumerates the union, and 
         TraceSelect.select
             "FxTests"
             universe
-            (fun k -> e.Store.TryRead(k, e.Summary.EnvFingerprint.Value))
+            (e.Store.ReadByScope(universe, e.Summary.EnvFingerprint.Value))
             // Exactly what the edit did to the union, with every other symbol as recorded.
             (fun n -> if n = Colour then after.TryFind n else before.TryFind n)
             (TraceIngest.currentInputHash Fixtures.repoRoot)

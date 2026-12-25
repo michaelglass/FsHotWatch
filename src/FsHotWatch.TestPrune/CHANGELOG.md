@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: the trace shadow (`tests.traces.select: "shadow"`) reads and judges each stored scope once instead of once per
+  test, which took 5 to 6 minutes of CPU per run of a large suite (FSHW-181).
 - fix: `test-rerun` answers with its totals and exit code when its tests have finished, though the symbol index is still
   folding or traces are still being stored (FSHW-155). Its run waited for them longer than `test-rerun` itself did,
   which then said "NOTHING RAN TO COMPLETION", exit 6. The run now stops waiting for traces 30 s before `--wait-sec` ends

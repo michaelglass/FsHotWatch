@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- perf!: `TraceSelect.select` takes the traces of its tests as `StoredTraces` (`Store.ReadByScope`) in place of a
+  function that reads one test's trace, and judges each stored scope once instead of once per test (FSHW-181). It
+  selects the same tests by the same rules and names the same first change.
 - perf: ingesting a run whose tests already have traces reads each stored scope once instead of once per test
   (FSHW-182). Finding the order-unstable symbols read the previous trace of every test on its own, and nearly all of
   each trace was the same shared type-initializer scopes. New: `Store.ReadByScope`, with `StoredTraces`, `StoredTest`
