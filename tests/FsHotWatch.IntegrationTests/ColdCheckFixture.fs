@@ -230,6 +230,39 @@ let private daemonLog (daemon: Child) =
     with readFailure ->
         $"(the daemon's output could not be read: %s{readFailure.Message})"
 
+/// The daemon log's last `NO FILE EVENTS` line, unless a later line says that the stream's events
+/// came late or were dropped. `StreamCanary` writes the three lines.
+let private unresolvedStall (log: string) : string option =
+    // slop: allow the daemon's output is text and holds no structured form of these lines. What is
+    // found is only quoted, and DeclaredFileCommandTests feeds this the lines StreamCanary builds.
+    log.Split '\n'
+    |> Array.fold
+        (fun stall line ->
+            if line.Contains "NO FILE EVENTS for " then
+                Some(line.Trim())
+            elif
+                line.Contains "FILE EVENTS WERE LATE, not lost, for "
+                || line.Contains "FILE EVENTS WERE DROPPED for "
+            then
+                None
+            else
+                stall)
+        None
+
+/// What a test whose body threw `failure` ends with, once its daemon has stopped. A skip stays a
+/// skip and a failure a failure, whatever the log holds: a skip only quotes an unresolved stall
+/// from it, and a failure carries all of it.
+let withDaemonLog (log: string) (failure: exn) : exn =
+    match failure with
+    | :? Xunit.Sdk.SkipException as skipped ->
+        match unresolvedStall log with
+        | None -> skipped
+        | Some stall ->
+            // The message starts with xUnit's skip marker, which `ForSkip` adds again.
+            let reason = skipped.Message.Substring Xunit.v3.DynamicSkipToken.Value.Length
+            Xunit.Sdk.SkipException.ForSkip $"%s{reason}. The daemon's log: %s{stall}"
+    | _ -> Exception($"%s{failure.Message}\n\n--- owned daemon output ---\n%s{log}", failure)
+
 /// Own a foreground daemon in `root` for `body`, then stop it. `requireCold`: no earlier daemon
 /// has run here. The body's result, and the daemon's own output once it has stopped.
 let withDaemonOutput requireCold clock root body =
@@ -265,21 +298,18 @@ let withDaemonOutput requireCold clock root body =
     | Ok result, DaemonEnd.Exited ->
         // Reaped: its streams have closed.
         result, output clock daemon
-    // A skip keeps its own reason: with the daemon's log around it, it would read as a failure.
-    | Error(:? Xunit.Sdk.SkipException as skipped), DaemonEnd.Exited -> raise skipped
     | Ok _, DaemonEnd.Killed why ->
         failwith $"the owned daemon was KILLED: %s{why}\n\n--- owned daemon output ---\n%s{daemonLog daemon}"
-    | Error failure, ending ->
-        // The verdict says WHAT refused; only the daemon's own log says what its plugins
-        // did to get there, and the scenario's temporary directory is deleted with it.
+    // The verdict says WHAT refused; only the daemon's own log says what its plugins
+    // did to get there, and the scenario's temporary directory is deleted with it.
+    | Error failure, DaemonEnd.Exited -> raise (withDaemonLog (daemonLog daemon) failure)
+    // The kill comes first in the message: xUnit skips on any message that starts with its skip
+    // marker, and a killed daemon must fail the test even when its body ended in a skip.
+    | Error failure, DaemonEnd.Killed why ->
         let killed =
-            match ending with
-            | DaemonEnd.Exited -> ""
-            | DaemonEnd.Killed why -> $"\n\nThe owned daemon was then KILLED: %s{why}"
+            $"The owned daemon was KILLED: %s{why}\n\nBefore that, the test ended with: %s{failure.Message}"
 
-        raise (
-            Exception($"%s{failure.Message}%s{killed}\n\n--- owned daemon output ---\n%s{daemonLog daemon}", failure)
-        )
+        raise (withDaemonLog (daemonLog daemon) (Exception(killed, failure)))
 
 /// Own a foreground daemon in a tree no daemon has run in, for `body`.
 let withDaemon clock root body =
