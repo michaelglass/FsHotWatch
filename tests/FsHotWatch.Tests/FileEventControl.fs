@@ -16,10 +16,10 @@
 module FsHotWatch.Tests.FileEventControl
 
 open System
-open System.Diagnostics
 open System.IO
 open System.Threading
 open Xunit
+open FsHotWatch
 open FsHotWatch.TestRoots
 open FsHotWatch.Tests
 
@@ -53,6 +53,23 @@ let defaultPace =
       Silence = TimeSpan.FromSeconds 20.0
       Grace = TimeSpan.FromSeconds 5.0 }
 
+/// The time a wait runs on. A test of the wait moves it itself, so that how soon the machine wakes
+/// a paused thread decides nothing (FSHW-189).
+type Time =
+    {
+        /// Time the host has been awake, from any origin (`HostClock.Clock.AwakeNow`).
+        AwakeNow: unit -> TimeSpan
+        Pause: TimeSpan -> unit
+    }
+
+[<WallClock("polling primitive: the interval between polls of a condition the caller then asserts on; never the claim, and the caller's budget reports a condition that never holds")>]
+let private realTime: Time =
+    { AwakeNow = HostClock.system.AwakeNow
+      Pause = fun by -> Thread.Sleep by }
+
+/// From one look at whether the event came to the next.
+let private lookEvery = TimeSpan.FromMilliseconds 50.0
+
 /// The figures of a wait in which the machine delivered nothing.
 type Silence =
     { Waited: TimeSpan
@@ -71,22 +88,24 @@ type Ending =
 /// The control, once open.
 type private Opened =
     { Control: IControl
-      Age: Stopwatch
+      OpenedAt: TimeSpan
       mutable Writes: int
       mutable ServedAt: TimeSpan option }
 
 /// Run `write` every `pace.Write` until `came ()` holds or `budget` is spent, and then until the
 /// control has answered. `openControl` is `None` where the platform has no control: every
 /// expiry is then `TimedOut`.
-[<WallClock("polling primitive: the interval between polls of a condition the caller then asserts on; never the claim, and the caller's budget reports a condition that never holds")>]
 let awaitWith
+    (time: Time)
     (pace: Pace)
     (openControl: (unit -> IControl) option)
     (write: int -> unit)
     (came: unit -> bool)
     (budget: TimeSpan)
     : Ending =
-    let clock = Stopwatch.StartNew()
+    let started = time.AwakeNow()
+    /// Since the wait began.
+    let elapsed () = time.AwakeNow() - started
     let mutable opened: Opened option = None
     let mutable writes = 0
     let mutable nextWrite = TimeSpan.Zero
@@ -94,7 +113,7 @@ let awaitWith
 
     let writeAll () =
         // Past the budget only the control is still asked.
-        if clock.Elapsed < budget then
+        if elapsed () < budget then
             write writes
             writes <- writes + 1
 
@@ -103,22 +122,22 @@ let awaitWith
             control.Control.Write()
             control.Writes <- control.Writes + 1)
 
-        nextWrite <- clock.Elapsed + pace.Write
+        nextWrite <- elapsed () + pace.Write
 
     /// What an event still missing after `budget` means, or `None` while the control may yet answer.
     let verdict () =
         match opened with
         | None -> if openControl.IsNone then Some Ending.TimedOut else None
         | Some { ServedAt = Some servedAt } ->
-            if clock.Elapsed - servedAt >= pace.Grace then
+            if elapsed () - servedAt >= pace.Grace then
                 Some Ending.TimedOut
             else
                 None
-        | Some control when control.Age.Elapsed >= pace.Silence ->
+        | Some control when elapsed () - control.OpenedAt >= pace.Silence ->
             Some(
                 Ending.MachineSilent
-                    { Waited = clock.Elapsed
-                      ControlWaited = control.Age.Elapsed
+                    { Waited = elapsed ()
+                      ControlWaited = elapsed () - control.OpenedAt
                       ControlWrites = control.Writes }
             )
         | Some _ -> None
@@ -126,32 +145,32 @@ let awaitWith
     try
         while ending.IsNone do
             match opened, openControl with
-            | None, Some start when clock.Elapsed >= min pace.Alone budget ->
+            | None, Some start when elapsed () >= min pace.Alone budget ->
                 opened <-
                     Some
                         { Control = start ()
-                          Age = Stopwatch.StartNew()
+                          OpenedAt = elapsed ()
                           Writes = 0
                           ServedAt = None }
 
-                nextWrite <- clock.Elapsed
+                nextWrite <- elapsed ()
             | _ -> ()
 
-            if clock.Elapsed >= nextWrite then
+            if elapsed () >= nextWrite then
                 writeAll ()
 
             match opened with
             | Some control when control.ServedAt.IsNone && control.Control.Served ->
-                control.ServedAt <- Some clock.Elapsed
+                control.ServedAt <- Some(elapsed ())
             | _ -> ()
 
             if came () then
                 ending <- Some Ending.Came
-            elif clock.Elapsed >= budget then
+            elif elapsed () >= budget then
                 ending <- verdict ()
 
             if ending.IsNone then
-                Thread.Sleep 50
+                time.Pause lookEvery
 
         ending.Value
     finally
@@ -229,7 +248,7 @@ let concluded (ending: Ending) : bool =
 /// Run `write` every 2 s until `came ()` holds. False when `budgetMs` ran out though the machine
 /// delivers events; a machine that delivers none skips the test.
 let writeUntilEvent (write: int -> unit) (came: unit -> bool) (budgetMs: int) : bool =
-    awaitWith defaultPace systemControl write came (TimeSpan.FromMilliseconds(float budgetMs))
+    awaitWith realTime defaultPace systemControl write came (TimeSpan.FromMilliseconds(float budgetMs))
     |> concluded
 
 /// `writeUntilEvent` for an edit that is already made, or that something else makes.
