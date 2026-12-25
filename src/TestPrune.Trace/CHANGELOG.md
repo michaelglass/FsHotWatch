@@ -9,6 +9,8 @@
 - feat: `IngestSummary.Steps` says how long each step of an ingestion took (`IngestStep`, `ingestStepName`).
 - fix!: `TraceIngest.detectUnstable`, which compared one test, is replaced by `TraceIngest.unstableSymbols`, which
   compares all the tests of a run and finds the same symbols; `IngestSummary` has the new field `Steps`.
+- feat: `TraceStore.Store.OpenSnapshot` opens a trace store for reading as it is at the call, whatever other
+  connections record after it (FSHW-177).
 
 ## 0.11.3 - 2026-12-24
 

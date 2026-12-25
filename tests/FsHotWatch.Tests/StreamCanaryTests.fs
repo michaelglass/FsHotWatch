@@ -133,8 +133,8 @@ let ``closing while the witness is asked ends the wait`` () =
     (canary :> IDisposable).Dispose()
     test <@ recorded.Warnings.Length = 1 && recorded.Warnings.Head.Contains "never arrived" @>
 
-/// Over a real stream. fseventsd may be stalled on the machine running this, so neither test
-/// waits for an event that has to come in time.
+/// Over a real stream. fseventsd may be stalled on the machine running this: the first test is then
+/// skipped (`FileEventControl`), and the second accepts a silent stream as an answer.
 [<Collection("MacFsEvents")>]
 type RealStreamTests() =
     [<Fact(Timeout = 150000)>]
@@ -161,8 +161,10 @@ type RealStreamTests() =
                 let arrived () =
                     not recorded.Infos.IsEmpty || recorded.Warnings.Length > 1
 
-                if not (waitUntilTrue arrived 120000) then
-                    Assert.Skip $"fseventsd delivered nothing in 120 s: %A{recorded.Warnings}"
+                Assert.True(
+                    FileEventControl.waitForFileEvent arrived 120000,
+                    $"the canary was not answered: %A{recorded.Warnings}"
+                )
 
                 test <@ handled |> Seq.forall (fun path -> not (path.Contains "fshw-canary")) @>)
 

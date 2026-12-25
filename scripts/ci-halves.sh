@@ -30,12 +30,16 @@
 # fact run, and nothing said so. The last lines now state each half:
 #
 #   ci: confirm      ran N tests in run X[; K suite(s) reused from earlier runs: P (run Y), ...]
+#   ci: confirm      no test run completed; incomplete: <the verdict's reason> — FAILED (exit 2)
 #   ci: confirm      REUSED run X (<producedAt>) — this ci ran no confirm tests
 #   ci: confirm      confirm --run-once refused: a daemon (pid P) is running on this workspace — FAILED (exit 2)
 #   ci: confirm      produced no verdict of this run — FAILED (exit N)
 #   ci: integration  ran N tests, F failed
 #   ci: integration  NOT RUN — no test summary in its output (exit N)
 #   ci: integration  INFRASTRUCTURE FAILURE — killed by SIGHUP before it reported a result
+#
+#   ci: file events  0 tests skipped for a machine that delivers none
+#   ci: file events  N test(s) SKIPPED: this machine delivered no file event (<test>; <test>)
 #
 # with " — FAILED (exit N)" appended to a half that failed, and before them, only when a live
 # daemon was registered, one of
@@ -55,6 +59,12 @@
 # produced before this confirm started. The confirm fast path leaves verdict.json byte-identical,
 # so a verdict stamped earlier is the earlier run's; one stamped at or after the start is this
 # run's. The counts come from verdict.json, not from screen-scraping confirm's output.
+#
+# The file events line (FSHW-186): a test that waits for a real macOS file event is skipped, not
+# failed, when an independent stream got none either. The two halves inherit the path of a list,
+# to which each such test adds its name (tests/FsHotWatch.Tests/FileEventControl.fs), and the line is
+# printed at 0 too, so that a machine that never delivers events shows in every check it runs. It
+# counts the tests this ci ran, not those of a suite or run it reused.
 #
 # The SIGHUP line (FSHW-41): mise runs this script in a process group of its own and passes a
 # SIGHUP it receives on to that whole group, and this script passes it on to the running half, so
@@ -105,6 +115,10 @@ pidfile=.fshw/daemon.pid
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ci-halves.XXXXXX")
 recorders=
 trap 'kill $recorders 2>/dev/null; rm -rf "$scratch"' EXIT
+
+# Where a test skipped for want of file events adds its name, one line each.
+export FSHW_TESTS_WITHOUT_FILE_EVENTS=$scratch/without-file-events
+: >"$FSHW_TESTS_WITHOUT_FILE_EVENTS"
 
 # A trapped signal is back at its default in the halves' own processes.
 half=
@@ -338,9 +352,12 @@ if [ "$verdict_owner" = this-run ]; then
   confirm_line=$(jq -r '
     ([.suites[]? | select(.reusedFrom == null) | .total] | add // 0) as $ran
     | [.suites[]? | select(.reusedFrom != null) | "\(.project) (run \(.reusedFrom.runId))"] as $reused
-    | "ran \($ran) tests in run \(.runId)"
+    | (if .runId == null then "no test run completed" else "ran \($ran) tests in run \(.runId)" end)
       + (if ($reused | length) > 0
          then "; \($reused | length) suite(s) reused from earlier runs: \($reused | join(", "))"
+         else "" end)
+      + (if .outcome.kind == "incomplete"
+         then "; incomplete: \(.outcome.reason | gsub("\\s+"; " "))"
          else "" end)' "$verdict")$(failed_suffix "$confirm_rc")
   [ "$confirm_rc" -eq 0 ] || confirm_ok=0
 elif [ "$verdict_owner" = earlier ] && [ "$confirm_rc" -eq 0 ]; then
@@ -380,10 +397,18 @@ else
   integration_ok=0
 fi
 
+without_events=$(awk 'END { print NR }' "$FSHW_TESTS_WITHOUT_FILE_EVENTS")
+if [ "$without_events" -eq 0 ]; then
+  events_line="0 tests skipped for a machine that delivers none"
+else
+  events_line="$without_events test(s) SKIPPED: this machine delivered no file event ($(awk 'NR > 1 { printf "; " } { printf "%s", $0 }' "$FSHW_TESTS_WITHOUT_FILE_EVENTS"))"
+fi
+
 echo
 if [ -n "$daemon_line" ]; then echo "ci: daemon       $daemon_line"; fi
 echo "ci: confirm      $confirm_line"
 echo "ci: integration  $integration_line"
+echo "ci: file events  $events_line"
 if [ "$hung_up" -eq 1 ]; then report_sighup; fi
 
 if [ "$confirm_ok" -eq 1 ] && [ "$integration_ok" -eq 1 ]; then exit 0; fi

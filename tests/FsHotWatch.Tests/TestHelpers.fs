@@ -483,18 +483,11 @@ let awaitServing (pipe: string) (stopped: unit -> string option) : unit =
 /// A caller's budget is not a statement about how fast the filesystem is. The
 /// large ones absorb stalls seen only under full-suite load; the same tests
 /// finish in about a second on their own.
-[<WallClock("polling primitive: the interval between polls of a condition the caller then asserts on; never the claim, and the caller's budget reports a condition that never holds")>]
+///
+/// A stall longer than the budget is the machine's, not the watcher's: when an independent
+/// control stream gets nothing either, the test is skipped (`FileEventControl`, FSHW-186).
 let probeLoop (write: int -> unit) (hasEvent: unit -> bool) (timeoutMs: int) =
-    let overall = Deadline.AfterMs timeoutMs
-    let mutable probe = 0
-
-    while not (hasEvent ()) && overall.Remains do
-        write probe
-        probe <- probe + 1
-        let batch = Deadline.AfterMs 2000
-
-        while not (hasEvent ()) && overall.Remains && batch.Remains do
-            Thread.Sleep(50)
+    FileEventControl.writeUntilEvent write hasEvent timeoutMs |> ignore
 
 /// Repeatedly write probe files to a directory every 2s until hasEvent returns true.
 let probeUntilEvent (dir: string) (hasEvent: unit -> bool) (timeoutMs: int) =

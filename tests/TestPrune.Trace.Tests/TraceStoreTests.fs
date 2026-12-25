@@ -71,6 +71,19 @@ let ``a test's trace is the union of its own scopes and the scopes it inherits``
     test <@ t.Inputs = set [ "read", "cfg/app.json", "fh" ] @>
 
 [<Fact>]
+let ``a snapshot reads the store as it was opened, whatever is recorded after`` () =
+    let path = tempPath ()
+    use store = Store.Open path
+    store.RecordRun(run "r1", [ testScope "T:1" [ "Lib.f", "h1" ] ], [ passed "P|Ns.C|m" [ "T:1" ] ])
+
+    use snapshot = Store.OpenSnapshot path
+    store.RecordRun(run "r2", [ testScope "T:1" [ "Lib.f", "h2" ] ], [ passed "P|Ns.C|m" [ "T:1" ] ])
+
+    test <@ (snapshot.TryRead("P|Ns.C|m", "E1")).Value.Symbols = set [ "Lib.f", "h1" ] @>
+    test <@ snapshot.Runs "P" |> List.map _.RunId = [ "r1" ] @>
+    test <@ (store.TryRead("P|Ns.C|m", "E1")).Value.Symbols = set [ "Lib.f", "h2" ] @>
+
+[<Fact>]
 let ``a fixture scope linked from many tests is stored once`` () =
     let path = tempPath ()
 

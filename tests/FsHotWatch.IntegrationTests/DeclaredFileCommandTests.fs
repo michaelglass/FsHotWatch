@@ -62,7 +62,8 @@ let private write (root: string) (rel: string) (text: string) =
 
 /// How long the watcher may take to report an edit. No bound of fshw's stands behind it: macOS
 /// delivers the event, and on 2026-12-24 fseventsd delivered none to any process for 203 s
-/// (FSHW-170). The daemon warns of such a stall after 10 s, in the log a failure prints.
+/// (FSHW-170). The daemon warns of such a stall after 10 s, in the log a failure prints. A stall
+/// that outlasts this wait skips the test (`FileEventControl`).
 let private deliveryWaitMs = 360000
 
 [<Fact(Timeout = 900000)>]
@@ -100,7 +101,9 @@ let ``an edit to a declared file outside the roots runs only its class, with no 
                 write root rel "edited"
 
                 Assert.True(
-                    waitUntilTrue (fun () -> not (List.isEmpty (ranSince before))) (remaining clock deliveryWaitMs),
+                    FileEventControl.waitForFileEvent
+                        (fun () -> not (List.isEmpty (ranSince before)))
+                        (remaining clock deliveryWaitMs),
                     $"no test ran after %s{rel} was edited. Whether macOS delivered any file event is in the daemon's [fsevents] lines below"
                 )
 

@@ -66,11 +66,12 @@ open FsHotWatch.TestPrune.PluginFold
 /// bounded).
 ///
 /// Empty launch set: `run-tests` is a manual FORCE run (optionally
-/// filtered to a subset / only-failed). It is NOT the impact-analysis
-/// queue-draining path, and a filtered force-run may not cover every
-/// queued symbol — so it commits NOTHING from the pending-verification
-/// queue (over-testing is the safe direction). The queue drains through
-/// the normal BuildCompleted impact flow.
+/// filtered to a subset / only-failed), and a filtered force-run may not
+/// cover every queued symbol, so it selects none. What was owed when it
+/// launched is attached to it instead (`requestTestRunWith`), and
+/// `settleDebt` discharges that only when the run proves to be a full
+/// suite over an unmoved tree; any other force-run commits NOTHING from
+/// the pending-verification queue (over-testing is the safe direction).
 let internal commandForceRunWith
     (env: RunEnv)
     (ctx: PluginCtx<TestPruneMsg>)
@@ -133,7 +134,7 @@ let internal commandForceRunWith
           FullSuiteCause = FullSuiteCause.ForceRun
           SeedFanout = SeedFanoutReading.NoSelection
           Price = None
-          TraceShadow = []
+          TraceShadow = None
           SelectedBy =
             configs
             |> List.map (fun c ->

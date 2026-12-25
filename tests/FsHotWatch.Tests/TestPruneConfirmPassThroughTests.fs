@@ -142,13 +142,19 @@ type private Setup =
         EditMidRun: bool
         /// After the run, a `check` over the same unchanged tree in the same daemon.
         WarmCheck: bool
+        /// How many runs, from the first, lose their test host: it exits 7 and leaves no report.
+        AbortedRuns: int
+        /// Once the held run ends, run the suite as `confirm`'s escalation does.
+        ForcedRun: bool
     }
 
 let private setup scope cohorts =
     { Scope = scope
       Cohorts = cohorts
       EditMidRun = false
-      WarmCheck = false }
+      WarmCheck = false
+      AbortedRuns = 0
+      ForcedRun = false }
 
 /// What a `check` after the scenario cost, in the same daemon over the unchanged tree.
 type private Warm =
@@ -307,6 +313,7 @@ let private runScenario (root: string) (setup: Setup) =
             + $"touch '%s{started}'\n"
             + gatedWait root release 7500
             + "\n"
+            + $"if [ $(wc -l < '%s{runMarker}') -le %d{setup.AbortedRuns} ]; then exit 7; fi\n"
             + "cov=''; name=''; dir=''\n"
             + "while [ $# -gt 0 ]; do\n"
             + "  case \"$1\" in\n"
@@ -443,6 +450,10 @@ let private runScenario (root: string) (setup: Setup) =
         File.WriteAllText(release, "")
         waitForQuiescent host RealCheckWaitMs
 
+        if setup.ForcedRun then
+            host.RunCommand("run-tests", [| "{}" |]) |> Async.RunSynchronously |> ignore
+            waitForQuiescent host RealCheckWaitMs
+
         let runCount () = File.ReadAllLines(runMarker).Length
 
         // A status reaches `statuses` through the host's trigger agent, after the host
@@ -556,7 +567,35 @@ let ``a tree edit during a confirm leaves no verdict and never a second run`` ()
 
     match outcome.Status with
     | Some(Completed _) -> Assert.Fail("a run over a tree that moved under it must not report green")
-    | _ -> ()
+    | status ->
+        // The red names the symbol the run left owed, and the tests did run.
+        let text = $"%A{status}"
+        test <@ text.Contains "Lib.foo" @>
+        test <@ not (text.Contains "did not run") @>
+
+/// FSHW-148: a `confirm` whose first full run loses its test host runs the suite again
+/// (`run-tests`). What sealed during the lost run is owed when that second run launches.
+let private afterLostHost abortedRuns cohorts =
+    { setup Confirm cohorts with
+        AbortedRuns = abortedRuns
+        ForcedRun = true }
+
+[<Fact(Timeout = RealCheckTestCapMs)>]
+let ``symbols found during a run that lost its host are cleared by the full run that follows`` () =
+    let outcome =
+        scenarioWith "tp-pt-lost-host" (afterLostHost 1 [ BootScan; inSession ])
+
+    Assert.Equal(2, outcome.RunCount)
+    test <@ Set.isEmpty outcome.Queue @>
+    test <@ outcome.Baseline |> Option.isSome @>
+    assertGreen outcome
+
+[<Fact(Timeout = RealCheckTestCapMs)>]
+let ``symbols found during a run that lost its host stay owed when the next run loses it too`` () =
+    let outcome = scenarioWith "tp-pt-lost-twice" (afterLostHost 2 [ BootScan ])
+    Assert.Equal(2, outcome.RunCount)
+    test <@ outcome.Queue.Contains "Lib.foo" @>
+    test <@ outcome.Baseline |> Option.isNone @>
 
 [<Fact(Timeout = RealCheckTestCapMs)>]
 let ``check attaches boot-scan debt to its in-flight full run`` () =

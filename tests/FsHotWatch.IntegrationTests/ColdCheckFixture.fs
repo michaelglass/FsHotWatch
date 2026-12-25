@@ -265,6 +265,8 @@ let withDaemonOutput requireCold clock root body =
     | Ok result, DaemonEnd.Exited ->
         // Reaped: its streams have closed.
         result, output clock daemon
+    // A skip keeps its own reason: with the daemon's log around it, it would read as a failure.
+    | Error(:? Xunit.Sdk.SkipException as skipped), DaemonEnd.Exited -> raise skipped
     | Ok _, DaemonEnd.Killed why ->
         failwith $"the owned daemon was KILLED: %s{why}\n\n--- owned daemon output ---\n%s{daemonLog daemon}"
     | Error failure, ending ->

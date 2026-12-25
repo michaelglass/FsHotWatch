@@ -370,20 +370,22 @@ let internal assembleRunResults (facts: CompletionRunFacts) : AssembledRunResult
         failedTests |> CheckReach.classifyEvidence launch.WouldHaveRun
 
     // Shadow trace selection: store the launch's comparison with this
-    // run's failed tests. A run with no complete report judges no miss.
-    match traces with
-    | Some wiring when not launch.TraceShadow.IsEmpty ->
+    // run's failed tests, whenever it is done: this completion does not wait
+    // for it. A run with no complete report judges no miss.
+    match traces, launch.TraceShadow with
+    | Some wiring, Some readings ->
         let ranInFull, failedKeys =
             shadowFacts launch.Selection (Set.ofSeq completed.Results.Keys) (Set.ofSeq launch.Reused.Keys) failedTests
 
-        TraceShadow.atCompletion
+        TraceShadow.storeWhenComputed
             wiring.Policy
             repoRoot
-            launch.TraceShadow
+            readings
             (completed.RunId.ToString "N")
             ranInFull
             failedKeys
             (Logging.info "test-prune")
+        |> ignore
     | _ -> ()
 
     // Classified HERE, against THIS run's failures and the
@@ -597,16 +599,37 @@ type internal DebtSettlementFacts =
       NoUnrunnableCoverers: Lazy<bool>
       Debt: CompletionDebt }
 
+/// Why a completed run left a symbol owed (FSHW-148).
+[<RequireQualifiedAccess>]
+type internal StillOwed =
+    /// The run was aborted, so it discharges nothing.
+    | RunAborted
+    /// The project model it was selected under was replaced while it ran.
+    | ModelReplaced
+    /// The symbol became owed, or was edited again, after the run captured what it owes.
+    | NewerThanRun
+    /// The run was a filtered or partial one, launched without selecting the symbol's tests.
+    | RunNotFull
+    /// An input file moved while the run was in flight.
+    | TreeMoved
+    /// These projects cover the symbol and did not pass in the run.
+    | NotPassedIn of projects: Set<string>
+
 /// What a completion settled: the debt it leaves, and the facts about the run the rest of
 /// the fold reads.
 type internal DebtSettlement =
-    { Aborted: bool
-      ProjectPassed: string -> bool
-      CoveredByConstruction: bool
-      Debt: VerificationDebt
-      AbsorbedProjects: Set<string>
-      ExecutedFullSuite: bool
-      EarnsBaseline: bool }
+    {
+        Aborted: bool
+        ProjectPassed: string -> bool
+        CoveredByConstruction: bool
+        Debt: VerificationDebt
+        /// Why each symbol left in `Debt.PendingQueue` is still owed. Asks the index per
+        /// symbol, so only a report that is not green asks it.
+        WhyOwed: unit -> Map<StillOwed, Set<string>>
+        AbsorbedProjects: Set<string>
+        ExecutedFullSuite: bool
+        EarnsBaseline: bool
+    }
 
 /// Settle what a completion owes: commit the symbols it covered green, retire and absorb
 /// runtime obligations and fanout, record ingested coverage, recover unknown debt, and
@@ -672,38 +695,55 @@ let internal settleDebt (facts: DebtSettlementFacts) : DebtSettlement =
         && runnableProjects |> Set.forall projectPassed
         && noUnrunnableCoverers.Value
 
+    // Whether this run discharges `symbol`, and if not, why. The one rule behind both what
+    // is committed and what a red run says of what it left.
+    let discharge (symbol: string) : Result<unit, StillOwed> =
+        let revision = revisionOf state.Debt symbol
+
+        let launchedCurrent =
+            Set.contains symbol launch.Symbols
+            && revision = (Map.tryFind symbol launch.SymbolRevisions |> Option.defaultValue 0L)
+
+        // Only a passing project's tests, over the tree the symbol was captured on, count.
+        let coveredGreen () =
+            if coveredByConstruction then
+                Ok()
+            else
+                let covering =
+                    match Map.tryFind symbol launch.CoveringProjectsBySymbol with
+                    | Some projects -> projects
+                    | None -> owedTo symbol
+
+                let unpassed = covering |> Set.filter (projectPassed >> not)
+
+                if Set.isEmpty unpassed then
+                    Ok()
+                else
+                    Error(StillOwed.NotPassedIn unpassed)
+
+        match completed.Outcome with
+        | Aborted _ -> Error StillOwed.RunAborted
+        | Normal when aborted -> Error StillOwed.ModelReplaced
+        | Normal when launchedCurrent -> coveredGreen ()
+        // An attached symbol may borrow this run only when the run was
+        // actually full, over the input tree it launched against, and the
+        // symbol is still at the revision captured when it attached.
+        | Normal when Map.tryFind symbol debtDuringFullRun <> Some revision -> Error StillOwed.NewerThanRun
+        | Normal ->
+            match completed.Verification with
+            | Ran FullSuite when ReceiptInputTree.matches launch.InputTreeHash currentInputTree -> coveredGreen ()
+            | Ran FullSuite -> Error StillOwed.TreeMoved
+            | Ran RunScope.Partial
+            | NoProjectsSelected
+            | AllZeroMatch _
+            | NothingExecuted -> Error StillOwed.RunNotFull
+
     let committedSymbols =
         if aborted then
             Set.empty
         else
-            // An attached symbol may borrow this run only when the run was
-            // actually full, over the input tree it launched against, and the
-            // symbol is still at the revision captured when it attached.
-            let attachedCandidates =
-                match completed.Verification with
-                | Ran FullSuite when ReceiptInputTree.matches launch.InputTreeHash currentInputTree ->
-                    debtDuringFullRun
-                    |> Map.filter (fun symbol captured -> revisionOf state.Debt symbol = captured)
-                    |> Map.keys
-                    |> Set.ofSeq
-                | _ -> Set.empty
-
-            let launchedCurrent =
-                launch.Symbols
-                |> Set.filter (fun symbol ->
-                    revisionOf state.Debt symbol = (Map.tryFind symbol launch.SymbolRevisions |> Option.defaultValue 0L))
-
-            let candidates = Set.union launchedCurrent attachedCandidates
-
-            if coveredByConstruction then
-                candidates
-            else
-                candidates
-                |> Set.filter (fun s ->
-                    match Map.tryFind s launch.CoveringProjectsBySymbol with
-                    | Some projs when not (Set.isEmpty projs) -> projs |> Set.forall projectPassed
-                    | Some _ -> true
-                    | None -> owedTo s |> Set.forall projectPassed)
+            Set.union launch.Symbols (debtDuringFullRun |> Map.keys |> Set.ofSeq)
+            |> Set.filter (discharge >> Result.isOk)
 
     if not (Set.isEmpty committedSymbols) then
         Logging.info
@@ -908,6 +948,17 @@ let internal settleDebt (facts: DebtSettlementFacts) : DebtSettlement =
       ProjectPassed = projectPassed
       CoveredByConstruction = coveredByConstruction
       Debt = debt
+      WhyOwed =
+        fun () ->
+            debt.PendingQueue
+            |> Set.toList
+            |> List.choose (fun symbol ->
+                match discharge symbol with
+                | Error why -> Some(why, symbol)
+                | Ok() -> None)
+            |> List.groupBy fst
+            |> List.map (fun (why, owed) -> why, owed |> List.map snd |> Set.ofList)
+            |> Map.ofList
       AbsorbedProjects = absorbedProjects
       ExecutedFullSuite = executedFullSuite
       EarnsBaseline = earnsBaseline }

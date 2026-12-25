@@ -11,6 +11,7 @@ module FsHotWatch.Tests.TestPruneSelectionAttributionTests
 open System
 open System.IO
 open System.Text.Json
+open System.Threading
 open System.Threading.Tasks
 open Xunit
 open Swensen.Unquote
@@ -664,7 +665,7 @@ let ``an impact launch selects the same tests with shadow trace selection on as 
     let _, withShadow = buildAndLaunch shadowed (owing "Lib.f" (verified shadowed))
 
     // Positive control: shadow ran, and disagreed with the static selection.
-    let reading = withShadow.TraceShadow |> List.exactlyOne
+    let reading = withShadow.TraceShadow.Value.Result |> List.exactlyOne
 
     test
         <@
@@ -675,7 +676,62 @@ let ``an impact launch selects the same tests with shadow trace selection on as 
     // The pin: the launch is the one it would have been without shadow.
     test <@ withShadow.Selection = without.Selection @>
     test <@ withShadow.SelectedBy = without.SelectedBy @>
-    test <@ without.TraceShadow.IsEmpty @>
+    test <@ without.TraceShadow.IsNone @>
+
+/// How long a shadow held back by a test waits before it goes on by itself.
+let private shadowHold = TimeSpan.FromSeconds 10.0
+
+[<Fact(Timeout = 60000)>]
+let ``a run starts its tests while a slow trace shadow is still being computed`` () =
+    use testsStarted = new ManualResetEventSlim(false)
+    use shadowDone = new ManualResetEventSlim(false)
+    let startedFirst = ref false
+
+    // The shadow asks for the fingerprint, and gets it only once the tests have started: a run
+    // that waits for its shadow sits out the whole hold and starts them after it.
+    let slow =
+        { shadowWiring with
+            PredictFingerprint =
+                fun _ _ _ ->
+                    startedFirst.Value <- testsStarted.Wait shadowHold
+                    shadowDone.Set()
+                    Ok "E" }
+
+    let f = fixtureWithTraces None (Some slow)
+    recordQuietTrace f.Ctx.RepoRoot
+    let state = verified f
+
+    let f =
+        { f with
+            Ctx =
+                { f.Ctx with
+                    EmitTestRunStarted = fun _ -> testsStarted.Set() } }
+
+    buildAndLaunch f (owing "Lib.f" state) |> ignore
+
+    test <@ shadowDone.Wait shadowHold @>
+    test <@ startedFirst.Value @>
+
+[<Fact(Timeout = 60000)>]
+let ``a run completes while its trace shadow is still being computed`` () =
+    use completed = new ManualResetEventSlim(false)
+    let completedFirst = ref false
+
+    let slow =
+        { shadowWiring with
+            PredictFingerprint =
+                fun _ _ _ ->
+                    completedFirst.Value <- completed.Wait shadowHold
+                    Ok "E" }
+
+    let f = fixtureWithTraces None (Some slow)
+    recordQuietTrace f.Ctx.RepoRoot
+    let launched, launch = buildAndLaunch f (owing "Lib.f" (verified f))
+    update f launched (finishedGreen launch) |> ignore
+    completed.Set()
+
+    test <@ launch.TraceShadow.Value.Result.Length = 1 @>
+    test <@ completedFirst.Value @>
 
 // --- the composition-root fail-safe ----------------------------------------------
 

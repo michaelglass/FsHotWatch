@@ -1489,7 +1489,7 @@ let internal describeReceiptReads (run: TestRunReport) (evidence: IpcParsing.Dae
 ///
 /// Best-effort by design: a repo whose `.fshw/` cannot be written must still get
 /// its exit code. The verdict is an additional surface, never a new way to fail.
-let private publishVerdictWithReason
+let internal publishVerdictWithReason
     // The invocation this verdict belongs to: the id it is stamped
     // with (so the wrapping CLI can attach ITS evidence to THIS file and no other) and
     // the origin every interval below is measured from.
