@@ -11,6 +11,10 @@
 - fix: the nightly shadow of the references key no longer counts a file compiled into several projects as a differing
   test-prune analysis when the impact index holds the analysis of another of its projects (FSHW-162). The daemon's log
   now names the files that do differ.
+- perf: storing the traces of a run whose tests already have traces no longer reads the same scopes again for every
+  test, which held a full check's verdict for 7 to 8 minutes (FSHW-182). The log now says where the time of each
+  project's trace storage went: `traces: <project> ingestion steps: join …s, previous traces …s, record …s, collect
+  garbage …s, facts …s`.
 
 ## 0.13.0-alpha.135 - 2026-12-25
 

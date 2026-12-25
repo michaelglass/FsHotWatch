@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- perf: ingesting a run whose tests already have traces reads each stored scope once instead of once per test
+  (FSHW-182). Finding the order-unstable symbols read the previous trace of every test on its own, and nearly all of
+  each trace was the same shared type-initializer scopes. New: `Store.ReadByScope`, with `StoredTraces`, `StoredTest`
+  and `StoredScope`.
+- feat: `IngestSummary.Steps` says how long each step of an ingestion took (`IngestStep`, `ingestStepName`).
+- fix!: `TraceIngest.detectUnstable`, which compared one test, is replaced by `TraceIngest.unstableSymbols`, which
+  compares all the tests of a run and finds the same symbols; `IngestSummary` has the new field `Steps`.
 - feat: `TraceSession.ingestProjectWith` and `TraceIngest.ingestWith` take a cancellation token: once it is cancelled, an
   ingestion that has not begun to write its traces stores none and raises `OperationCanceledException` (FSHW-155).
 - fix: hashing a `list-deep` input no longer follows directory symlinks, which on a symlink loop never ended, nor
