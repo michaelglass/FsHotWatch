@@ -41,6 +41,7 @@
     <Compile Include="WallClock.fs" />
     <!-- AUTOMATION-1753: samples this host's thread pool for the life of the assembly. -->
     <Compile Include="PoolProbe.fs" />
+    <Compile Include="FileEventControl.fs" />
     <Compile Include="TestHelpers.fs" />
     <!-- After TestHelpers: the one fake clock tests move by hand. -->
     <Compile Include="FakeClock.fs" />
@@ -144,6 +145,7 @@
     <Compile Include="PluginHostActivityTests.fs" />
     <Compile Include="StreamCanaryTests.fs" />
     <Compile Include="MacFsEventsTests.fs" />
+    <Compile Include="FileEventControlTests.fs" />
     <Compile Include="WatcherTests.fs" />
     <Compile Include="SharedWatchPoolTests.fs" />
     <Compile Include="SessionScopeTests.fs" />

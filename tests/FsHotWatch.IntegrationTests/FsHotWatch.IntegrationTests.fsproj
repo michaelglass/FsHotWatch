@@ -27,6 +27,7 @@
     <Compile Include="UserHomeIsolationStartup.fs" />
     <Compile Include="QuotationWarmupTests.fs" />
     <Compile Include="../FsHotWatch.Tests/WallClock.fs" Link="WallClock.fs" />
+    <Compile Include="../FsHotWatch.Tests/FileEventControl.fs" Link="FileEventControl.fs" />
     <Compile Include="../FsHotWatch.Tests/TestHelpers.fs" Link="TestHelpers.fs" />
     <Compile Include="../FsHotWatch.Tests/ProcessWorkingDirectoryGuard.fs" Link="ProcessWorkingDirectoryGuard.fs" />
     <Compile Include="RuntimeDotnetStartupTests.fs" />

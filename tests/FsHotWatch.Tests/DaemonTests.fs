@@ -223,6 +223,17 @@ let private waitForDaemonReady (srcDir: string) (changeCount: unit -> int) =
             lastCount <- c
             stable <- 0
 
+/// Stops a daemon started with `daemon.Run cts.Token` however its test ends: a machine that delivers
+/// no file events skips the test from inside a wait.
+let private stoppedOnExit (cts: CancellationTokenSource) (run: System.Threading.Tasks.Task) =
+    { new IDisposable with
+        member _.Dispose() =
+            cts.Cancel()
+
+            try
+                run.Wait(TimeSpan.FromSeconds(5.0)) |> ignore
+            with :? AggregateException ->
+                () }
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``daemon starts and stops without error`` () =
@@ -412,6 +423,7 @@ let ``a file a preprocessor rewrites joins the batch the plugins receive`` () =
         daemon.RegisterHandler(handler)
 
         let task = Async.StartAsTask(daemon.Run(cts.Token))
+        use _stopped = stoppedOnExit cts task
         waitForDaemonReady srcDir (fun () -> receivedBatches.Length)
         receivedBatches <- []
 
@@ -466,6 +478,7 @@ let ``daemon dispatches file change events to plugins`` () =
         daemon.RegisterHandler(handler)
 
         let task = Async.StartAsTask(daemon.Run(cts.Token))
+        use _stopped = stoppedOnExit cts task
         waitForDaemonReady (Path.Combine(tmpDir, "src")) (fun () -> receivedChanges.Length)
         receivedChanges <- []
 
@@ -516,6 +529,7 @@ let ``daemon debounces rapid file changes into one batch`` () =
         daemon.RegisterHandler(handler)
 
         let task = Async.StartAsTask(daemon.Run(cts.Token))
+        use _stopped = stoppedOnExit cts task
         waitForDaemonReady (Path.Combine(tmpDir, "src")) (fun () -> receivedChanges.Length)
         receivedChanges <- []
 
@@ -588,6 +602,7 @@ let ``daemon handles ProjectChanged events`` () =
         daemon.RegisterHandler(handler)
 
         let task = Async.StartAsTask(daemon.Run(cts.Token))
+        use _stopped = stoppedOnExit cts task
         waitForDaemonReady (Path.Combine(tmpDir, "src")) (fun () -> receivedChanges.Length)
         receivedChanges <- []
 
@@ -648,6 +663,7 @@ let ``daemon handles SolutionChanged events`` () =
         daemon.RegisterHandler(handler)
 
         let task = Async.StartAsTask(daemon.Run(cts.Token))
+        use _stopped = stoppedOnExit cts task
         waitForDaemonReady (Path.Combine(tmpDir, "src")) (fun () -> receivedChanges.Length)
         receivedChanges <- []
 

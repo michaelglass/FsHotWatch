@@ -228,6 +228,35 @@ let ``a confirm that runs is named with the tests it ran and the suites it reuse
             @>)
 
 [<Fact>]
+let ``tests skipped for a machine without file events are counted over both halves`` () =
+    withTempDir "ci-halves-no-events" (fun dir ->
+        let verdict = verdictJson "a5c98de0" "PRODUCED_AT" [ suite "FsHotWatch.Tests" 10 ]
+
+        let skipping (name: string) =
+            $"echo '%s{name}' >> \"${FileEventControl.SkipListVariable}\" && "
+
+        let code, output =
+            runHalves
+                dir
+                (skipping "Pool.owner only" + confirmThatRuns dir verdict 0)
+                (skipping "Declared.an edit" + integrationThatRuns 151 0)
+
+        test <@ code = 0 @>
+
+        test
+            <@
+                summaryOf "file events" output = [ "ci: file events  2 test(s) SKIPPED: this machine delivered no file event (Pool.owner only; Declared.an edit)" ]
+            @>)
+
+[<Fact>]
+let ``a check that skipped no test for want of file events says so`` () =
+    withTempDir "ci-halves-events" (fun dir ->
+        let _, output = runHalves dir "true" (integrationThatRuns 151 0)
+
+        test
+            <@ summaryOf "file events" output = [ "ci: file events  0 tests skipped for a machine that delivers none" ] @>)
+
+[<Fact>]
 let ``a red confirm still runs the integration half, and the run is red`` () =
     withTempDir "ci-halves-red-confirm" (fun dir ->
         let verdict = verdictJson "deadbeef" "PRODUCED_AT" [ suite "FsHotWatch.Tests" 10 ]
