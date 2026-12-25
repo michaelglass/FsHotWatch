@@ -370,20 +370,22 @@ let internal assembleRunResults (facts: CompletionRunFacts) : AssembledRunResult
         failedTests |> CheckReach.classifyEvidence launch.WouldHaveRun
 
     // Shadow trace selection: store the launch's comparison with this
-    // run's failed tests. A run with no complete report judges no miss.
-    match traces with
-    | Some wiring when not launch.TraceShadow.IsEmpty ->
+    // run's failed tests, whenever it is done: this completion does not wait
+    // for it. A run with no complete report judges no miss.
+    match traces, launch.TraceShadow with
+    | Some wiring, Some readings ->
         let ranInFull, failedKeys =
             shadowFacts launch.Selection (Set.ofSeq completed.Results.Keys) (Set.ofSeq launch.Reused.Keys) failedTests
 
-        TraceShadow.atCompletion
+        TraceShadow.storeWhenComputed
             wiring.Policy
             repoRoot
-            launch.TraceShadow
+            readings
             (completed.RunId.ToString "N")
             ranInFull
             failedKeys
             (Logging.info "test-prune")
+        |> ignore
     | _ -> ()
 
     // Classified HERE, against THIS run's failures and the

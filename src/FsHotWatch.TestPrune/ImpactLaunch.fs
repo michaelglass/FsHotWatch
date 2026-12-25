@@ -8,6 +8,7 @@ open System.IO
 open System.Security.Cryptography
 open System.Text.Json
 open System.Threading
+open System.Threading.Tasks
 open System.Xml.Linq
 open FSharp.Compiler.Diagnostics
 open FsHotWatch.Events
@@ -117,6 +118,8 @@ type internal RunEnv =
         Config: RunConfig
         Db: Database
         Queries: ImpactQueries
+        /// Computes the trace shadows of this plugin's runs (`tests.traces.select: "shadow"`).
+        TraceShadows: ShadowWorker
         Debt: RunDebt
         Launch: RunLaunchSupport
         /// Advance the poison-seed ages for the symbols a run launches (`pendingAgeRef`).
@@ -356,7 +359,7 @@ type internal LaunchSelection =
         SymbolAffectedByProject: Map<string, string list>
         /// The projects the composition-root fail-safe restored among those.
         RestoredProjects: Set<string>
-        TraceShadow: ShadowReading list
+        TraceShadow: Task<ShadowReading list> option
         QuarantinedAffectedByProject: Map<string, string list>
         AffectedByProject: Map<string, string list>
         TotalClasses: int
@@ -373,8 +376,8 @@ type internal LaunchSelection =
     }
 
 /// Select what an impact run launches: the projects covering each launched symbol, the
-/// classes the symbols reach, the shadow trace reading, quarantined failures, the forced
-/// projects, and a symbol-free edit's covering classes.
+/// classes the symbols reach, the shadow trace selection it starts, quarantined failures, the
+/// forced projects, and a symbol-free edit's covering classes.
 let internal selectForLaunch
     (env: RunEnv)
     (ctx: PluginCtx<TestPruneMsg>)
@@ -446,41 +449,6 @@ let internal selectForLaunch
         |> List.map (fun (proj, tests) -> proj, tests |> List.map (fun t -> t.TestClass) |> List.distinct)
         |> Map.ofList
 
-    // `tests.traces.select: "shadow"`: what the recorded traces would select,
-    // beside the static symbol selection above, from the same seeds and index at
-    // the same instant. Logged now, stored at completion; it selects nothing.
-    let traceShadow =
-        match traces with
-        | Some wiring when wiring.Policy.Select = SelectShadow ->
-            let symbols = TestPrune.Ports.toSymbolStore db
-
-            TraceShadow.atLaunch
-                wiring.Policy
-                repoRoot
-                (configs |> List.map (fun c -> c.Project) |> List.distinct)
-                (fun project -> symbols.GetTestMethodsInProjects [ project ])
-                (lazy (TestPrune.Trace.TraceIngest.versionHashes symbols))
-                affectedTestsList
-                // R6 walks a seed traces cannot verify with the static selection's own
-                // query; R7 applies the static file rules to changed files no trace claims.
-                { Seeds = Set.toList launchedSymbols
-                  ChangedFiles = inputs.ChangedFiles
-                  StaticWalk = fun seeds -> (queries.AffectedTests seeds).Tests
-                  FileFallback =
-                    fun files ->
-                        match selectTests symbols files Map.empty |> fst with
-                        | RunAll _ -> None
-                        | RunSubset tests -> Some tests
-                  IsIndexed = fun file -> (symbols.GetFileKey file).IsSome
-                  AttributesOf = fun symbol -> symbols.GetAttributesForSymbol symbol |> List.map fst }
-                // Only the traces of the environment the run is about to record are read.
-                (fun project ->
-                    match configs |> List.tryFind (fun c -> c.Project = project) with
-                    | None -> Error "no-test-config"
-                    | Some config -> wiring.PredictFingerprint project config.Args config.Environment)
-                (Logging.info "test-prune")
-        | _ -> []
-
     // A prior red is mandatory verification debt. The
     // graph for today's edit may not reach yesterday's failing class, but
     // the next ordinary run must still execute it. Unknown class scope is
@@ -508,6 +476,30 @@ let internal selectForLaunch
         quarantinedAffectedByProject |> Map.values |> Seq.sumBy List.length
 
     let inputTree = ReceiptInputTree.readTree repoRoot
+
+    // `tests.traces.select: "shadow"`: what the recorded traces would select, beside the
+    // static symbol selection above, from the same seeds, index and tree. It selects nothing,
+    // so it is only started here: the run goes on without it (FSHW-177).
+    let traceShadow =
+        traces
+        |> Option.bind (fun wiring ->
+            TraceShadow.atLaunch
+                env.TraceShadows
+                { Settings = wiring.Policy
+                  RepoRoot = repoRoot
+                  Projects = configs |> List.map _.Project |> List.distinct
+                  StaticSelection = affectedTestsList
+                  PinIndex = fun () -> ShadowIndexSnapshot.pin db (Set.toList launchedSymbols) inputs.ChangedFiles
+                  TreeHolds =
+                    fun () ->
+                        ReceiptInputTree.matches (inputTree |> Option.map _.Identity) (ReceiptInputTree.read repoRoot)
+                  // Only the traces of the environment the run is about to record are read.
+                  Predict =
+                    fun project ->
+                        match configs |> List.tryFind (fun c -> c.Project = project) with
+                        | None -> Error "no-test-config"
+                        | Some config -> wiring.PredictFingerprint project config.Args config.Environment
+                  Log = Logging.info "test-prune" })
 
     // The tree moved since the evidence was earned.
     let unverified =

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: no test run waits for its trace shadow (`tests.traces.select: "shadow"`), which selects nothing (FSHW-177). It
+  was computed before the tests started, 6 of the 23 minutes of one check. It is now computed beside the run, from
+  the trace store and the symbol index as they were at the launch, one at a time, and stored once both are done. A
+  daemon that stops first loses that row.
+
 ## 0.13.0-alpha.134 - 2026-12-24
 
 - feat: a failed test that only the run's CTRF report names is filed with the duration and the failure message its row

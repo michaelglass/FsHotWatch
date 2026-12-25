@@ -465,7 +465,7 @@ let internal runTestsWithImpactWith
                   SelectedBy = []
                   SeedFanout = SeedFanoutReading.NoSelection
                   Price = None
-                  TraceShadow = [] }
+                  TraceShadow = None }
 
             return TestsFinished(started, completed, launch)
     }

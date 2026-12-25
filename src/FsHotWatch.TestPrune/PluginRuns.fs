@@ -133,7 +133,7 @@ let internal commandForceRunWith
           FullSuiteCause = FullSuiteCause.ForceRun
           SeedFanout = SeedFanoutReading.NoSelection
           Price = None
-          TraceShadow = []
+          TraceShadow = None
           SelectedBy =
             configs
             |> List.map (fun c ->
