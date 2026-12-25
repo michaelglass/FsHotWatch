@@ -34,13 +34,15 @@ let private verifyCaptureIntegrity captureRoot =
         test <@ File.Exists path @>
         test <@ sha256 path = expected @>
 
-    let sourceCount =
-        Directory.EnumerateFiles(captureRoot, "*.fs", SearchOption.AllDirectories)
+    let count (pattern: string) =
+        // FSHW-WALK-001 ok: this test unpacked the capture into a directory of its own, and
+        // unpacking a zip makes no symlink. `SafeWalk` would miss the reference assemblies,
+        // which lie under `obj/`.
+        Directory.EnumerateFiles(captureRoot, pattern, SearchOption.AllDirectories)
         |> Seq.length
 
-    let referenceCount =
-        Directory.EnumerateFiles(captureRoot, "*.dll", SearchOption.AllDirectories)
-        |> Seq.length
+    let sourceCount = count "*.fs"
+    let referenceCount = count "*.dll"
 
     test <@ sourceCount = 82 @>
     test <@ referenceCount = 9 @>

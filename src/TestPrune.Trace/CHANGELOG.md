@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: hashing a `list-deep` input no longer follows directory symlinks, which on a symlink loop never ended, nor
+  enters `.git`, `node_modules`, `bin`, `obj` and the other directories `SafeWalk` excludes. A changed file under such a
+  directory is no longer claimed by the listing, so the static file rules decide for it. A trace whose listing covers
+  such a directory is reselected once (FSHW-165).
+
 ## 0.11.4 - 2026-12-25
 
 - feat: `TraceStore.Store.OpenSnapshot` opens a trace store for reading as it is at the call, whatever other

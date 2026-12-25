@@ -48,7 +48,8 @@
 ///   deliberate sleep opts out.
 ///
 ///   FSHW-WALK-001 — no recursive directory walk that can follow a directory
-///   symlink. It lives in its own file, `WalkAnalyzer.fs`.
+///   symlink. It lives in its own assembly, `analyzers/FsHotWatch.Walk`, because it
+///   also runs on TestPrune's sources.
 ///
 ///   FSHW-WALL-001 — in TEST sources: no sleeps, stopwatch upper bounds or short literal
 ///   asserted waits; inject a clock or a fake host, or allowlist with

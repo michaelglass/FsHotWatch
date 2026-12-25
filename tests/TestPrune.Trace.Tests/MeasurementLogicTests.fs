@@ -592,6 +592,21 @@ let ``copying a tree keeps relative paths, and a missing source copies nothing``
         let dest = IO.Path.Combine(root, "dst")
         FileCensus.copyTree source dest
         test <@ IO.File.ReadAllText(IO.Path.Combine(dest, "a", "b", "f.txt")) = "x" @>
+
+        // A directory symlink is not followed, and a build output's own `node_modules` is copied.
+        let looped = IO.Path.Combine(root, "looped")
+        let modules = IO.Path.Combine(looped, "node_modules")
+        IO.Directory.CreateDirectory modules |> ignore
+        IO.File.WriteAllText(IO.Path.Combine(modules, "p.js"), "x")
+
+        for name in [ "loopA"; "loopB" ] do
+            IO.Directory.CreateSymbolicLink(IO.Path.Combine(looped, name), looped) |> ignore
+
+        let loopedDest = IO.Path.Combine(root, "looped-dst")
+        FileCensus.copyTree looped loopedDest
+        test <@ HardLink.files loopedDest = set [ IO.Path.Combine("node_modules", "p.js") ] @>
+        test <@ IO.Directory.GetDirectories loopedDest |> Array.length = 1 @>
+
         let nowhere = IO.Path.Combine(root, "missing")
         FileCensus.copyTree nowhere (IO.Path.Combine(root, "dst2"))
         test <@ not (IO.Directory.Exists(IO.Path.Combine(root, "dst2"))) @>

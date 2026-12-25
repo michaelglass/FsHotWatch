@@ -571,6 +571,53 @@ let ``file inputs are stored repo-relative with their current state`` () =
                   "meta", "data/a.json", metaHash (Path.Combine(data, "a.json")) ]
         @>
 
+[<Fact>]
+let ``a deep listing's hash follows every entry it covers, and never enters a loop or node_modules`` () =
+    let root = (FsHotWatch.TestRoots.TestRoot.freshDirectory "tp-deep").FullName
+    let data = Path.Combine(root, "data")
+    let deepest = Path.Combine(data, "a", "b", "c")
+    Directory.CreateDirectory deepest |> ignore
+
+    let hash () =
+        currentInputHash root ("list-deep", "data")
+
+    /// The hash with `make` done, after checking that undoing it brings the old hash back.
+    let whileMade (make: unit -> unit) (undo: unit -> unit) =
+        let before = hash ()
+        make ()
+        let during = hash ()
+        undo ()
+        test <@ hash () = before @>
+        during
+
+    let original = hash ()
+
+    // Added or removed at any depth, a file or a directory.
+    for dir in [ data; Path.Combine(data, "a"); deepest ] do
+        let file, sub = Path.Combine(dir, "new.json"), Path.Combine(dir, "new")
+
+        let withFile =
+            whileMade (fun () -> File.WriteAllText(file, "{}")) (fun () -> File.Delete file)
+
+        let withDirectory =
+            whileMade (fun () -> Directory.CreateDirectory sub |> ignore) (fun () -> Directory.Delete sub)
+
+        test <@ withFile <> original && withDirectory <> original @>
+
+    // Two links back to their own directory double the paths per level: a walk that follows
+    // them does not end. Each link, and node_modules, is itself an entry.
+    for name in [ "loopA"; "loopB" ] do
+        Directory.CreateSymbolicLink(Path.Combine(deepest, name), deepest) |> ignore
+
+    let modules = Path.Combine(data, "node_modules")
+    let looped = hash ()
+    Directory.CreateDirectory modules |> ignore
+    let withModules = hash ()
+    test <@ looped <> original && withModules <> looped @>
+
+    File.WriteAllText(Path.Combine(modules, "package.json"), "{}")
+    test <@ hash () = withModules @>
+
 /// Makes `path` read-only: the Unix mode on Unix, the attribute on Windows.
 let private makeReadOnly (path: string) =
     if OperatingSystem.IsWindows() then

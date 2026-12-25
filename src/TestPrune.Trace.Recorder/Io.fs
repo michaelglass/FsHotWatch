@@ -38,6 +38,7 @@ type Io =
     /// duplicated at every call site.
     [<MethodImpl(MethodImplOptions.NoInlining)>]
     static member private ListKind(option: SearchOption) =
+        // FSHW-WALK-001 ok: compares the option the traced code passed, and walks nothing.
         if option = SearchOption.AllDirectories then
             "list-deep"
         else

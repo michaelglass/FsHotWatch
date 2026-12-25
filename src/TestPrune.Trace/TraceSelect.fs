@@ -202,7 +202,9 @@ type Fallbacks =
     }
 
 /// A changed file is claimed when a trace input names it, or a listing names its directory
-/// (`list`) or any directory above it (`list-deep`).
+/// (`list`) or any directory above it (`list-deep`). A deep listing's hash covers nothing
+/// under a directory `SafeWalk` excludes by name, so such a listing claims no file there: the
+/// static file rules decide for it. The listed directory itself may have any name.
 let private claimedBy (claims: (string * string) list) =
     let keys = claims |> List.map snd |> Set.ofList
 
@@ -213,17 +215,22 @@ let private claimedBy (claims: (string * string) list) =
 
     let shallow, deep = listed "list", listed "list-deep"
 
-    // Every directory above `file`, outermost first.
+    // Every directory above `file`, outermost first, with the names of the directories
+    // between it and `file`.
     let parents (file: string) =
-        let parts = file.Split '/'
-        [ for i in 1 .. parts.Length - 1 -> String.Join("/", parts, 0, i) ]
+        let names = file.Split '/' |> List.ofArray
+
+        [ for i in 1 .. names.Length - 1 -> String.Join("/", List.take i names), names[i .. names.Length - 2] ]
 
     fun (file: string) ->
         let ps = parents file
 
         keys.Contains file
-        || (not ps.IsEmpty && shallow.Contains(List.last ps))
-        || ps |> List.exists deep.Contains
+        || (not ps.IsEmpty && shallow.Contains(fst (List.last ps)))
+        || ps
+           |> List.exists (fun (dir, below) ->
+               deep.Contains dir
+               && not (below |> List.exists TestPrune.SafeWalk.ExcludedDirs.Contains))
 
 /// R6 and R7 over a selection: each changed seed traces cannot verify (`fallReason`) adds
 /// the tests the static walk from it reaches; each changed file that is neither an indexed
