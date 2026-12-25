@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.11.4 - 2026-12-25
+
+- fix: no test run waits for its trace shadow (FSHW-177)
+- fix: a box baseline carries its tree's runtime coverage, so a fresh checkout no longer widens every project (AUTOMATION-2329)
+- build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes its MD5s (FSHW-178)
+- build: restore, build and test on our own FCS 43.14.200-mg.3, with the lint shim 0.7.0-alpha.1 (FSHW-140)
+- merge main (2b3fc4465256) into: build: restore, build and test on our own FCS 43.14.200-mg.3 (FSHW-140)
+
+
 ## 0.11.3 - 2026-12-24
 
 - chore: rebuild to bundle updated dependencies
