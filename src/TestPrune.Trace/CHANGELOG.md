@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `TraceSession.ingestProjectWith` and `TraceIngest.ingestWith` take a cancellation token: once it is cancelled, an
+  ingestion that has not begun to write its traces stores none and raises `OperationCanceledException` (FSHW-155).
 - feat: `TraceStore.Store.OpenSnapshot` opens a trace store for reading as it is at the call, whatever other
   connections record after it (FSHW-177).
 

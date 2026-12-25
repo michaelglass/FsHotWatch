@@ -176,6 +176,64 @@ let ``a passing test is stored complete with its symbols at their current hashes
 
     test <@ values = (1, 1, 1, 1L) @>
 
+/// `ingestProjectWith` over a run of one passing test, whose join runs `joining` as it
+/// reads the index: past the start, before anything is written.
+let private ingestJoining (ct: System.Threading.CancellationToken) (store: TraceStore.Store) (joining: unit -> unit) =
+    let w = World()
+
+    w.Process(
+        10,
+        null,
+        fun st ->
+            asTest st "T:1" "N.Tests" "t" "N.Tests.t"
+            st.Hit 0
+    )
+
+    let request = w.Request [ passed "N.Tests.t" ]
+    let symbols = request.Symbols
+
+    TraceSession.ingestProjectWith
+        ct
+        store
+        w.Root
+        { TestProject = "P"
+          Apphost = ""
+          Env = []
+          DumpDir = w.DumpDir
+          InputRoot = w.Root
+          Shadow = w.Shadow }
+        { RunId = "run1"
+          Kind = request.Kind
+          LaunchTreeHash = "t"
+          CurrentTreeHash = "t"
+          Outcomes = request.Outcomes
+          Symbols =
+            { symbols with
+                GetAllSymbols =
+                    fun () ->
+                        joining ()
+                        symbols.GetAllSymbols() }
+          FingerprintFiles = []
+          FingerprintEnv = [] }
+
+[<Fact>]
+let ``an ingestion cancelled while it joins raises, and stores nothing`` () =
+    use store = TraceStore.Store.Open((World()).TraceDb)
+    use cancelled = new System.Threading.CancellationTokenSource()
+
+    raises<OperationCanceledException> <@ ingestJoining cancelled.Token store cancelled.Cancel @>
+    test <@ store.Runs "P" |> List.isEmpty @>
+
+[<Fact>]
+let ``an ingestion that fails without being cancelled is an error, whatever it raised`` () =
+    use store = TraceStore.Store.Open((World()).TraceDb)
+
+    let failing (ex: exn) =
+        ingestJoining System.Threading.CancellationToken.None store (fun () -> raise ex)
+
+    test <@ failing (IOException "disk full") = Error "trace ingestion failed: disk full" @>
+    test <@ failing (OperationCanceledException "not ours") = Error "trace ingestion failed: not ours" @>
+
 [<Fact>]
 let ``theory rows union, the worst outcome wins, and a class scope is inherited`` () =
     let w = World()
