@@ -238,30 +238,48 @@ type internal Signals =
     { IsRunning: int -> bool
       Send: int -> int -> unit }
 
-/// `terminate` through `signals`.
-let internal terminateWith (signals: Signals) (pids: int list) : Termination =
+/// The time `terminate` waits by, which a test moves itself, so that how soon the machine wakes a
+/// paused thread decides nothing (FSHW-189).
+type internal Time =
+    {
+        /// Time the box has been awake, from any origin: a sleep of the box must not spend a grace
+        /// (AUTOMATION-1488).
+        AwakeNow: unit -> TimeSpan
+        Pause: TimeSpan -> unit
+    }
+
+/// From one look at whether a signalled process still runs to the next.
+let private lookEvery = TimeSpan.FromMilliseconds 50.0
+
+/// `terminate` through `signals`, on `time`.
+let internal terminateWith (time: Time) (signals: Signals) (pids: int list) : Termination =
     let isAlive = signals.IsRunning
     let living = pids |> List.distinct |> List.filter isAlive
+
+    /// Until every one of `signalled` is gone, or `grace` has passed.
+    let awaitGone (grace: TimeSpan) (signalled: int list) =
+        let sent = time.AwakeNow()
+
+        while time.AwakeNow() - sent < grace && signalled |> List.exists isAlive do
+            time.Pause lookEvery
+
     living |> List.iter (fun pid -> signals.Send pid SigTerm)
-
-    // On the awake clock: a sleep of the box must not spend the grace (AUTOMATION-1488).
-    let waited = Stopwatch.StartNew()
-
-    while waited.Elapsed < TermGrace && living |> List.exists isAlive do
-        Thread.Sleep 50
+    awaitGone TermGrace living
 
     let killed = living |> List.filter isAlive
     killed |> List.iter (fun pid -> signals.Send pid SigKill)
 
     // A kill takes effect some time after it is sent: wait for each to be gone, as for TERM.
-    let afterKill = Stopwatch.StartNew()
-
-    while afterKill.Elapsed < KillGrace && killed |> List.exists isAlive do
-        Thread.Sleep 50
+    awaitGone KillGrace killed
 
     match killed |> List.filter isAlive with
     | [] -> Termination.Stopped living.Length
     | survivor :: others -> Termination.StillRunning(living.Length - 1 - others.Length, survivor, others)
+
+/// This machine's time.
+let private realTime: Time =
+    { AwakeNow = fun () -> Stopwatch.GetElapsedTime 0L
+      Pause = fun by -> Thread.Sleep by }
 
 /// The signals of the machine whose process table `table` is.
 let private signalsOn (table: ProcessTable) : Signals =
@@ -271,4 +289,5 @@ let private signalsOn (table: ProcessTable) : Signals =
 /// Stop each of `pids` still running on `table`'s machine: TERM, then KILL once `TermGrace` has
 /// passed for any that ignored it, then wait up to `KillGrace` for the killed to be gone. What
 /// still runs then is a survivor, named in the result, never assumed dead.
-let terminate (table: ProcessTable) (pids: int list) : Termination = terminateWith (signalsOn table) pids
+let terminate (table: ProcessTable) (pids: int list) : Termination =
+    terminateWith realTime (signalsOn table) pids
