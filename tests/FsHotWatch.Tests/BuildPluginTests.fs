@@ -101,7 +101,7 @@ let ``successful build is refused when an MSB3026 migration copy remains unresol
             entries
 
     match outcome with
-    | BuildOutputFailed [ diagnostic ] ->
+    | BuildStopped(_, [ diagnostic ]) ->
         test <@ diagnostic.Contains source @>
         test <@ diagnostic.Contains destination @>
         test <@ diagnostic.Contains "still unresolved" @>
@@ -150,7 +150,7 @@ let ``MSB3026 destination with stale bytes is refused even when the file exists`
     test
         <@
             match outcome with
-            | BuildOutputFailed _ -> true
+            | BuildStopped _ -> true
             | _ -> false
         @>
 
@@ -192,7 +192,7 @@ let ``duplicate MSB3026 retries verify and diagnose one copy pair`` () =
     test <@ hashes = 2 @>
 
     match outcome with
-    | BuildOutputFailed [ diagnostic ] ->
+    | BuildStopped(_, [ diagnostic ]) ->
         let pair = "/repo/source.dll -> /repo/destination.dll"
 
         test
@@ -223,7 +223,7 @@ let ``unreadable source and unreadable destination both refuse copy evidence`` (
             entries
         |> fst
         |> function
-            | BuildOutputFailed _ -> true
+            | BuildStopped _ -> true
             | _ -> false
 
     test <@ refuses "/repo/source.dll" @>
@@ -4504,3 +4504,66 @@ let ``a stale-artifact red is not replayed from the task cache once its cause is
 
         test <@ runs () > runsWhileRed @>
         test <@ not (buildFailed host) @>)
+
+/// A daemon over `repo` whose task cache is `store` on disk builds `file` once, with
+/// `script`. The status it ends in, and the number of entries `store` then holds.
+let private buildInNewDaemon (store: string) (repo: string) (script: string) (file: string) =
+    let cache = FsHotWatch.FileTaskCache.FileTaskCache(store, repoRoot = repo)
+
+    let host =
+        PluginHost(Unchecked.defaultof<_>, repo, taskCache = (cache :> FsHotWatch.TaskCache.ITaskCache))
+
+    host.RegisterHandler(BuildPlugin.create "sh" script [] (ProjectGraph()) [] None [] None)
+    let verdict = beginAwaitBuildVerdict host (fun _ -> true)
+    host.EmitFileChanged(SourceChanged [ file ])
+    test <@ verdict.Wait HangWaitMs @>
+    // The entry is written after the status is reported.
+    waitForQuiescent host HangWaitMs
+    verdict.Result, cache.Stats.EntryCount
+
+let private isRed (status: PluginStatus) =
+    match status with
+    | PluginStatus.Failed _ -> true
+    | _ -> false
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("exit 124")>]
+// What MSBuild printed when heavy-run stopped a build at its limit (2026-12-26).
+[<InlineData("echo 'MSBUILD : error MSB4166: Child node \"11\" exited prematurely. Shutting down.'; exit 124")>]
+[<InlineData("echo 'Lib.fs(1,1): warning FS0040: only a warning'; exit 1")>]
+let ``a red build without an error line about its inputs is not stored, and a second daemon builds again``
+    (ending: string)
+    =
+    withTempDir "build-no-error-line" (fun dir ->
+        let script, runs = countingBuildScript dir ending
+        let store = System.IO.Path.Combine(dir, "store")
+
+        let build () =
+            buildInNewDaemon store dir script (System.IO.Path.Combine(dir, "Lib.fs"))
+
+        let first, stored = build ()
+        test <@ isRed first @>
+        test <@ stored = 0 @>
+
+        let second, _ = build ()
+        test <@ isRed second @>
+        test <@ runs () = 2 @>)
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("Lib.fs(1,1): error FS0001: Bad type")>]
+[<InlineData("Lib.fsproj : error NU1101: Unable to find package Nope")>]
+let ``a build that failed with an error line is stored, and a second daemon replays it`` (line: string) =
+    withTempDir "build-error-line" (fun dir ->
+        let script, runs = countingBuildScript dir $"echo '%s{line}'; exit 1"
+        let store = System.IO.Path.Combine(dir, "store")
+
+        let build () =
+            buildInNewDaemon store dir script (System.IO.Path.Combine(dir, "Lib.fs"))
+
+        let first, stored = build ()
+        test <@ isRed first @>
+        test <@ stored = 1 @>
+
+        let second, _ = build ()
+        test <@ isRed second @>
+        test <@ runs () = 1 @>)

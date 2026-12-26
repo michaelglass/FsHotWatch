@@ -995,11 +995,41 @@ let ``an exit the build did not choose is no answer; its own exit is one`` () =
     let failed code (output: string) =
         Failed(code, ProcessOutput.Drained output)
 
-    test <@ stoppedFromOutside after (failed 143 "") = Some "terminated by SIGTERM after 5.0s" @>
-    test <@ stoppedFromOutside after (failed 75 queuedLines) = Some "never ran: queued for 5.0s, then stopped" @>
+    test <@ whyNoAnswer after (failed 143 "") = Some "terminated by SIGTERM after 5.0s" @>
+    test <@ whyNoAnswer after (failed 75 queuedLines) = Some "never ran: queued for 5.0s, then stopped" @>
     // What `dotnet build` printed when it was sent SIGINT (SDK 10.0.404); either line will do.
-    test <@ stoppedFromOutside after (failed 1 "Attempting to cancel the build...") = Some "cancelled after 5.0s" @>
+    test <@ whyNoAnswer after (failed 1 "Attempting to cancel the build...") = Some "cancelled after 5.0s" @>
 
     let toolStopped = "a.proj(1,31): warning MSB5021: Terminating the task executable"
-    test <@ stoppedFromOutside after (failed 1 toolStopped) = Some "cancelled after 5.0s" @>
-    test <@ stoppedFromOutside after (failed 1 "Lib.fs(1,1): error FS0001: Bad type") = None @>
+    test <@ whyNoAnswer after (failed 1 toolStopped) = Some "cancelled after 5.0s" @>
+    test <@ whyNoAnswer after (failed 1 "Lib.fs(1,1): error FS0001: Bad type") = None @>
+
+[<Theory>]
+[<InlineData("Lib.fsproj : error NU1101: Unable to find package Nope")>]
+[<InlineData("error FS0225: Source file 'A.fs' could not be found")>]
+[<InlineData("/repo/Checks.targets(5,5): error : The generated file is out of date")>]
+[<InlineData("Lib.proj : error : The generated file is out of date")>]
+[<InlineData("Lib.fs(1,1): error Bad type")>]
+let ``an error line about the inputs is an answer`` (line: string) =
+    let result = Failed(1, ProcessOutput.Drained $"Restoring\n%s{line}\nBuild FAILED.")
+    test <@ whyNoAnswer (TimeSpan.FromSeconds 5.0) result = None @>
+
+[<Fact>]
+let ``a failure without an error line about the inputs is no answer, and says how it ended`` () =
+    let why code (output: string) =
+        whyNoAnswer (TimeSpan.FromSeconds 5.0) (Failed(code, ProcessOutput.Drained output))
+
+    test <@ why 124 "" = Some "exited with code 124 after 5.0s without an error line, nor any other output" @>
+
+    test
+        <@
+            why 124 "Restoring\nCompiling\n" = Some
+                "exited with code 124 after 5.0s without an error line; its last output line: Compiling"
+        @>
+
+    // MSBuild's word for a build node that died.
+    let nodeDied =
+        "MSBUILD : error MSB4166: Child node \"11\" exited prematurely. Shutting down."
+
+    test <@ (why 124 nodeDied).IsSome @>
+    test <@ why 1 $"Lib.fs(1,1): error FS0001: Bad type\n%s{nodeDied}" = None @>
