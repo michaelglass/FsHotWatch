@@ -23,9 +23,10 @@ type BuildOutcome =
     /// replay reproduces the same diagnostic deterministically.
     | BuildArtifactsStale of stale: StaleArtifact list * output: string
     | BuildOutputFailed of outputs: string list
-    /// The build was stopped (its budget ran out, something killed it) or could not be run,
-    /// so it answered nothing about its inputs. Red for this check, and never stored: the
-    /// next check of the same tree builds again (FSHW-190). `cause` is the one-line reason.
+    /// The build answered nothing about its inputs: it was stopped (its budget ran out,
+    /// something killed it), could not be run, left a copy undone, or failed without one
+    /// error line. Red for this check, and never stored: the next check of the same tree
+    /// builds again (FSHW-190, FSHW-187). `cause` is the one-line reason.
     | BuildStopped of cause: string * outputs: string list
 
 /// A `force-rebuild` request, stamped so only a build LAUNCHED after it can spend it.
@@ -155,6 +156,24 @@ let private codedErrorLine =
         @"\berror\s+[A-Za-z]+\d+\s*:",
         System.Text.RegularExpressions.RegexOptions.Compiled
     )
+
+/// An error line without a code: `Foo.targets(5,5): error : …`, `Foo.fs(3,1): error …`.
+let private uncodedErrorLine =
+    System.Text.RegularExpressions.Regex(
+        @":\s+error\s*:|\(\d+,\d+\):\s+error\s",
+        System.Text.RegularExpressions.RegexOptions.Compiled
+    )
+
+/// Whether a failed build's output holds an error line about what it built. MSB4166 is not
+/// one: MSBuild prints it when a build node died, as it does when heavy-run stops a build at
+/// its limit, so it names no fault in the inputs.
+// slop: allow line scan over CLI output: the build command is the user's own, and its output
+// is all it gives; MSBuild's error lines have a fixed form.
+let internal reportsInputError (output: string) : bool =
+    output.Split('\n')
+    |> Array.exists (fun line ->
+        not (line.Contains("error MSB4166:", StringComparison.Ordinal))
+        && (codedErrorLine.IsMatch line || uncodedErrorLine.IsMatch line))
 
 /// The token a `buildTemplate` names its project by. A template build runs the template
 /// once per root project, with this token replaced by that root's path.
@@ -353,7 +372,12 @@ let verifyCopyRetryWarningsWith
                    |> List.map (fun (source, destination) -> $"%s{source} -> %s{destination}")
                    |> String.concat "\n")
 
-            BuildOutputFailed [ diagnostic ], entries @ [ ErrorEntry.error diagnostic ]
+            // A fact about the outputs, not the inputs: whatever held the file can let go of it
+            // while no source changes.
+            let source, destination = List.head warnings
+
+            BuildStopped($"copy unresolved after all retries: %s{source} -> %s{destination}", [ diagnostic ]),
+            entries @ [ ErrorEntry.error diagnostic ]
     | BuildArtifactsStale _
     | BuildOutputFailed _
     | BuildStopped _ -> outcome, entries
@@ -1060,15 +1084,29 @@ let internal msbuildCancelled (output: string) : bool =
     || output.Contains("Attempting to cancel the build...", StringComparison.Ordinal)
 
 /// Why a build that exited by itself, after `elapsed`, gave no answer about its inputs:
-/// something killed or cancelled it, or it never left heavy-run's queue. `None`: its exit is its answer.
-let internal stoppedFromOutside (elapsed: TimeSpan) (result: ProcessOutcome) : string option =
+/// something killed or cancelled it, it never left heavy-run's queue, or it failed without an
+/// error line, as one that heavy-run stops at its limit does (exit 124). `None`: its exit is its answer.
+let internal whyNoAnswer (elapsed: TimeSpan) (result: ProcessOutcome) : string option =
     match result with
     | Failed(_, output) when neverAdmitted (ProcessOutput.text output) ->
         Some $"never ran: queued for %s{seconds elapsed}, then stopped"
     | Failed(_, output) when msbuildCancelled (ProcessOutput.text output) -> Some $"cancelled after %s{seconds elapsed}"
     | _ ->
-        terminatingSignalOf result
-        |> Option.map (fun signal -> $"terminated by %s{signal.Name} after %s{seconds elapsed}")
+        match terminatingSignalOf result, result with
+        | Some signal, _ -> Some $"terminated by %s{signal.Name} after %s{seconds elapsed}"
+        | None, Failed(code, output) when not (reportsInputError (ProcessOutput.text output)) ->
+            let lastLine =
+                (ProcessOutput.text output).Split('\n')
+                |> Array.map _.Trim()
+                |> Array.tryFindBack (fun line -> line.Length > 0)
+
+            let said =
+                match lastLine with
+                | Some line -> $"; its last output line: %s{clip line}"
+                | None -> ", nor any other output"
+
+            Some $"exited with code %d{code} after %s{seconds elapsed} without an error line%s{said}"
+        | None, _ -> None
 
 /// The report for a build that overran its budget: `(summary, report)`. The summary is
 /// the one line a status shows; the report answers, one line each, what the budget was
@@ -1854,7 +1892,7 @@ let internal createArmedWith
                                     match overrun with
                                     | Some(summary, _, text) -> Some(summary, text)
                                     | None ->
-                                        stoppedFromOutside (DateTime.UtcNow - buildStarted) result
+                                        whyNoAnswer (DateTime.UtcNow - buildStarted) result
                                         |> Option.map (fun cause -> cause, $"Build did not finish: %s{cause}")
 
                                 let rawOutcome, entries =
@@ -1881,22 +1919,20 @@ let internal createArmedWith
                                 | BuildStopped(cause, _), _, None ->
                                     ctx.Log $"Build did not finish: %s{cause}"
                                     error "build" $"Build did not finish: %s{cause}"
-                                | BuildOutputFailed _, Failed(exitCode, output), _ ->
-                                    ctx.Log "Build FAILED"
-                                    error "build" "Build FAILED"
 
-                                    let parsedCount =
+                                    match result with
+                                    | Failed(exitCode, output) when
                                         BuildDiagnostics.parseMSBuildDiagnostics (ProcessOutput.text output)
-                                        |> List.length
-
-                                    if parsedCount = 0 then
-                                        // "Build FAILED / 0 diagnostics" is precisely the shape an
-                                        // unfinished drain fakes — so this diagnostic renders the
+                                        |> List.isEmpty
+                                        ->
+                                        // A failure without diagnostics is precisely the shape an
+                                        // unfinished drain fakes, so this line renders the
                                         // capture, which NAMES the incomplete read rather than
                                         // letting a silence we never heard read as a silent build.
                                         let detail = formatSilentFailureDiagnostic exitCode (renderOutput output)
                                         ctx.Log detail
                                         error "build" detail
+                                    | _ -> ()
                                 | BuildOutputFailed _, _, _ ->
                                     ctx.Log "Build FAILED"
                                     error "build" "Build FAILED"
@@ -2017,7 +2053,7 @@ let internal createArmedWith
                                                 ctx.CompleteWithTimeout summary
                                                 failures <- output :: failures
                                             | Failed _ ->
-                                                stoppedFromOutside (DateTime.UtcNow - rootStarted) result
+                                                whyNoAnswer (DateTime.UtcNow - rootStarted) result
                                                 |> Option.iter (fun cause ->
                                                     stops <- $"%s{rootStr} %s{cause}" :: stops)
 
