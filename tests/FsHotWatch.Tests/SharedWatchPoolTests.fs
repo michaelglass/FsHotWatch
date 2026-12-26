@@ -16,6 +16,8 @@ open FsHotWatch.Events
 open FsHotWatch.Watcher
 open FsHotWatch.SharedWatchPool
 open FsHotWatch.RepositoryIdentity
+open FsHotWatch.Tests.FakeClock
+open FsHotWatch.Tests.FileEventControl
 open FsHotWatch.Tests.TestHelpers
 
 /// A native stream the test drives by hand.
@@ -530,6 +532,79 @@ let ``a standalone directory is its own anchor`` () =
 // The real stream (macOS only)
 // ---------------------------------------------------------------------------
 
+/// Wait until `file`'s event reaches a subscriber, and fail unless `owner` alone got it. An event
+/// at `other` ends the wait too: the machine delivered it, so the control's silence cannot excuse
+/// the pool (FSHW-176). `wait` is `FileEventControl.writeUntilEvent`, or its rule on a fake control.
+let private assertReachesOwnerOnly (wait: (unit -> bool) -> bool) (file: string) (owner: Recorder) (other: Recorder) =
+    let arrived = wait (fun () -> not owner.Seen.IsEmpty || not other.Seen.IsEmpty)
+    test <@ other.Seen.IsEmpty @>
+    test <@ arrived @>
+    test <@ owner.Seen |> List.forall (fun c -> c = SourceChanged [ file ]) @>
+
+/// How `assertReachesOwnerOnly` ends the test that calls it.
+[<RequireQualifiedAccess>]
+type private Outcome =
+    | Passed
+    | Skipped
+    | Failed
+
+/// `withEnv` changes this process's environment.
+[<Collection(LogGlobalCollectionName)>]
+type OwnerOnlyRuleTests() =
+    /// The outcome when every write reaches `receivers`, and the control is served or not.
+    let outcome (controlServed: bool) (receivers: Recorder -> Recorder -> Recorder list) =
+        let owner = Recorder()
+        let other = Recorder()
+        let file = "/r/src/Real.fs"
+        let clock = ManualClock()
+
+        let time: Time =
+            { AwakeNow = clock.AwakeNow
+              Pause = clock.Advance }
+
+        let control () =
+            { new IControl with
+                member _.Write() = ()
+                member _.Served = controlServed
+              interface IDisposable with
+                  member _.Dispose() = () }
+
+        let write _ =
+            receivers owner other
+            |> List.iter (fun receiver -> receiver.OnChange(SourceChanged [ file ]))
+
+        let wait came =
+            awaitWith time defaultPace (Some control) write came (TimeSpan.FromSeconds 60.0)
+            |> concluded
+
+        let mutable ended = Outcome.Passed
+
+        // The skip is this test's subject, so it stays off the check's list of skipped tests.
+        withEnv SkipListVariable None (fun () ->
+            try
+                assertReachesOwnerOnly wait file owner other
+            with
+            | :? Xunit.Sdk.SkipException -> ended <- Outcome.Skipped
+            | _ -> ended <- Outcome.Failed)
+
+        ended
+
+    [<Fact(Timeout = SyncHangBackstopMs)>]
+    member _.``only a silent owner beside a silent control skips, and an event at the wrong subscriber always fails``
+        ()
+        =
+        let nobody (_: Recorder) (_: Recorder) : Recorder list = []
+        let ownerOnly (owner: Recorder) (_: Recorder) = [ owner ]
+        let wrongOnly (_: Recorder) (other: Recorder) = [ other ]
+        let both (owner: Recorder) (other: Recorder) = [ owner; other ]
+
+        test <@ outcome false nobody = Outcome.Skipped @>
+        test <@ outcome true nobody = Outcome.Failed @>
+        test <@ outcome false wrongOnly = Outcome.Failed @>
+        test <@ outcome true wrongOnly = Outcome.Failed @>
+        test <@ outcome false both = Outcome.Failed @>
+        test <@ outcome false ownerOnly = Outcome.Passed @>
+
 [<Fact(Timeout = 150000)>]
 let ``on macOS a real pool delivers a write to its owner only`` () =
     if OperatingSystem.IsMacOS() then
@@ -553,14 +628,10 @@ let ``on macOS a real pool delivers a write to its owner only`` () =
 
             // FSEvents cold start is an unbounded window for a new directory: probe-write
             // until the stream is live, as the MacFsEvents tests do.
-            probeLoop
-                (fun n -> File.WriteAllText(file, $"module Real // %d{n}"))
-                (fun () -> not recB.Seen.IsEmpty)
-                60000
+            let wait came =
+                writeUntilEvent (fun n -> File.WriteAllText(file, $"module Real // %d{n}")) came 60000
 
-            test <@ recB.Seen |> List.forall (fun c -> c = SourceChanged [ file ]) @>
-            test <@ not recB.Seen.IsEmpty @>
-            test <@ recA.Seen.IsEmpty @>
+            assertReachesOwnerOnly wait file recB recA
             test <@ pool.Stats.NativeStreams = 2 @>
 
             // The platform-selecting factory opens the session's own stream in the pool.
