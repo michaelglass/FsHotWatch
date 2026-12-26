@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a full green run files its `test-baseline` record though a configured test project has no key, such as one outside
+  the discovery roots (FSHW-184). One such project refused the whole record, so a repository that has one never filed any.
+  The record now leaves the project out, and the log line names it and says why (`left-out=1 … — left out, so not vouched
+  for: …`). A checkout that restarts from the record runs that project whole. A keyed project that did not pass still
+  refuses the record.
+
 ## 0.13.0-alpha.136 - 2026-12-26
 
 - fix: on a cold daemon with `tests.runOn: "request"`, tests owed to files the scan checked after the requested run

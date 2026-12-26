@@ -192,8 +192,9 @@ let judgeProject
     | Ok(fsproj, identity) -> BoxProject.Vouched(fsproj, identity)
     | Error why -> BoxProject.Refused why
 
-/// `judgeProject` for every project T's baseline names and every one the current model
-/// configures: a project T never passed is refused, and runs whole. `current` is the working
+/// `judgeProject` for every project T's baseline names, one it left out for want of a K_P
+/// included (FSHW-184), and every one the current model configures: a project T never passed,
+/// or passed without a K_P, is refused, and runs whole. `current` is the working
 /// tree the restart diffs T to.
 let judge
     (store: OutcomeRecords.IOutcomeStore)
@@ -204,21 +205,25 @@ let judge
     : Map<string, BoxProject> =
     let covered = covers record current
 
-    Seq.append (Map.keys record.FullKeys) (Map.keys currentInputs)
+    Seq.concat [ Map.keys record.FullKeys; Map.keys record.Unkeyed; Map.keys currentInputs ]
     |> Seq.distinct
     |> Seq.map (fun project -> project, judgeProject store record.FullKeys covered currentInputs compileInputs project)
     |> Map.ofSeq
 
 /// T's full pass as this checkout's ledger records an own one (`FullSuiteBaseline`): its run,
-/// when it was filed, the projects it passed and T. Its run must be a run id, as every test
-/// run's is.
+/// when it was filed, the projects it passed and T. Those include the ones T's baseline leaves
+/// out for want of a K_P (FSHW-184): the run did execute them, and leaving them out here would
+/// read as `tests.projects` having grown since (`FullSuiteBaseline.staleness`) and widen every
+/// adopting checkout to the full suite. Nothing of them is skipped on that account, since
+/// `judge` refuses them and a refused project runs whole. T's run must be a run id, as every
+/// test run's is.
 let private ledgerOf (record: TestBaseline.CheckoutRecord) : Result<FullSuiteBaseline.Baseline, string> =
     match Guid.TryParse record.RunId with
     | true, runId ->
         Ok
             { RunId = runId
               EarnedAt = record.FiledAt.UtcDateTime
-              Projects = record.FullKeys |> Map.keys |> Set.ofSeq
+              Projects = Seq.append (Map.keys record.FullKeys) (Map.keys record.Unkeyed) |> Set.ofSeq
               Tree = Some record.Tree
               EarlierTrees = []
               Origin = FullSuiteBaseline.Origin.Box }

@@ -54,6 +54,7 @@ let private recordOf (entries: (string * string) list) (analysed: string list) :
         |> List.map (fun path -> path, TestBaseline.RowAnalysis.Pinned("id-" + path, "P", "key-" + path))
         |> Map.ofList
       FullKeys = Map.empty
+      Unkeyed = Map.empty
       KnownInputs = Map.empty
       FiledAt = DateTimeOffset.MinValue
       RuntimeCoverage = Map.empty
@@ -1067,6 +1068,39 @@ let ``a rebuilt box baseline carries T's pass as the ledger records an own one, 
             test <@ rebuilt.Ledger.Tree = Some treeT.Identity @>
             test <@ List.isEmpty rebuilt.Ledger.EarlierTrees @>
             test <@ rebuilt.Projects = judged @>
+        | Error why -> failwith $"expected a rebuild: %s{why}")
+
+[<Fact>]
+[<Trait("Issue", "FSHW-184")>]
+let ``a project T passed without a key is in the adopted ledger, so the ledger is not stale, and is not vouched for``
+    ()
+    =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileAnalyses l.Store "/ws/live"
+
+        fileBaselineShaped
+            (fun o ->
+                let projects = JsonObject()
+                projects["T"] <- "ak1:" + String('a', 64)
+                o["projects"] <- projects
+                let unkeyed = JsonObject()
+                unkeyed["Bench"] <- "no K_P: not in the project model"
+                o["unkeyed"] <- unkeyed)
+            l.Store
+            treeT
+            Set.empty
+            (at 0)
+
+        match
+            BoxBaseline.rebuild
+                { envOf l ignore with
+                    Judge = BoxBaseline.judge l.Store Map.empty Map.empty }
+                treeT'
+        with
+        | Ok rebuilt ->
+            test <@ FullSuiteBaseline.staleness (set [ "T"; "Bench" ]) rebuilt.Ledger = None @>
+            test <@ (refusal rebuilt.Projects["Bench"]).Contains "names no full-run K_P" @>
         | Error why -> failwith $"expected a rebuild: %s{why}")
 
 // --- T's runtime coverage (AUTOMATION-2329) --------------------------------------------

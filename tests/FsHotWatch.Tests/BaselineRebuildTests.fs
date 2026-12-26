@@ -63,6 +63,7 @@ let private recordWith (analyses: Map<string, TestBaseline.RowAnalysis>) : TestB
           "tests/TA/T.fs", "sha256:t" ]
       Analyses = analyses
       FullKeys = Map.empty
+      Unkeyed = Map.empty
       KnownInputs = Map.empty
       FiledAt = DateTimeOffset.MinValue
       RuntimeCoverage = Map.empty

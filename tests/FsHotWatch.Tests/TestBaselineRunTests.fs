@@ -494,7 +494,8 @@ let ``selection and the skip decide the same with and without a baseline record 
     test <@ withRecord = withoutRecord @>
 
 [<Fact(Timeout = RunsTestCapMs)>]
-let ``a configured project the project model does not name files no baseline, and the line says why`` () =
+[<Trait("Issue", "FSHW-184")>]
+let ``a configured project the project model does not name is left out of the baseline, and the line names it`` () =
     // FsHotWatch's own FsHotWatch.Bench.Tests is configured in `tests.projects` but lives
     // under bench/, outside the discovery roots, so the model never names it and it has no K_P.
     withRepo (fun stores rootNamed ->
@@ -502,13 +503,17 @@ let ``a configured project the project model does not name files no baseline, an
         seal c
         let _, completed = run c
         let lines = baselineLine c completed
-        test <@ lines.Length = 1 && lines.Head.Contains "reason=lacks-full-pass" @>
+        test <@ lines.Length = 1 && lines.Head.Contains "test-baseline: written" @>
 
         test
             <@
-                lines.Head.Contains "project TY"
+                lines.Head.Contains "TY (no K_P"
                 && lines.Head.Contains "not in the project model"
-            @>)
+            @>
+
+        let record = TestBaseline.checkoutRecordFor stores.Outcomes (treeOf c.Root).Identity
+
+        test <@ record |> Result.map (_.FullKeys >> Map.keys >> List.ofSeq) = Ok [ "TX" ] @>)
 
 // ---------------------------------------------------------------------------
 // AUTOMATION-1587, end to end: a restarted daemon over the very tree its checkout's last
