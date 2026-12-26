@@ -13,6 +13,10 @@
   (halfway through a wait shorter than a minute), and logs the traces it gave up as not recorded.
 - fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
   time (FSHW-172).
+- fix: no test run waits for the outcome store's garbage collection, nor does the run queued behind it (FSHW-180). It
+  held one check for 2 minutes after its tests. It now runs beside the runs, one at a time per store, and its lines may
+  follow the run's own completion. A new line gives the number of keys evicted; another says that a run asked for a
+  collection while one was still running. A daemon that stops first leaves the collection to a later run.
 - fix: the nightly shadow of the references key no longer counts a file compiled into several projects as a differing
   test-prune analysis when the impact index holds the analysis of another of its projects (FSHW-162). The daemon's log
   now names the files that do differ.

@@ -124,8 +124,9 @@ ActionKey kinds (`tree`, `test`, `project-inputs`, `task`) in one release, with 
 - **GC:** `gc now ttl maxBytes` deletes whole key directories whose newest record is
   older than `ttl` (default 14 days). It then evicts the oldest keys until the store is
   under `maxBytes` (default 256 MB). GC is opportunistic, run after a publication, and it
-  never deletes a key the publication just looked up. It is correctness-neutral: GC can
-  turn a hit into a miss, and a miss means "run".
+  never deletes a key the publication just looked up. A daemon runs it beside its test runs, so
+  it also spares a key that gets a record while it works (FSHW-180). GC is correctness-neutral: it
+  can turn a hit into a miss, and a miss means "run".
 
 ## 3. The lookup verdict
 

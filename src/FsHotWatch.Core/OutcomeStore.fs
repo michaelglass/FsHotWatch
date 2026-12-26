@@ -26,6 +26,8 @@ open System.Globalization
 open System.IO
 open System.Text.Json
 open System.Text.Json.Nodes
+open System.Threading
+open System.Threading.Tasks
 
 /// The record format. A file stating any other schema is a miss and is quarantined.
 [<Literal>]
@@ -294,6 +296,9 @@ type private GcEntry =
         Key: ActionKey.KeyValue
         Dir: string
         Newest: DateTimeOffset
+        /// The files this collection saw under the key, its answer's own last: the only ones it may
+        /// delete, in the order it deletes them.
+        Seen: string list
         Size: int64
         Kind: string
         Superseded: SupersededRecord list
@@ -357,11 +362,17 @@ let GcStampFile = "gc-stamp"
 let defaultGcInterval = TimeSpan.FromHours 6.0
 
 /// What `Store.GcIfDue` did: ran (the keys it evicted, oldest first), or did not, because a GC
-/// completed within the interval (when it did).
+/// completed within the interval (when it did) or because this process is still running one.
 [<RequireQualifiedAccess>]
 type GcRun =
     | Ran of evicted: ActionKey.KeyValue list
     | NotDue of lastRanAt: DateTimeOffset
+    | AlreadyRunning
+
+/// The roots of the stores a `GcIfDue` of this process is collecting now (FSHW-180). Per process and
+/// not per `Store`: a repository host opens one store of the same root for each checkout.
+let private collecting =
+    Collections.Concurrent.ConcurrentDictionary<string, unit>(StringComparer.Ordinal)
 
 /// Who moved a file into quarantine.
 [<RequireQualifiedAccess>]
@@ -603,11 +614,11 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
 
     let writeOnceBytes (path: string) (bytes: byte[]) =
         Directory.CreateDirectory tmpDir |> ignore
-        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+        let dir = Path.GetDirectoryName path
         let temporary = Path.Combine(tmpDir, Guid.NewGuid().ToString "N")
 
-        try
-            File.WriteAllBytes(temporary, bytes)
+        let moveIntoPlace () =
+            Directory.CreateDirectory dir |> ignore
 
             try
                 File.Move(temporary, path, false)
@@ -616,6 +627,16 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
                 // Filed already: write-once. A file of this name that cannot be read, or is torn, is
                 // left for `fileComputed` to move aside (AUTOMATION-1701); a plain write never moves one.
                 false
+
+        try
+            File.WriteAllBytes(temporary, bytes)
+
+            try
+                moveIntoPlace ()
+            with :? IOException ->
+                // Once more: a GC beside this write may have removed the key's emptied directory
+                // between the two calls (FSHW-180). Any other cause throws again.
+                moveIntoPlace ()
         finally
             if File.Exists temporary then
                 File.Delete temporary
@@ -629,12 +650,83 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
         File.Delete file
         File.Delete(Path.Combine(Path.GetDirectoryName file, TestRows.fileNameFor file))
 
+    /// The size of `file`, or 0 once it is gone: runs and other daemons delete records while a GC reads.
+    let bytesOf (file: string) =
+        let info = FileInfo file
+        if info.Exists then info.Length else 0L
+
     /// The bytes deleting the record file `file` frees: the record and the rows filed beside it.
     let recordBytes (file: string) =
-        let rows =
-            FileInfo(Path.Combine(Path.GetDirectoryName file, TestRows.fileNameFor file))
+        bytesOf file
+        + bytesOf (Path.Combine(Path.GetDirectoryName file, TestRows.fileNameFor file))
 
-        FileInfo(file).Length + (if rows.Exists then rows.Length else 0L)
+    /// The files in a key's directory; none once another daemon's GC has removed it.
+    let filesIn (dir: string) =
+        try
+            Directory.GetFiles dir
+        with :? DirectoryNotFoundException ->
+            [||]
+
+    /// What GC sees under `keyValue`, or `None` when a record was replaced while it was read
+    /// (`Supersede`): that key is in use, and a file that vanished must not pass for an unreadable one.
+    let gcEntryOf (dir: string) (keyValue: ActionKey.KeyValue) : GcEntry option =
+        // Listed on both sides of the read: a file filed during it is not among those seen, nor is
+        // one the read moved to quarantine.
+        let before = filesIn dir
+        let read = tryReadKeyFiles keyValue
+        let after = filesIn dir
+
+        if Result.isError read && Set.ofArray before <> Set.ofArray after then
+            None
+        else
+            let records = Result.defaultValue [] read
+            let seen = before |> Array.filter (fun f -> Array.contains f after) |> List.ofArray
+            let recordFiles = records |> List.map (fun (_, (file, _)) -> file)
+            let isRecord file = List.contains file recordFiles
+
+            let entry =
+                { Key = keyValue
+                  Dir = dir
+                  Newest = DateTimeOffset.MinValue
+                  Seen =
+                    (seen |> List.filter (isRecord >> not))
+                    @ (recordFiles |> List.filter (fun file -> List.contains file seen))
+                  Size = seen |> List.sumBy bytesOf
+                  Kind = "unreadable"
+                  Superseded = []
+                  Keeps = [] }
+
+            match List.tryLast records with
+            | None -> Some entry
+            | Some(newest, (_, newestOutputs)) ->
+                Some
+                    { entry with
+                        Newest = newest.RecordedAt
+                        Kind = newest.Key.Kind
+                        Superseded =
+                            [ for (r, (file, _)) in List.take (records.Length - 1) records ->
+                                  { File = file
+                                    Size = recordBytes file
+                                    RecordedAt = r.RecordedAt } ]
+                        Keeps = keepsOf newestOutputs }
+
+    /// Delete the key `e`, unless a file was filed under it since GC read it (FSHW-180): `false`, and
+    /// what was filed stays. Only the files GC saw are deleted, the answer's last, so a lookup in
+    /// between never gets an older outcome. The directory goes only when that emptied it.
+    let evictKey (e: GcEntry) : bool =
+        let filedSince () =
+            filesIn e.Dir |> Array.exists (fun file -> not (List.contains file e.Seen))
+
+        if filedSince () then
+            false
+        else
+            List.iter File.Delete e.Seen
+
+            try
+                Directory.Delete e.Dir
+                true
+            with :? IOException when filedSince () ->
+                false
 
     /// Write `index`, just filed beside its record, to its own file in the daily test-row log
     /// (AUTOMATION-1744): the same value, at the same moment, so the two cannot disagree. Written
@@ -911,7 +1003,8 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
     /// which kinds (AUTOMATION-1506: an eviction is the one way a filed record turns into a
     /// miss, and both callers discard the list). It files a tombstone of each key it evicts and applies
     /// the tombstones' own retention (`EvictedKeys`, AUTOMATION-1765), so a later miss of the key says
-    /// it was evicted.
+    /// it was evicted. Runs may file while it works (FSHW-180): a key that gets a record after GC
+    /// read it is not evicted (`evictKey`).
     member _.Gc(now: DateTimeOffset, keep: Set<ActionKey.KeyValue>) : ActionKey.KeyValue list =
         let entries =
             if Directory.Exists recordsDir then
@@ -919,35 +1012,7 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
                       for dir in Directory.GetDirectories shard do
                           match ActionKey.KeyValue.tryParse (ActionKey.Prefix + Path.GetFileName dir) with
                           | None -> ()
-                          | Some keyValue ->
-                              let records = readKeyFiles keyValue
-                              let size = Directory.GetFiles dir |> Array.sumBy (fun f -> FileInfo(f).Length)
-
-                              match List.tryLast records with
-                              | Some(newest, (_, newestOutputs)) ->
-                                  let superseded =
-                                      [ for (r, (file, _)) in List.take (records.Length - 1) records ->
-                                            { File = file
-                                              Size = recordBytes file
-                                              RecordedAt = r.RecordedAt } ]
-
-                                  yield
-                                      { Key = keyValue
-                                        Dir = dir
-                                        Newest = newest.RecordedAt
-                                        Size = size
-                                        Kind = newest.Key.Kind
-                                        Superseded = superseded
-                                        Keeps = keepsOf newestOutputs }
-                              | None ->
-                                  yield
-                                      { Key = keyValue
-                                        Dir = dir
-                                        Newest = DateTimeOffset.MinValue
-                                        Size = size
-                                        Kind = "unreadable"
-                                        Superseded = []
-                                        Keeps = [] } ]
+                          | Some keyValue -> yield! gcEntryOf dir keyValue |> Option.toList ]
                 |> List.sortBy _.Newest
             else
                 []
@@ -1022,14 +1087,16 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
         let evicted =
             [ for e in expired @ List.ofSeq overBudget |> List.sortBy _.Newest do
                   try
-                      Directory.Delete(e.Dir, true)
-
-                      yield
-                          e,
-                          (if Set.contains e.Key expiredKeys then
-                               e.Size
-                           else
-                               sizeLeft e)
+                      if evictKey e then
+                          yield
+                              e,
+                              (if Set.contains e.Key expiredKeys then
+                                   e.Size
+                               else
+                                   sizeLeft e)
+                      else
+                          total.Value <- total.Value + sizeLeft e
+                          settings.Log $"outcome store: gc kept {e.Key.Text}: a record was filed under it meanwhile"
                   with ex ->
                       settings.Log $"outcome store: could not evict {e.Key.Text}: {ex.Message}" ]
 
@@ -1072,41 +1139,51 @@ type Store(settings: Settings, testRowsLog: Lazy<Result<TestRowsLog.Retention, s
         collectTestRowsLog now
         evicted |> List.map (fun (e, _) -> e.Key)
 
-    /// `Gc`, unless one completed within `interval` of `now` (AUTOMATION-1665). When a GC
-    /// last completed is the time written to `GcStampFile` after it; a missing or unreadable
+    /// `Gc`, unless one completed within `interval` of `now` (AUTOMATION-1665) or this process is
+    /// still running one on this root (FSHW-180). When a GC last completed is the time written to
+    /// `GcStampFile` after it, so one that was cut off is asked for again; a missing or unreadable
     /// stamp means none has. Two daemons racing on the stamp may both run once, which is
     /// harmless: a GC can only turn a hit into a miss, and it spares what `keep` names.
     member this.GcIfDue(now: DateTimeOffset, keep: Set<ActionKey.KeyValue>, interval: TimeSpan) : GcRun =
         let stamp = Path.Combine(root, GcStampFile)
 
-        let lastRanAt =
-            if File.Exists stamp then
-                match
-                    DateTimeOffset.TryParse(
-                        File.ReadAllText stamp,
-                        Globalization.CultureInfo.InvariantCulture,
-                        Globalization.DateTimeStyles.RoundtripKind
-                    )
+        let collectIfDue () =
+            let lastRanAt =
+                if File.Exists stamp then
+                    match
+                        DateTimeOffset.TryParse(
+                            File.ReadAllText stamp,
+                            Globalization.CultureInfo.InvariantCulture,
+                            Globalization.DateTimeStyles.RoundtripKind
+                        )
+                    with
+                    | true, at -> Some at
+                    | false, _ -> None
+                else
+                    None
+
+            match lastRanAt with
+            | Some at when now - at < interval -> GcRun.NotDue at
+            | _ ->
+                let evicted = this.Gc(now, keep)
+
+                try
+                    Directory.CreateDirectory root |> ignore
+                    File.WriteAllText(stamp, now.ToString("o", Globalization.CultureInfo.InvariantCulture))
                 with
-                | true, at -> Some at
-                | false, _ -> None
-            else
-                None
+                | :? IOException
+                | :? UnauthorizedAccessException as ex ->
+                    settings.Log $"outcome store: could not record the gc time in {stamp}: {ex.Message}"
 
-        match lastRanAt with
-        | Some at when now - at < interval -> GcRun.NotDue at
-        | _ ->
-            let evicted = this.Gc(now, keep)
+                GcRun.Ran evicted
 
+        if collecting.TryAdd(root, ()) then
             try
-                Directory.CreateDirectory root |> ignore
-                File.WriteAllText(stamp, now.ToString("o", Globalization.CultureInfo.InvariantCulture))
-            with
-            | :? IOException
-            | :? UnauthorizedAccessException as ex ->
-                settings.Log $"outcome store: could not record the gc time in {stamp}: {ex.Message}"
-
-            GcRun.Ran evicted
+                collectIfDue ()
+            finally
+                collecting.TryRemove root |> ignore
+        else
+            GcRun.AlreadyRunning
 
     /// A store whose daily test-row log keeps the default retention (`TestRowsLog.Retention.defaults`).
     new(settings: Settings) = Store(settings, Lazy<_>.CreateFromValue(Ok TestRowsLog.Retention.defaults))
@@ -1235,28 +1312,45 @@ module Through =
 /// (`collectNothing`, the simulation's in-memory store). Code that files cannot tell which.
 type Collect = DateTimeOffset -> Set<ActionKey.KeyValue> -> unit
 
-/// The disk store's own collection, when it is due; `notDue` hears when it was not, and when
-/// the last one completed.
-let collectDue (store: Store) (notDue: DateTimeOffset -> unit) : Collect =
-    fun now keep ->
-        match store.GcIfDue(now, keep, defaultGcInterval) with
-        | GcRun.Ran _ -> ()
-        | GcRun.NotDue lastRanAt -> notDue lastRanAt
+/// The disk store's own collection, when it is due; `heard` is told what it did.
+let collectDue (store: Store) (heard: GcRun -> unit) : Collect =
+    fun now keep -> store.GcIfDue(now, keep, defaultGcInterval) |> heard
 
 /// No collection.
 let collectNothing: Collect = fun _ _ -> ()
 
-/// A store as the code that opened it hands it over: the store, and its collection.
+/// A store as the code that opened it hands it over: the store, its collection, and how a run that
+/// asks for the collection runs it.
 [<NoComparison; NoEquality>]
 type Wired =
-    { Store: OutcomeRecords.IOutcomeStore
-      Collect: Collect }
+    {
+        Store: OutcomeRecords.IOutcomeStore
+        Collect: Collect
+        /// Run the given collection: in the caller's place, or beside it (`diskBeside`).
+        RunCollection: (unit -> unit) -> unit
+    }
 
 module Wired =
-    /// The disk store `store` with its own collection.
-    let disk (store: Store) (notDue: DateTimeOffset -> unit) : Wired =
+    /// The disk store `store` with its own collection, which the run that asks waits for.
+    let disk (store: Store) (heard: GcRun -> unit) : Wired =
         { Store = store
-          Collect = collectDue store notDue }
+          Collect = collectDue store heard
+          RunCollection = fun collection -> collection () }
+
+    /// `disk`, but no run waits for the collection (FSHW-180: it held one check for 2 minutes): it has
+    /// a background thread, which does not keep a stopping daemon alive. A collection that throws
+    /// ends there; the caller's step logs why.
+    let diskBeside (store: Store) (heard: GcRun -> unit) : Wired =
+        { disk store heard with
+            RunCollection =
+                fun collection ->
+                    Task.Factory.StartNew(
+                        collection,
+                        CancellationToken.None,
+                        TaskCreationOptions.LongRunning,
+                        TaskScheduler.Default
+                    )
+                    |> ignore }
 
 /// The store of `repoRoot`'s repository with the default TTL and byte budget. Its daily test-row
 /// log keeps the retention `repoRoot`'s `.fshw.json` configures (`testRowsLog`), read when a GC

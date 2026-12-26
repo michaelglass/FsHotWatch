@@ -779,6 +779,14 @@ let internal createWithShadow
         )
       Teardown = None }
 
+/// The log line for what a run's request to collect the outcome store came to. The step's own start
+/// and end lines (`PostRunStep.timed`) say when, and how long it took.
+let internal gcLine (run: OutcomeStore.GcRun) : string =
+    match run with
+    | OutcomeStore.GcRun.Ran evicted -> $"outcome store gc: evicted %d{evicted.Length} key(s)"
+    | OutcomeStore.GcRun.NotDue lastRanAt -> $"outcome store gc: not due, the last completed at %O{lastRanAt}"
+    | OutcomeStore.GcRun.AlreadyRunning -> "outcome store gc: skipped, an earlier one is still running"
+
 /// `createWithQueries` over the plugin's own index.
 /// The test-evidence wiring a daemon gets for `repoRoot`: the repository's box-wide store,
 /// its projects' `evidence` blocks, this process's toolchain and the daemon's `exclude`.
@@ -819,12 +827,9 @@ let internal evidenceWiringWhen
                       // under the K_P it ran over. The shadow verdict reads these next.
                       Outcomes =
                         Some(
-                            OutcomeStore.Wired.disk
+                            OutcomeStore.Wired.diskBeside
                                 (OutcomeStore.openFor repoRoot (Logging.info "test-prune"))
-                                (fun lastRanAt ->
-                                    Logging.info
-                                        "test-prune"
-                                        $"outcome store gc: not due, the last completed at %O{lastRanAt}")
+                                (gcLine >> Logging.info "test-prune")
                         ) }
             with ex ->
                 Logging.warn "test-prune" $"test evidence: off — the store could not be opened: %s{ex.Message}"
