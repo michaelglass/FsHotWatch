@@ -112,6 +112,29 @@ type IndexFold =
         Bound: TimeSpan
     }
 
+/// How long the end of a run waits for the traces of its projects.
+type TraceWait =
+    /// Until every project's traces are stored. A `check` or `confirm` waits for the run
+    /// itself, with a bound of its own.
+    | UntilStored
+    /// Until shortly before a client that gives up `Wait` after `Asked` (a
+    /// `Stopwatch.GetTimestamp`) has to be answered.
+    | AnswerDue of asked: int64 * wait: TimeSpan
+
+module internal TraceWait =
+    /// The most that is kept back of a client's wait for what follows the traces: the rest of
+    /// the run's completion, and the fold that answers the client.
+    let private longestReserve = TimeSpan.FromSeconds 30.0
+
+    let private reserveOf (wait: TimeSpan) = min longestReserve (wait / 2.0)
+
+    /// How long after now the end of the run stops waiting for traces.
+    let untilCut (asked: int64) (wait: TimeSpan) : TimeSpan =
+        max TimeSpan.Zero (wait - reserveOf wait - Diagnostics.Stopwatch.GetElapsedTime asked)
+
+    /// How long an ingestion told to stop is given to say so.
+    let untilLeft (wait: TimeSpan) : TimeSpan = reserveOf wait / 3.0
+
 /// How a plugin instance traces: its `tests.traces` settings, the projects that opted
 /// out, the projects' own weave modes, and the decision function (`TraceRun.decide`, or
 /// a test's stand-in), given the run's cancellation token.
@@ -144,6 +167,11 @@ module TraceRun =
     /// The reason stored for a traced project whose index did not settle in time.
     let indexUnsettledReason (waited: TimeSpan) =
         $"index-unsettled: the symbol index was still folding analysis events after %.0f{waited.TotalSeconds}s, so no probe id could be joined reliably"
+
+    /// The reason stored for a traced project the end of its run did not wait for.
+    [<Literal>]
+    let RunOverReason =
+        "run-over: the command that asked for the run had to be answered before these traces were stored"
 
     let internal weaveMode (weave: TraceWeaveTests) =
         match weave with
@@ -357,6 +385,16 @@ module TraceRun =
         | TraceStore.Refused
         | TraceStore.FailedToRecord -> $"traces: %s{project} not recorded — %s{s.Reason}"
 
+    /// How long each step of a stored ingestion took: the check waits for it, so its log says where
+    /// the time went.
+    let private stepsLine (project: string) (steps: (TraceIngest.IngestStep * TimeSpan) list) =
+        let each =
+            steps
+            |> List.map (fun (step, took) -> $"%s{TraceIngest.ingestStepName step} %.1f{took.TotalSeconds}s")
+            |> String.concat ", "
+
+        $"traces: %s{project} ingestion steps: %s{each}"
+
     /// What ingestion does for one project it has something to store for.
     type private Recordable =
         | Refusal of reason: string
@@ -367,14 +405,20 @@ module TraceRun =
     let indexWaitLine =
         "traces: waiting for the symbol index to fold the events admitted before ingestion"
 
-    /// Wait for `index` to fold what was admitted before now: `Some waited` once it has,
-    /// `None` when `index.Bound` ran out first. Cancelled with the run.
-    let private awaitFolded (index: IndexFold) (log: string -> unit) =
+    /// How the wait for the symbol index ended.
+    type private FoldWait =
+        | Folded of waited: TimeSpan
+        | BoundPassed
+        | RunOver
+
+    /// Wait for `index` to fold what was admitted before now, until `index.Bound` runs out or
+    /// `runOver` says the run no longer waits for its traces. Cancelled with the run.
+    let private awaitFolded (index: IndexFold) (runOver: CancellationToken) (log: string -> unit) =
         async {
             let! ct = Async.CancellationToken
             let started = Diagnostics.Stopwatch.StartNew()
             // Cancelled once the fold wins, so the bound's timer does not outlive the wait.
-            use bound = CancellationTokenSource.CreateLinkedTokenSource ct
+            use bound = CancellationTokenSource.CreateLinkedTokenSource(ct, runOver)
             let folded = index.Folded()
 
             if not folded.IsCompleted then
@@ -389,9 +433,11 @@ module TraceRun =
 
             return
                 if obj.ReferenceEquals(first, folded) then
-                    Some started.Elapsed
+                    Folded started.Elapsed
+                elif runOver.IsCancellationRequested then
+                    RunOver
                 else
-                    None
+                    BoundPassed
         }
 
     /// Store every project of `recorded`. `index` is `Error reason` when the symbol index
@@ -403,6 +449,7 @@ module TraceRun =
         (rt: TraceRuntime)
         (symbols: TestPrune.Ports.SymbolStore)
         (index: Result<unit, string>)
+        (runOver: CancellationToken)
         (runId: string)
         (launchTreeHash: string option)
         (currentTreeHash: unit -> string option)
@@ -459,11 +506,19 @@ module TraceRun =
                                   FingerprintEnv = rt.Settings.FingerprintEnv }
 
                             match ingest store rt.RepoRoot session completion with
-                            | Ok summary -> log (summaryLine run.Project (not outcomes.IsEmpty) summary)
+                            | Ok summary ->
+                                log (summaryLine run.Project (not outcomes.IsEmpty) summary)
+
+                                if not summary.Steps.IsEmpty then
+                                    log (stepsLine run.Project summary.Steps)
                             | Error reason ->
                                 failed run.Project kind reason
                                 log $"traces: %s{run.Project} not recorded — %s{reason}"
-                    with ex ->
+                    with
+                    | :? OperationCanceledException when runOver.IsCancellationRequested ->
+                        failed run.Project kind RunOverReason
+                        log $"traces: %s{run.Project} not recorded — %s{RunOverReason}"
+                    | ex ->
                         log $"traces: %s{run.Project} not recorded — trace storage failed: %s{ex.Message}"
                         // A store that cannot take this row either is the outer handler's.
                         failed run.Project kind $"trace storage failed: %s{ex.Message}")
@@ -472,12 +527,14 @@ module TraceRun =
         with ex ->
             log $"traces: not recorded — could not use the trace store at %s{dbPath rt}: %s{ex.Message}"
 
-    /// `ingestAll`, with the per-project ingestion injected.
+    /// `ingestAll`, with the per-project ingestion injected: `ingest` raises
+    /// `OperationCanceledException` when `runOver` stopped it.
     let ingestAllWith
         (ingest: TraceIngestion)
         (rt: TraceRuntime)
         (symbols: TestPrune.Ports.SymbolStore)
         (index: IndexFold)
+        (runOver: CancellationToken)
         (runId: string)
         (launchTreeHash: string option)
         (currentTreeHash: unit -> string option)
@@ -505,26 +562,38 @@ module TraceRun =
             let! indexState =
                 if joins then
                     async {
-                        match! awaitFolded index log with
-                        | Some waited ->
+                        match! awaitFolded index runOver log with
+                        | Folded waited ->
                             log
                                 $"traces: the symbol index folded the events admitted before ingestion in %d{int waited.TotalMilliseconds}ms"
 
                             return Ok()
-                        | None -> return Error(indexUnsettledReason index.Bound)
+                        | BoundPassed -> return Error(indexUnsettledReason index.Bound)
+                        | RunOver -> return Error RunOverReason
                     }
                 else
                     async.Return(Ok())
 
             if not recorded.IsEmpty then
-                storeAll ingest rt symbols indexState runId launchTreeHash currentTreeHash recorded log
+                storeAll ingest rt symbols indexState runOver runId launchTreeHash currentTreeHash recorded log
         }
 
     /// Once `runs` are final: wait (bounded by `index.Bound`) for the symbol
     /// index to fold the analysis events admitted before now, then store each traced
     /// project's traces, or the refusal of each project tracing refused, and log one line
-    /// per project. Never throws, except that a cancelled run's wait raises
-    /// `OperationCanceledException`; a project tracing does not apply to stores and logs
-    /// nothing.
-    let ingestAll rt symbols index runId launchTreeHash currentTreeHash runs log =
-        ingestAllWith TraceSession.ingestProject rt symbols index runId launchTreeHash currentTreeHash runs log
+    /// per project. Once `runOver` is cancelled, a project whose traces are not being written
+    /// yet is stored and logged as not recorded instead. Never throws, except that a
+    /// cancelled run's wait raises `OperationCanceledException`; a project tracing does not
+    /// apply to stores and logs nothing.
+    let ingestAll rt symbols index runOver runId launchTreeHash currentTreeHash runs log =
+        ingestAllWith
+            (TraceSession.ingestProjectWith runOver)
+            rt
+            symbols
+            index
+            runOver
+            runId
+            launchTreeHash
+            currentTreeHash
+            runs
+            log

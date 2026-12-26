@@ -1816,7 +1816,14 @@ let ``a queued manual filtered force-run clears the prior full receipt when its 
         handler.Update
             ctx
             fullState
-            (Custom(RunTestsRequested([ projConfig "ProjB" ], Some "FullyQualifiedName~ProjBTests", queuedReply)))
+            (Custom(
+                RunTestsRequested(
+                    [ projConfig "ProjB" ],
+                    Some "FullyQualifiedName~ProjBTests",
+                    UntilStored,
+                    queuedReply
+                )
+            ))
         |> Async.RunSynchronously
 
     test <@ queuedState.EvidenceReceipt.IsSome @>
@@ -1856,7 +1863,7 @@ let ``manual run reply terminates when its shared test host cannot start`` () =
                     SharedClaimed }
 
     let claimedState =
-        handler.Update ctx handler.Init (Custom(RunTestsRequested([ projConfig "ProjA" ], None, reply)))
+        handler.Update ctx handler.Init (Custom(RunTestsRequested([ projConfig "ProjA" ], None, UntilStored, reply)))
         |> Async.RunSynchronously
 
     test <@ posted.IsSome @>
@@ -1904,7 +1911,7 @@ let ``a test host that cannot start leaves the build artifacts valid for the nex
 
                     SharedClaimed }
 
-    handler.Update ctx handler.Init (Custom(RunTestsRequested([ projConfig "ProjA" ], None, reply)))
+    handler.Update ctx handler.Init (Custom(RunTestsRequested([ projConfig "ProjA" ], None, UntilStored, reply)))
     |> Async.RunSynchronously
     |> ignore
 
@@ -3326,7 +3333,7 @@ let ``ordinary unchanged build preserves executed evidence through AlreadyVerifi
                 let reply = System.Threading.Tasks.TaskCompletionSource<string>()
 
                 let launched =
-                    handler.Update ctx full (Custom(RunTestsRequested(configs, Some "ProjATests", reply)))
+                    handler.Update ctx full (Custom(RunTestsRequested(configs, Some "ProjATests", UntilStored, reply)))
                     |> Async.RunSynchronously
 
                 let narrow =
@@ -3571,7 +3578,7 @@ let ``only-failed resolves current owner failures instead of the command snapsho
     let refused = System.Threading.Tasks.TaskCompletionSource<string>()
     let recordingCtx, _, _ = makeTestPruneRecordingCtx ()
 
-    handler.Update recordingCtx handler.Init (Custom(RunFailedTestsRequested(None, refused)))
+    handler.Update recordingCtx handler.Init (Custom(RunFailedTestsRequested(None, UntilStored, refused)))
     |> Async.RunSynchronously
     |> ignore
 
@@ -3602,7 +3609,7 @@ let ``only-failed resolves current owner failures instead of the command snapsho
 
     let accepted = System.Threading.Tasks.TaskCompletionSource<string>()
 
-    handler.Update ctx current (Custom(RunFailedTestsRequested(None, accepted)))
+    handler.Update ctx current (Custom(RunFailedTestsRequested(None, UntilStored, accepted)))
     |> Async.RunSynchronously
     |> ignore
 

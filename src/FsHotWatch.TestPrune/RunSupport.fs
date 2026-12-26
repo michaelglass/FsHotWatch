@@ -197,6 +197,8 @@ type internal TraceRunHost =
         HoldSubtask: string -> string -> IDisposable
         /// The plugin's own folds of the symbol index, which the traces are joined against.
         IndexFold: IndexFold
+        /// How long the end of the run waits for its traces.
+        EndWait: TraceWait
     }
 
 /// What a run's parallel project launches collect, as one value. Everything but `Results`
@@ -263,23 +265,56 @@ type internal RunCollector() =
 /// end only for what is left.
 ///
 /// Projects are stored one at a time, in the order they settled: the trace store has one
-/// writer. `ingest` is `TraceRun.ingestAll` bound to the run, and never throws except that a
-/// cancelled run raises `OperationCanceledException`, which `Finish` lets through.
+/// writer. `ingest` is `TraceRun.ingestAll` bound to the run, given the token that says the
+/// run no longer waits for its traces, and never throws except that a cancelled run raises
+/// `OperationCanceledException`, which `Finish` lets through.
 type internal TraceIngestion
-    (collected: RunCollector, ingest: TracedProjectRun list -> Async<unit>, runToken: CancellationToken) =
+    (
+        collected: RunCollector,
+        ingest: CancellationToken -> TracedProjectRun list -> Async<unit>,
+        endWait: TraceWait,
+        log: string -> unit,
+        runToken: CancellationToken
+    ) =
     let gate = obj ()
     let mutable tail: Tasks.Task = Tasks.Task.CompletedTask
+    /// The projects handed to `ingest` and not through it yet, oldest first.
+    let mutable unstored: string list = []
+    // Never disposed: an ingestion the run did not wait for still reads its token, and a
+    // source with no timer holds nothing to release.
+    let runOver = new CancellationTokenSource()
+
+    /// Whether `work` ended within `bound`. Raises what it raised.
+    let endedWithin (bound: TimeSpan) (work: Tasks.Task) =
+        async {
+            use timer = CancellationTokenSource.CreateLinkedTokenSource runToken
+
+            let! first =
+                Tasks.Task.WhenAny(work, Tasks.Task.Delay(bound, timer.Token))
+                |> Async.AwaitTask
+
+            timer.Cancel()
+
+            if obj.ReferenceEquals(first, work) then
+                do! Async.AwaitTask work
+                return true
+            else
+                runToken.ThrowIfCancellationRequested()
+                return false
+        }
 
     let enqueue (runs: TracedProjectRun list) =
         if not runs.IsEmpty then
             lock gate (fun () ->
                 let previous = tail
+                unstored <- unstored @ (runs |> List.map _.Project)
 
                 tail <-
                     Async.StartAsTask(
                         async {
                             do! Async.AwaitTask previous
-                            do! ingest runs
+                            do! ingest runOver.Token runs
+                            lock gate (fun () -> unstored <- unstored |> List.skip runs.Length)
                         },
                         cancellationToken = runToken
                     )
@@ -291,10 +326,26 @@ type internal TraceIngestion
         enqueue (collected.TakeTraceRuns(fun r -> r.Project = project))
 
     /// Every project has finished: wait for the projects already being stored, then store
-    /// any project that never settled.
+    /// any project that never settled. Under `AnswerDue` that wait is cut in time to answer
+    /// the client: what is not being written by then is given up, never joined later, when the
+    /// files the tests read may have been edited again.
     member _.Finish() : Async<unit> =
         async {
             enqueue (collected.TakeTraceRuns(fun _ -> true))
             let pending = lock gate (fun () -> tail)
-            do! Async.AwaitTask pending
+
+            match endWait with
+            | UntilStored -> do! Async.AwaitTask pending
+            | AnswerDue(asked, wait) ->
+                let! stored = pending |> endedWithin (TraceWait.untilCut asked wait)
+
+                if not stored then
+                    runOver.Cancel()
+                    let! left = pending |> endedWithin (TraceWait.untilLeft wait)
+
+                    if not left then
+                        let projects = lock gate (fun () -> unstored) |> String.concat ", "
+
+                        log
+                            $"traces: the run did not wait for %s{projects}; traces that were not being written yet are not recorded — %s{TraceRun.RunOverReason}"
         }

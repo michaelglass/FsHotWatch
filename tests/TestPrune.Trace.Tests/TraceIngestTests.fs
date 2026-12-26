@@ -176,6 +176,64 @@ let ``a passing test is stored complete with its symbols at their current hashes
 
     test <@ values = (1, 1, 1, 1L) @>
 
+/// `ingestProjectWith` over a run of one passing test, whose join runs `joining` as it
+/// reads the index: past the start, before anything is written.
+let private ingestJoining (ct: System.Threading.CancellationToken) (store: TraceStore.Store) (joining: unit -> unit) =
+    let w = World()
+
+    w.Process(
+        10,
+        null,
+        fun st ->
+            asTest st "T:1" "N.Tests" "t" "N.Tests.t"
+            st.Hit 0
+    )
+
+    let request = w.Request [ passed "N.Tests.t" ]
+    let symbols = request.Symbols
+
+    TraceSession.ingestProjectWith
+        ct
+        store
+        w.Root
+        { TestProject = "P"
+          Apphost = ""
+          Env = []
+          DumpDir = w.DumpDir
+          InputRoot = w.Root
+          Shadow = w.Shadow }
+        { RunId = "run1"
+          Kind = request.Kind
+          LaunchTreeHash = "t"
+          CurrentTreeHash = "t"
+          Outcomes = request.Outcomes
+          Symbols =
+            { symbols with
+                GetAllSymbols =
+                    fun () ->
+                        joining ()
+                        symbols.GetAllSymbols() }
+          FingerprintFiles = []
+          FingerprintEnv = [] }
+
+[<Fact>]
+let ``an ingestion cancelled while it joins raises, and stores nothing`` () =
+    use store = TraceStore.Store.Open((World()).TraceDb)
+    use cancelled = new System.Threading.CancellationTokenSource()
+
+    raises<OperationCanceledException> <@ ingestJoining cancelled.Token store cancelled.Cancel @>
+    test <@ store.Runs "P" |> List.isEmpty @>
+
+[<Fact>]
+let ``an ingestion that fails without being cancelled is an error, whatever it raised`` () =
+    use store = TraceStore.Store.Open((World()).TraceDb)
+
+    let failing (ex: exn) =
+        ingestJoining System.Threading.CancellationToken.None store (fun () -> raise ex)
+
+    test <@ failing (IOException "disk full") = Error "trace ingestion failed: disk full" @>
+    test <@ failing (OperationCanceledException "not ours") = Error "trace ingestion failed: not ours" @>
+
 [<Fact>]
 let ``theory rows union, the worst outcome wins, and a class scope is inherited`` () =
     let w = World()
@@ -1128,41 +1186,172 @@ let ``a trace that changes while nothing it ran or read changed flags the differ
     test <@ first.UnstableSymbols = 0 @>
     let second = once "run2" [ 0; 1 ]
     test <@ second.UnstableSymbols = 1 @>
+    // Both runs say how long each step took, in the order they ran.
+    let steps =
+        [ JoinStep
+          PreviousTracesStep
+          RecordStep
+          CollectGarbageStep
+          SymbolFactsStep ]
+
+    test <@ List.map fst first.Steps = steps && List.map fst second.Steps = steps @>
+
+    test <@ steps |> List.map ingestStepName = [ "join"; "previous traces"; "record"; "collect garbage"; "facts" ] @>
     use store = TraceStore.Store.Open w.TraceDb
     test <@ (store.SymbolFacts("P", second.EnvFingerprint.Value)).Unstable = set [ "N.M.g" ] @>
 
+/// The order-unstable symbols of one test as ingestion found them before FSHW-182, from the
+/// union of all the test's scopes: the reference `unstableSymbols` must agree with.
+let private detectUnstable
+    (currentVersions: Map<string, string>)
+    (old: TraceStore.StoredTrace)
+    (newSymbols: Set<string * string>)
+    (newInputs: Set<string * string * string>)
+    (newComplete: bool)
+    : Set<string> =
+    let unchanged =
+        old.Symbols |> Set.forall (fun (n, h) -> currentVersions.TryFind n = Some h)
+
+    if not (old.Complete && newComplete && unchanged && old.Inputs = newInputs) then
+        Set.empty
+    else
+        let o, n = Set.map fst old.Symbols, Set.map fst newSymbols
+        Set.union (Set.difference o n) (Set.difference n o)
+
+let private storedRun id : TraceStore.TraceRun =
+    { RunId = id
+      TestProject = "P"
+      TreeHash = "t"
+      EnvFingerprint = "E"
+      RecordedAt = DateTimeOffset.UtcNow
+      Kind = TraceStore.FullRun
+      Status = TraceStore.Recorded
+      Reason = ""
+      StatsJson = "{}" }
+
+let private scopeOf key symbols inputs : TraceStore.ScopeContent =
+    { Key = key
+      Symbols = symbols
+      Inputs = inputs }
+
+let private traceOf name reasons scopes : TraceStore.TestTrace =
+    { TestKey = $"P|K|%s{name}"
+      Status = Some Passed
+      Reasons = reasons
+      ScopeKeys = scopes }
+
+/// The unstable symbols of a run of `traces` over `scopes`, on a store that holds an earlier
+/// run, found by scope and by the reference, one test at a time.
+let private bothWays current (oldScopes, oldTraces) (scopes: TraceStore.ScopeContent list, traces) =
+    use store =
+        TraceStore.Store.Open(Path.Combine((FsHotWatch.TestRoots.TestRoot.freshDirectory "tmp").FullName, "traces.db"))
+
+    store.RecordRun(storedRun "r1", oldScopes, oldTraces)
+    let contents = scopes |> List.map (fun s -> s.Key, s) |> Map.ofList
+
+    let byScope =
+        unstableSymbols
+            current
+            (store.ReadByScope(traces |> List.map (fun (t: TraceStore.TestTrace) -> t.TestKey), "E"))
+            contents
+            traces
+
+    let byTest =
+        traces
+        |> List.map (fun t ->
+            match store.TryRead(t.TestKey, "E") with
+            | None -> Set.empty
+            | Some old ->
+                let content = t.ScopeKeys |> List.map (fun k -> contents.[k])
+
+                detectUnstable
+                    current
+                    old
+                    (content |> List.collect _.Symbols |> Set.ofList)
+                    (content |> List.collect _.Inputs |> Set.ofList)
+                    t.Reasons.IsEmpty)
+        |> Set.unionMany
+
+    byScope, byTest
+
 [<Fact>]
-let ``detectUnstable flags a difference only when nothing explains it`` () =
-    let old: TraceStore.StoredTrace =
-        { TestKey = "P|K|a"
-          EnvFingerprint = "E"
-          RunId = "r"
-          Complete = true
-          Reasons = []
-          Symbols = set [ "a", "1"; "b", "1" ]
-          Inputs = Set.empty }
-
+let ``a symbol is unstable only when nothing explains the difference`` () =
     let current = Map.ofList [ "a", "1"; "b", "1"; "c", "1" ]
-    test <@ detectUnstable current old (set [ "a", "1"; "c", "1" ]) Set.empty true = set [ "b"; "c" ] @>
-    // An incomplete side proves nothing.
-    test <@ detectUnstable current old (set [ "a", "1" ]) Set.empty false |> Set.isEmpty @>
 
-    test
-        <@
-            detectUnstable current { old with Complete = false } (set [ "a", "1" ]) Set.empty true
-            |> Set.isEmpty
-        @>
+    /// One test: its old scope against its new one.
+    let unstable current oldReasons oldSymbols newReasons newSymbols newInputs =
+        let byScope, byTest =
+            bothWays
+                current
+                ([ scopeOf "T:1" oldSymbols [] ], [ traceOf "a" oldReasons [ "T:1" ] ])
+                ([ scopeOf "T:1" newSymbols newInputs ], [ traceOf "a" newReasons [ "T:1" ] ])
+
+        test <@ byScope = byTest @>
+        byScope
+
+    let ab, ac, a = [ "a", "1"; "b", "1" ], [ "a", "1"; "c", "1" ], [ "a", "1" ]
+    test <@ unstable current [] ab [] ac [] = set [ "b"; "c" ] @>
+    // An incomplete side proves nothing.
+    test <@ unstable current [] ab [ NoOutcome ] a [] = Set.empty @>
+    test <@ unstable current [ NoOutcome ] ab [] a [] = Set.empty @>
     // A changed input explains the difference.
-    test
-        <@
-            detectUnstable current old (set [ "a", "1" ]) (set [ "read", "x", "h" ]) true
-            |> Set.isEmpty
-        @>
-    // A changed version explains the difference.
-    test
-        <@
-            detectUnstable (current.Add("b", "2")) old (set [ "a", "1" ]) Set.empty true
-            |> Set.isEmpty
-        @>
+    test <@ unstable current [] ab [] a [ "read", "x", "h" ] = Set.empty @>
+    // A changed version, or a symbol that is gone, explains the difference.
+    test <@ unstable (current.Add("b", "2")) [] ab [] a [] = Set.empty @>
+    test <@ unstable (current.Remove "b") [] ab [] a [] = Set.empty @>
     // The same trace is no difference.
-    test <@ detectUnstable current old old.Symbols Set.empty true |> Set.isEmpty @>
+    test <@ unstable current [] ab [] ab [] = Set.empty @>
+
+[<Fact>]
+let ``reading each scope once finds the symbols that reading every test's trace found`` () =
+    let current = Map.ofList [ for i in 0..11 -> $"s%d{i}", "1" ]
+    let mutable found = 0
+
+    for seed in 1..60 do
+        let random = Random seed
+
+        let pick (n: int) (from: 'a list) =
+            [ for _ in 1..n -> from.[random.Next from.Length] ]
+        // A run whose content mostly stays as it was, so that some tests qualify.
+        let symbols () =
+            pick 3 [ for i in 0..11 -> $"s%d{i}" ]
+            |> List.map (fun n -> n, (if random.Next 40 = 0 then "0" else "1"))
+
+        let inputs () =
+            pick 2 [ "read", "x", "h"; "exists", "x", "h"; "read", "y", "h" ]
+
+        let keys = [ "T:1"; "T:2"; "T:3"; "C:K"; "S:A"; "S:B"; "S:C" ]
+        let oldScopes = keys |> List.map (fun k -> scopeOf k (symbols ()) (inputs ()))
+
+        let newScopes =
+            oldScopes
+            |> List.map (fun s ->
+                match random.Next 6 with
+                | 0 -> { s with Symbols = symbols () }
+                | 1 -> { s with Inputs = inputs () }
+                | _ -> s)
+
+        let traces skip =
+            [ for i in 1..6 do
+                  if i <> skip then
+                      let reasons = if random.Next 8 = 0 then [ NoOutcome ] else []
+                      traceOf $"t%d{i}" reasons (List.distinct (pick 4 keys)) ]
+
+        let oldTraces = traces 1
+
+        // Most tests keep the scopes they had.
+        let newTraces =
+            traces 2
+            |> List.map (fun t ->
+                match oldTraces |> List.tryFind (fun o -> o.TestKey = t.TestKey) with
+                | Some old when random.Next 3 > 0 -> { t with ScopeKeys = old.ScopeKeys }
+                | _ -> t)
+
+        let byScope, byTest = bothWays current (oldScopes, oldTraces) (newScopes, newTraces)
+        test <@ (seed, byScope) = (seed, byTest) @>
+
+        if not byTest.IsEmpty then
+            found <- found + 1
+
+    // The comparison is of found symbols, not of empty sets.
+    test <@ found >= 10 @>

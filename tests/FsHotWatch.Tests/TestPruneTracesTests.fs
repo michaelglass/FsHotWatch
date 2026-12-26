@@ -126,11 +126,19 @@ let private storePath (root: string) =
 let private foldLinePrefix =
     "traces: the symbol index folded the events admitted before ingestion in "
 
-/// The per-project lines, without the fold lines.
+/// The line after a stored project's counts, with how long each step of storing it took.
+let private stepsLinePrefix = "traces: T ingestion steps: "
+
+/// The per-project lines, without the fold and step lines.
 let private projectLines (lines: ResizeArray<string>) =
     lines
     |> List.ofSeq
-    |> List.filter (fun l -> not (l.StartsWith foldLinePrefix || l = TraceRun.indexWaitLine))
+    |> List.filter (fun l ->
+        not (
+            l.StartsWith foldLinePrefix
+            || l.StartsWith stepsLinePrefix
+            || l = TraceRun.indexWaitLine
+        ))
 
 let private runsOf (root: string) name =
     use store = TraceStore.Store.Open(storePath root)
@@ -413,6 +421,7 @@ let private ingest root runs (lines: ResizeArray<string>) =
         rt
         (symbolsOf root)
         TraceRun.foldedIndex
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> Some "tree")
@@ -484,6 +493,15 @@ let ``a traced run is ingested with its CTRF outcomes and logged with its counts
         lines
 
     test <@ projectLines lines = [ "traces: T 1/1 traced, 1 complete" ] @>
+    let steps = lines |> Seq.filter _.StartsWith(stepsLinePrefix) |> List.ofSeq
+
+    test
+        <@
+            steps
+            |> List.map (fun l -> System.Text.RegularExpressions.Regex.Replace(l, @"\d+\.\d", "N")) = [ stepsLinePrefix
+                                                                                                        + "join Ns, previous traces Ns, record Ns, collect garbage Ns, facts Ns" ]
+        @>
+
     let run = runsOf root "T" |> List.exactlyOne
     test <@ (run.Status, run.Kind, run.RunId) = (TraceStore.Recorded, TraceStore.FullRun, "run1") @>
 
@@ -584,6 +602,8 @@ let ``a traced run whose processes wrote no dump is stored failed and logged`` (
         lines
 
     test <@ projectLines lines = [ "traces: T not recorded — recorder-no-output" ] @>
+    // Nothing was stored, so no step took any time.
+    test <@ lines |> Seq.exists _.StartsWith(stepsLinePrefix) |> not @>
     test <@ (runsOf root "T" |> List.exactlyOne).Status = TraceStore.FailedToRecord @>
 
 [<Fact>]
@@ -600,6 +620,7 @@ let ``a tree that was unbound at launch claims no complete trace`` () =
         rt
         (symbolsOf root)
         TraceRun.foldedIndex
+        CancellationToken.None
         "run1"
         None
         (fun () -> None)
@@ -632,6 +653,7 @@ let ``a tree unreadable at completion claims no complete trace either`` () =
         rt
         (symbolsOf root)
         TraceRun.foldedIndex
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> None)
@@ -663,6 +685,7 @@ let ``an ingestion error is stored as a failed run and logged`` () =
         rt
         (symbolsOf root)
         TraceRun.foldedIndex
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> Some "tree")
@@ -724,6 +747,7 @@ let ``one project's storage failure does not stop the next project's`` () =
         rt
         (symbolsOf root)
         TraceRun.foldedIndex
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> Some "tree")
@@ -806,6 +830,7 @@ let private ingestTypeUseLogging (root: string) (index: IndexFold) (log: string 
         rt
         (symbolsOf root)
         index
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> Some "tree")
@@ -907,6 +932,7 @@ let ``a run of refusals stores without waiting on the index`` () =
         rt
         (symbolsOf root)
         index
+        CancellationToken.None
         "run1"
         (Some "tree")
         (fun () -> Some "tree")
@@ -947,11 +973,12 @@ let ``every join logs how long the index took to fold, before the project's line
 
     ingestTypeUseLogging root behind log |> ignore
 
-    test <@ lines.Count = 3 @>
+    test <@ lines.Count = 4 @>
     test <@ lines[0] = TraceRun.indexWaitLine @>
     let waitedMs = lines[1].Substring(foldLinePrefix.Length).TrimEnd('m', 's') |> int
     test <@ lines[1].StartsWith foldLinePrefix && waitedMs >= 300 @>
     test <@ lines[2] = "traces: T 1/1 traced, 1 complete" @>
+    test <@ lines[3].StartsWith stepsLinePrefix @>
 
 // --- untracedRetry: a traced launch that verified nothing is repeated untraced ---
 
@@ -1044,3 +1071,175 @@ let ``a traced launch that reported is launched once and stays traced`` () =
     test <@ launched = [ traced ] @>
     test <@ stored = traced @>
     test <@ List.isEmpty announced @>
+
+// --- TraceIngestion: how long the end of a run waits for its traces ---
+
+/// A collector holding one traced project `T`, whose traces nothing has taken yet.
+let private collectedT () =
+    let collected = RunSupport.RunCollector()
+
+    collected.Update(fun c ->
+        { c with
+            TraceRuns =
+                [ { Project = "T"
+                    Decision = Untraced(Some "x")
+                    Filtered = false
+                    CtrfPath = None } ] })
+
+    collected
+
+/// A client's wait that is over already: the end of the run has nothing of it to spend on traces.
+let private overdue = AnswerDue(0L, TimeSpan.FromMilliseconds 200.0)
+
+[<Fact(Timeout = 30000)>]
+let ``a run whose client must be answered leaves an ingestion that is still storing, and names it`` () =
+    let lines = ResizeArray<string>()
+    use storing = new ManualResetEventSlim(false)
+    let told = ref CancellationToken.None
+
+    // Storing is not asynchronous: it cannot be interrupted, only told that the run is over.
+    let ingest (runOver: CancellationToken) (_: TracedProjectRun list) =
+        async {
+            told.Value <- runOver
+            storing.Wait(TimeSpan.FromSeconds 25.0) |> ignore
+        }
+
+    let ingestion =
+        RunSupport.TraceIngestion(collectedT (), ingest, overdue, lines.Add, CancellationToken.None)
+
+    try
+        ingestion.Settled "T"
+        ingestion.Finish() |> Async.RunSynchronously
+        test <@ not storing.IsSet @>
+        test <@ told.Value.IsCancellationRequested @>
+        let line = lines |> Seq.exactlyOne
+
+        test
+            <@
+                line.StartsWith "traces: the run did not wait for T;"
+                && line.EndsWith TraceRun.RunOverReason
+            @>
+    finally
+        storing.Set()
+
+[<Fact(Timeout = 30000)>]
+let ``a run nobody times waits for its traces to be stored`` () =
+    let lines = ResizeArray<string>()
+    let stored = ref false
+
+    let ingest (runOver: CancellationToken) (_: TracedProjectRun list) =
+        async {
+            do! Async.SwitchToThreadPool()
+            stored.Value <- not runOver.IsCancellationRequested
+        }
+
+    let ingestion =
+        RunSupport.TraceIngestion(collectedT (), ingest, UntilStored, lines.Add, CancellationToken.None)
+
+    ingestion.Finish() |> Async.RunSynchronously
+    test <@ stored.Value && lines.Count = 0 @>
+
+[<Fact(Timeout = 30000)>]
+let ``a cancelled run stops waiting for its traces by raising, whatever its client's wait`` () =
+    use storing = new ManualResetEventSlim(false)
+    use run = new CancellationTokenSource()
+
+    let ingest (_: CancellationToken) (_: TracedProjectRun list) =
+        async {
+            run.Cancel()
+            storing.Wait(TimeSpan.FromSeconds 25.0) |> ignore
+        }
+
+    let ingestion =
+        RunSupport.TraceIngestion(
+            collectedT (),
+            ingest,
+            AnswerDue(Diagnostics.Stopwatch.GetTimestamp(), TimeSpan.FromMinutes 10.0),
+            ignore,
+            run.Token
+        )
+
+    try
+        raises<OperationCanceledException> <@ ingestion.Finish() |> Async.RunSynchronously @>
+    finally
+        storing.Set()
+
+[<Fact>]
+let ``a client's wait keeps back 30 seconds, or half of a wait shorter than a minute`` () =
+    let left (seconds: float) =
+        TraceWait.untilCut (Diagnostics.Stopwatch.GetTimestamp()) (TimeSpan.FromSeconds seconds)
+
+    let within (low: float) (high: float) (span: TimeSpan) =
+        span > TimeSpan.FromSeconds low && span <= TimeSpan.FromSeconds high
+
+    test <@ left 600.0 |> within 540.0 570.0 @>
+    test <@ left 40.0 |> within 0.0 20.0 @>
+    test <@ TraceWait.untilCut 0L (TimeSpan.FromMilliseconds 1.0) = TimeSpan.Zero @>
+    test <@ TraceWait.untilLeft (TimeSpan.FromSeconds 600.0) = TimeSpan.FromSeconds 10.0 @>
+
+[<Fact(Timeout = 30000)>]
+let ``an ingestion told the run is over records nothing it had joined`` () =
+    let root = tempRoot ()
+    let session = sessionOf root "T" typeUseManifest
+    writeDumpHittingId0 session.DumpDir
+    let lines = ResizeArray()
+    let rt = runtime root RecordFullRuns Set.empty PassThrough
+
+    TraceRun.ingestAll
+        rt
+        (symbolsOf root)
+        TraceRun.foldedIndex
+        (CancellationToken true)
+        "run1"
+        (Some "tree")
+        (fun () -> Some "tree")
+        [ { Project = "T"
+            Decision =
+              Traced(
+                  { Command = ""
+                    Args = []
+                    Environment = [] },
+                  session
+              )
+            Filtered = false
+            CtrfPath = None } ]
+        lines.Add
+    |> Async.RunSynchronously
+
+    test <@ projectLines lines = [ $"traces: T not recorded — %s{TraceRun.RunOverReason}" ] @>
+    let run = runsOf root "T" |> List.exactlyOne
+    test <@ (run.Status, run.Reason) = (TraceStore.FailedToRecord, TraceRun.RunOverReason) @>
+
+[<Fact>]
+let ``a cancellation that is not the end of the run is a storage failure like any other`` () =
+    let root = tempRoot ()
+    let session = sessionOf root "T" oneRowManifest
+    let lines = ResizeArray()
+    let rt = runtime root RecordFullRuns Set.empty PassThrough
+
+    let cancelling _ _ _ _ =
+        raise (OperationCanceledException "not ours")
+
+    TraceRun.ingestAllWith
+        cancelling
+        rt
+        (symbolsOf root)
+        TraceRun.foldedIndex
+        CancellationToken.None
+        "run1"
+        (Some "tree")
+        (fun () -> Some "tree")
+        [ { Project = "T"
+            Decision =
+              Traced(
+                  { Command = ""
+                    Args = []
+                    Environment = [] },
+                  session
+              )
+            Filtered = false
+            CtrfPath = None } ]
+        lines.Add
+    |> Async.RunSynchronously
+
+    test <@ projectLines lines = [ "traces: T not recorded — trace storage failed: not ours" ] @>

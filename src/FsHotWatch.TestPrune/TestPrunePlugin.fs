@@ -517,6 +517,7 @@ let internal createWithShadow
     // run's analysis (`IndexAtRun`): sealed, at the tree on disk now, nothing pending a flush. The
     // copy S' needs is made under the system temporary directory, named for the run, and deleted.
     let shadowSelections
+        (graph: ProjectGraphAccessor)
         (pendingAnalyses: int)
         (request: FsHotWatch.ReferencesShadowJson.TestPruneRequest)
         : FsHotWatch.ReferencesShadowReport.SelectionsAnswer =
@@ -529,12 +530,21 @@ let internal createWithShadow
                 match analysisRecords with
                 | Some store ->
                     let fileKeys = db.GetFileKeys()
+                    let projectsOf = PluginSteps.projectsOfIn repoRoot graph
 
                     request.Files
-                    |> List.map (ReferencesShadowSelection.reusedAnalysisOf store repoRoot fileKeys)
+                    |> List.map (ReferencesShadowSelection.reusedAnalysisOf store repoRoot projectsOf fileKeys)
                 | None ->
                     request.Files
                     |> List.map (fun _ -> ReferencesShadowSelection.ReusedAnalysis.Unverifiable)
+
+            // The report carries only their number: the names are what an alarm is acted on by.
+            for analysis in reused do
+                match analysis with
+                | ReferencesShadowSelection.ReusedAnalysis.Differs(file, _) ->
+                    Logging.warn "references-shadow" $"the reused analysis of %s{file} differs from this run's"
+                | ReferencesShadowSelection.ReusedAnalysis.Same
+                | ReferencesShadowSelection.ReusedAnalysis.Unverifiable -> ()
 
             let unique = Guid.NewGuid().ToString "N"
 
@@ -545,8 +555,8 @@ let internal createWithShadow
                 ReferencesShadowSelection.selections atRun db dbPath copyDir request.Changed reused
             )
 
-    let commandForceRun ctx mode configs filter reply =
-        commandForceRunWith runEnv ctx mode configs filter reply
+    let commandForceRun ctx mode configs filter traceWait reply =
+        commandForceRunWith runEnv ctx mode configs filter traceWait reply
 
     let allCommands =
         pluginCommands

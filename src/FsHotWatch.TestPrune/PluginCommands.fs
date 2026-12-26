@@ -59,10 +59,11 @@ type internal CommandEnv =
         Queries: ImpactQueries
         BaselineInvalidReason: VerificationDebt -> string option
         /// AUTOMATION-1816 step 2b: S and S' for a nightly's request (`ReferencesShadowSelection`),
-        /// given how many analyses are pending a flush; refused unless the index holds this run's
-        /// analysis (`IndexAtRun`).
+        /// given the graph naming the projects that compile each file and how many analyses are
+        /// pending a flush; refused unless the index holds this run's analysis (`IndexAtRun`).
         ShadowSelections:
-            int
+            ProjectGraphAccessor
+                -> int
                 -> FsHotWatch.ReferencesShadowJson.TestPruneRequest
                 -> FsHotWatch.ReferencesShadowReport.SelectionsAnswer
     }
@@ -83,6 +84,14 @@ let internal runTestsCommand (allConfigs: TestConfig list) =
             try
                 let argStr = if args.Length > 0 then args.[0].Trim() else "{}"
                 let waitForResultMs = parseRunTestsWaitMs argStr DefaultRunTestsWaitMs
+                let asked = Stopwatch.GetTimestamp()
+
+                // A client that states no wait (`confirm`) goes on to wait for the run itself,
+                // so its traces are not cut short for it.
+                let traceWait =
+                    match statedRunTestsWaitMs argStr with
+                    | Some ms -> AnswerDue(asked, TimeSpan.FromMilliseconds(float ms))
+                    | None -> UntilStored
 
                 let parseResult =
                     try
@@ -158,8 +167,8 @@ let internal runTestsCommand (allConfigs: TestConfig list) =
                         // launch it, so the wait below ends with that failure.
                         let request =
                             match selection with
-                            | Some configs -> RunTestsRequested(configs, filter, reply)
-                            | None -> RunFailedTestsRequested(filter, reply)
+                            | Some configs -> RunTestsRequested(configs, filter, traceWait, reply)
+                            | None -> RunFailedTestsRequested(filter, traceWait, reply)
 
                         let receipt = ctx.EnqueueExclusiveIntent "tests" None request
 
@@ -605,7 +614,7 @@ let internal pluginCommands (env: CommandEnv) =
 
     let commands =
         [ FsHotWatch.ReferencesShadowJson.TestPruneCommand,
-          PluginCommand.Observe(fun (_ctx: CommandReadCtx) (state: TestPruneState) (args: string array) ->
+          PluginCommand.Observe(fun (ctx: CommandReadCtx) (state: TestPruneState) (args: string array) ->
               async {
                   match
                       args
@@ -616,7 +625,9 @@ let internal pluginCommands (env: CommandEnv) =
                       let pending = state.PendingAnalysis |> Map.toSeq |> Seq.sumBy (snd >> List.length)
 
                       return
-                          FsHotWatch.ReferencesShadowJson.SelectionsReply.toJson (env.ShadowSelections pending request)
+                          FsHotWatch.ReferencesShadowJson.SelectionsReply.toJson (
+                              env.ShadowSelections ctx.ProjectGraph pending request
+                          )
                   | None -> return invalidArg "args" "expects a ReferencesShadowJson.TestPruneRequest"
               })
           |> PluginCommand.typed FsHotWatch.ReferencesShadowJson.SelectionsSchema
