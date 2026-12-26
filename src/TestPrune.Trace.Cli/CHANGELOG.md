@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-26
+
+- fix(test-prune): the safe-walk rule runs on TestPrune's code, and its walks end on a symlink loop (FSHW-165)
+- fix: test-rerun answers before its wait ends, though its traces still wait to be stored (FSHW-155)
+- test: two waits are tested on their own time, not the machine's (FSHW-189)
+- perf: trace ingestion reads each stored scope once, not once per test (FSHW-182)
+- merge main into: perf: trace ingestion reads each stored scope once, not once per test (FSHW-182)
+- merge main (4a1257ca) into: test-rerun answers before its wait ends (FSHW-155)
+- merge main into: test-rerun answers before its wait ends (FSHW-155)
+
+
 ## 0.11.4 - 2026-12-25
 
 - fix: no test run waits for its trace shadow (FSHW-177)

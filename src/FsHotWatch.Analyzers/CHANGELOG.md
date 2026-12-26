@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.67 - 2026-12-26
+
 - fix: with the repository host on, analyzers are given a file's own path, not its path under the virtual root, so they
   find the worktree's `.editorconfig` and `fsharplint.json` again. Before, every rule ran with its defaults: one check
   reported 9256 false errors, and a rule that only a config file switches on reported nothing. The

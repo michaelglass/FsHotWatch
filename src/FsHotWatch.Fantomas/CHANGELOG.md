@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.45 - 2026-12-26
+
 - fix: a format check whose Fantomas timed out, was killed, is not restored, or failed itself runs again on the next
   check instead of replaying that failure (FSHW-190).
 

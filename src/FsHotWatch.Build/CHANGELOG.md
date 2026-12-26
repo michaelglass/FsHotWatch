@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.64 - 2026-12-26
+
 - fix: a build that ran out of its budget, was killed, or could not be run is no longer stored and replayed: the next
   check of the same tree builds again. A compile error is still replayed (FSHW-190).
 - fix: a build whose budget ended while it waited in heavy-run's queue says "never ran: queued for N s" instead of

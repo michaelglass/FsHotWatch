@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.138 - 2026-12-26
+
 - feat: the refusal "N verification obligation(s) remain pending" says how many are open of each kind (symbols, runtime,
   unanalyzable files, failures, coverage not ingested, recovery) and names the first three of each, with their project
   (FSHW-195).
