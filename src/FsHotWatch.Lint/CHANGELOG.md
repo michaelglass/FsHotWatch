@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.52 - 2026-12-26
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.7.0-alpha.51 - 2026-12-25
 
 - build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes the MD5 it creates for each hash

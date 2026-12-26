@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 17.5.0 - 2026-12-26
+
+- fix(test-prune): the safe-walk rule runs on TestPrune's code, and its walks end on a symlink loop (FSHW-165)
+
+
 ## 17.4.0 - 2026-12-25
 
 - build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes the MD5 it creates for each hash

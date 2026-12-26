@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.38 - 2026-12-26
+
 - fix: a file command that timed out, was killed by a signal, or could not be started runs again on the next check
   instead of replaying that failure (FSHW-190).
 

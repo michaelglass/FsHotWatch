@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.42 - 2026-12-26
+
 - fix: a full test run answered from the task cache is graded on the reports of the run it repeats. Coverage looked for
   them under the replay's own run id, which has no directory, so `check` stayed red with "coverage report(s) not written
   by this run" on an unchanged green tree, for example after a suspect re-check (FSHW-166).

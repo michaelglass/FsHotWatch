@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 17.5.0 - 2026-12-26
+
 - feat: `SafeWalk.enumerateEntries` lists every file and directory under a root. A directory the walk does not enter (an
   excluded name, a nested working copy, a symlink) is listed itself (FSHW-165).
 

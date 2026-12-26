@@ -7,6 +7,9 @@
   The record now leaves the project out, and the log line names it and says why (`left-out=1 … — left out, so not vouched
   for: …`). A checkout that restarts from the record runs that project whole. A keyed project that did not pass still
   refuses the record.
+
+## 0.13.0-alpha.136 - 2026-12-26
+
 - fix: on a cold daemon with `tests.runOn: "request"`, tests owed to files the scan checked after the requested run
   had started now run before `check` answers. When that run finished before the scan did, they were held, and the check was
   refused with "N verification obligation(s) remain pending", exit 2, though every test had passed (FSHW-195).

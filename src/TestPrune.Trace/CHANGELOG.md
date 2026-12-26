@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-26
+
 - perf: ingesting a run whose tests already have traces reads each stored scope once instead of once per test
   (FSHW-182). Finding the order-unstable symbols read the previous trace of every test on its own, and nearly all of
   each trace was the same shared type-initializer scopes. New: `Store.ReadByScope`, with `StoredTraces`, `StoredTest`
