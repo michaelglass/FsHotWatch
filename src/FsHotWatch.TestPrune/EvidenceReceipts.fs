@@ -310,3 +310,33 @@ module internal SymbolFreeEdit =
                         classes,
                         perFile |> List.map (fun (_, _, _, restored) -> restored) |> Set.unionMany
                     )
+
+/// What the paths that moved beside changed symbols (`SymbolFreeEdit.movedBesideSymbols`)
+/// add to the symbols' own selection.
+[<RequireQualifiedAccess>]
+type internal MovedBesideSymbols =
+    /// No such path moved.
+    | Nothing
+    /// Who reads each of these paths is known: these test projects, in full. Empty when no
+    /// test project reads any of them.
+    | ReadBy of paths: string list * testProjects: Set<string>
+    /// No project is known to read these paths, so any test may: every project, in full.
+    | ReadersUnknown of paths: string list
+
+module internal MovedBesideSymbols =
+    /// `readersOf` names the test projects known to read a repo-relative path, `None` for a
+    /// path it knows nothing about.
+    let costOf (readersOf: string -> Set<string> option) (moved: string list) : MovedBesideSymbols =
+        let read = moved |> List.map (fun path -> path, readersOf path)
+
+        match moved, read |> List.filter (snd >> Option.isNone) |> List.map fst with
+        | [], _ -> MovedBesideSymbols.Nothing
+        | _, [] -> MovedBesideSymbols.ReadBy(moved, read |> List.choose snd |> Set.unionMany)
+        | _, unknown -> MovedBesideSymbols.ReadersUnknown unknown
+
+    /// Whether the move owes a test run, whatever the symbols beside it select.
+    let forcesARun (cost: MovedBesideSymbols) : bool =
+        match cost with
+        | MovedBesideSymbols.Nothing -> false
+        | MovedBesideSymbols.ReadBy(_, testProjects) -> not (Set.isEmpty testProjects)
+        | MovedBesideSymbols.ReadersUnknown _ -> true

@@ -117,7 +117,9 @@ attributes are metadata — no runtime behavior.
 - **The fshw daemon.** A declared file is an input of the verdict wherever it lives: it is
   watched, it is in the tree hash, and an edit to it runs the tests that declare it. When
   declared files are all that changed, only those tests run; a changed file that nothing
-  declares still runs every project in full. Three limits:
+  declares still runs every project in full, except a `.fsproj` edited beside source edits: it
+  runs its own project and the test projects that depend on it. The declarations have three
+  limits:
   - The path or pattern must be a string literal, a `[<Literal>]` value, or a `+` of those:
     the hash is computed from the source text. The daemon warns about any other argument when
     it starts.

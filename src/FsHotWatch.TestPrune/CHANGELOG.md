@@ -17,6 +17,13 @@
   test, which held a full check's verdict for 7 to 8 minutes (FSHW-182). The log now says where the time of each
   project's trace storage went: `traces: <project> ingestion steps: join …s, previous traces …s, record …s, collect
   garbage …s, facts …s`.
+- fix: a project file edited beside a source edit no longer runs every test project (FSHW-174). It adds, in full, only
+  the test projects that depend on its project, and its own project when that is a test project. In one landing check,
+  24,384 tests ran where 71 were selected. A changed file that no project is known to read still runs every project, and
+  the log names those files as the reason.
+- fix: a file edited beside source edits that no test covers now runs the tests it owes (FSHW-174). The "nothing to
+  verify" skip looked only at the changed symbols, so such a check ended green with no test run, just after the log
+  had said that every project would run.
 
 ## 0.13.0-alpha.135 - 2026-12-25
 

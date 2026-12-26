@@ -30,6 +30,7 @@ open FsHotWatch.TestPrune.OutstandingFailures
 open FsHotWatch.TestPrune.SelectionAssembly
 open FsHotWatch.TestPrune.ReceiptTransitions
 open FsHotWatch.TestPrune.RunLaunch
+open FsHotWatch.TestPrune.ImpactLaunch
 open FsHotWatch.TestPrune.PluginState
 open FsHotWatch.TestPrune.EvidenceReceipts
 open FsHotWatch.TestPrune.PluginTypes
@@ -954,6 +955,141 @@ let ``a declared file edited beside a symbol edit adds only its declaring class`
             |> _.Causes = [ SelectionCause.DeclaredFileEdit ]
         @>
 
+/// `f` with a project graph: ProjC references `src/Data/Data.fsproj`, and ProjA references
+/// `src/Lib/Lib.fsproj`, and nothing references `src/Tool/Tool.fsproj`. Every project file is on disk.
+let private withProjectGraph (f: Fixture) : Fixture =
+    let at (rel: string) =
+        Path.GetFullPath(Path.Combine(f.Ctx.RepoRoot, rel))
+
+    let dependents =
+        Map.ofList
+            [ at "src/Data/Data.fsproj", [ at "tests/ProjC/ProjC.fsproj" ]
+              at "src/Lib/Lib.fsproj", [ at "tests/ProjA/ProjA.fsproj" ]
+              at "src/Tool/Tool.fsproj", []
+              at "tests/ProjA/ProjA.fsproj", []
+              at "tests/ProjB/ProjB.fsproj", []
+              at "tests/ProjC/ProjC.fsproj", [] ]
+
+    for fsproj in dependents.Keys do
+        Directory.CreateDirectory(Path.GetDirectoryName fsproj) |> ignore
+        File.WriteAllText(fsproj, "<Project />")
+
+    { f with
+        Ctx =
+            { f.Ctx with
+                ProjectGraph =
+                    { f.Ctx.ProjectGraph with
+                        GetAllProjects = fun () -> dependents.Keys |> List.ofSeq
+                        GetTransitiveDependentProjects =
+                            fun fsproj -> Map.tryFind fsproj dependents |> Option.defaultValue [] } } }
+
+/// The launch after a full green over the tree, then an edit of `symbol` in `src/Lib.fs`
+/// beside an edit of each of `moved`. The index is sealed at the edited tree and holds `ProjB.DataTests`
+/// declaring `tests/ProjB/data.json`.
+let private launchAfterEditing (symbol: string) (moved: string list) =
+    let f = fixture () |> withProjectGraph
+    let root = f.Ctx.RepoRoot
+
+    let write (rel: string) (text: string) =
+        let path = Path.Combine(root, rel)
+        Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+        File.WriteAllText(path, text)
+
+    let reader: TestMethodInfo =
+        { SymbolFullName = "ProjB.DataTests.reads"
+          TestProject = "ProjB"
+          TestClass = "ProjB.DataTests"
+          TestMethod = "reads" }
+
+    (Database.create (Path.Combine(root, "tp.db")))
+        .RebuildProjects(
+            [ { AnalysisResult.Create(
+                    [ { FullName = reader.SymbolFullName
+                        Kind = SymbolKind.Value
+                        Location = InSource("tests/ProjB/Tests.fs", 1, 1, "h") }
+                      { FullName = "Unused.f"
+                        Kind = SymbolKind.Function
+                        Location = InSource("src/Unused.fs", 1, 1, "h") } ],
+                    [],
+                    [ reader ]
+                ) with
+                  Attributes =
+                      [ { SymbolFullName = reader.SymbolFullName
+                          AttributeName = "DependsOnFileAttribute"
+                          ArgsJson = """["tests/ProjB/data.json"]""" } ] } ]
+        )
+
+    write "src/Lib.fs" "module Lib\nlet f () = 1\n"
+
+    for rel in moved do
+        write rel "<Project><!-- 1 --></Project>"
+
+    let full =
+        { fullSuiteLaunch [ "ProjA"; "ProjB"; "ProjC" ] with
+            ModelGeneration = Some 1L
+            InputTree = InputTrees.ReceiptInputTree.readTree root }
+
+    let state = update f f.Handler.Init (finishedGreen full)
+    Assert.True(state.Earned.IsSome, "positive control: the full run earned evidence")
+
+    write "src/Lib.fs" "module Lib\nlet f () = 2\n"
+
+    for rel in moved do
+        write rel "<Project><!-- 2 --></Project>"
+
+    let _, launch =
+        buildAndLaunch
+            f
+            { owing symbol state with
+                SealedTree = InputTrees.ReceiptInputTree.readTree root }
+
+    launch
+
+let private launchAfterMoving = launchAfterEditing "Lib.f"
+
+[<Fact(Timeout = 30000)>]
+let ``a project file and a declared file edited beside a symbol edit add only their readers`` () =
+    // The land check of 2026-12-18 22:23Z in small (FSHW-174): 71 tests were selected, and a
+    // `.fsproj` beside them made it 24,384.
+    let launch = launchAfterMoving [ "src/Data/Data.fsproj"; "tests/ProjB/data.json" ]
+
+    test
+        <@
+            launch.Selection = Map.ofList
+                [ "ProjA", ProjectClasses(set [ "ProjA.FreshTests" ])
+                  "ProjB", ProjectClasses(set [ "ProjB.GuardTests"; "ProjB.DataTests" ])
+                  "ProjC", ProjectInFull ]
+        @>
+
+[<Fact(Timeout = 30000)>]
+let ``a test project's own project file edited beside a symbol edit runs that project in full`` () =
+    let launch = launchAfterMoving [ "tests/ProjA/ProjA.fsproj" ]
+
+    test
+        <@ launch.Selection = Map.ofList [ "ProjA", ProjectInFull; "ProjB", ProjectClasses(set [ "ProjB.GuardTests" ]) ] @>
+
+[<Fact(Timeout = 30000)>]
+let ``a path no project is known to read still runs every project, and the log names that path alone`` () =
+    let unknown = "tests/ProjC/fixtures/read-by-nobody-known.json"
+    let lines = Collections.Concurrent.ConcurrentQueue<string>()
+
+    let launch =
+        use _ =
+            FsHotWatch.Logging.installSink
+                { Write = lines.Enqueue
+                  Level = FsHotWatch.Logging.LogLevel.Info
+                  File = None }
+
+        launchAfterMoving [ "src/Data/Data.fsproj"; unknown ]
+
+    test <@ launch.Selection = Map.ofList [ "ProjA", ProjectInFull; "ProjB", ProjectInFull; "ProjC", ProjectInFull ] @>
+
+    let named = lines |> Seq.filter (fun line -> line.Contains unknown) |> List.ofSeq
+
+    test <@ named.Length = 1 @>
+    test <@ named.Head.Contains "running every project in full" @>
+    test <@ not (named.Head.Contains "Data.fsproj") @>
+
 [<Fact(Timeout = 30000)>]
 let ``a symbol edit alone stays the symbol's selection`` () =
     // Control for the test above: an edit that moved only an F# source file is answered
@@ -1026,3 +1162,84 @@ let ``movedBesideSymbols names every moved path that is not a compiled F# source
     // A tree that is not held names nothing.
     let notHeld = SymbolFreeEdit.movedBesideSymbols None (Some after) compiled indexed
     test <@ List.isEmpty notHeld @>
+
+[<Fact(Timeout = 5000)>]
+let ``a moved path costs its known readers, and one with none known costs every project`` () =
+    // `src/Tool/Tool.fsproj` is a project no test project depends on: known, and read by none.
+    let readers =
+        Map.ofList
+            [ "src/Lib/Lib.fsproj", set [ "P1"; "P2" ]
+              "tests/P3/P3.fsproj", set [ "P3" ]
+              "src/Tool/Tool.fsproj", Set.empty ]
+
+    let costOf = MovedBesideSymbols.costOf (fun path -> Map.tryFind path readers)
+    let known = [ "src/Lib/Lib.fsproj"; "tests/P3/P3.fsproj" ]
+    let tool = [ "src/Tool/Tool.fsproj" ]
+
+    test <@ costOf [] = MovedBesideSymbols.Nothing @>
+    test <@ costOf known = MovedBesideSymbols.ReadBy(known, set [ "P1"; "P2"; "P3" ]) @>
+    test <@ costOf tool = MovedBesideSymbols.ReadBy(tool, Set.empty) @>
+
+    test
+        <@
+            costOf ("data/x.json" :: "src/Gone/Gone.fsproj" :: known) = MovedBesideSymbols.ReadersUnknown
+                [ "data/x.json"; "src/Gone/Gone.fsproj" ]
+        @>
+
+[<Fact(Timeout = 5000)>]
+let ``a project file's readers are known only from an available project model`` () =
+    let graph =
+        { ProjectGraphAccessor.none with
+            ObserveModel = fun () -> FsHotWatch.ProjectModel.ofCompleted 1L counts
+            GetAllProjects = fun () -> [ "/r/src/Lib/Lib.fsproj"; "/r/tests/P1/P1.fsproj"; "/r/tests/P2/P2.fsproj" ]
+            GetTransitiveDependentProjects =
+                fun fsproj ->
+                    if fsproj = "/r/src/Lib/Lib.fsproj" then
+                        [ "/r/src/App/App.fsproj"; "/r/tests/P1/P1.fsproj" ]
+                    else
+                        [] }
+
+    let readersOf graph =
+        projectFileReaders "/r" graph (set [ "P1"; "P2" ])
+
+    test <@ readersOf graph "src/Lib/Lib.fsproj" = Some(set [ "P1" ]) @>
+    test <@ readersOf graph "tests/P2/P2.fsproj" = Some(set [ "P2" ]) @>
+    test <@ readersOf graph "src/Lib/data.json" = None @>
+
+    // Between two models the graph may hold a project and not yet its dependents.
+    let rediscovering =
+        { graph with
+            ObserveModel = fun () -> FsHotWatch.ProjectModel.Observation.Rediscovering 2L }
+
+    test <@ readersOf rediscovering "src/Lib/Lib.fsproj" = None @>
+
+[<Fact(Timeout = 30000)>]
+let ``a project file beside a symbol the index does not hold never narrows the run to its readers`` () =
+    // Nothing is selected for such a symbol, and an empty selection runs every project:
+    // the readers of the project file must not become the whole selection.
+    let launch = launchAfterEditing "Lib.notIndexed" [ "src/Data/Data.fsproj" ]
+
+    test <@ launch.Selection = Map.ofList [ "ProjA", ProjectInFull; "ProjB", ProjectInFull; "ProjC", ProjectInFull ] @>
+
+[<Fact(Timeout = 30000)>]
+let ``a path moved beside symbols no test covers still runs its readers`` () =
+    // The "nothing to verify" skip speaks for the symbols alone. It used to end this launch
+    // green with no test run, right after the log said every project would run.
+    let projectFile = launchAfterEditing "Unused.f" [ "src/Data/Data.fsproj" ]
+
+    test
+        <@
+            projectFile.Selection = Map.ofList
+                [ "ProjB", ProjectClasses(set [ "ProjB.GuardTests" ]); "ProjC", ProjectInFull ]
+        @>
+
+    let unknown = launchAfterEditing "Unused.f" [ "tests/ProjC/fixtures/unknown.json" ]
+
+    test <@ unknown.Selection = Map.ofList [ "ProjA", ProjectInFull; "ProjB", ProjectInFull; "ProjC", ProjectInFull ] @>
+
+[<Fact(Timeout = 30000)>]
+let ``a project file no test project depends on adds nothing beside symbols no test covers`` () =
+    // Only the declared always-classes are left to run.
+    let launch = launchAfterEditing "Unused.f" [ "src/Tool/Tool.fsproj" ]
+
+    test <@ launch.Selection = Map.ofList [ "ProjB", ProjectClasses(set [ "ProjB.GuardTests" ]) ] @>
