@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a fresh checkout that restarts from the box's baselines (`tests.restartFromBoxBaseline`) takes the one that vouches
+  for the most projects, and of those the nearest (FSHW-205). It chose among the newest 3, counting those another analyser
+  build had filed, so one check ran 24,272 tests whole although a baseline that differed from its tree in no tracked file
+  was in the store. It now chooses among the newest 10 it can read, and their analyses are kept as long. Files git ignores
+  no longer count in `differing=`. A baseline whose analyses are gone is passed over for the next. A new line,
+  `box-baseline: chose tree …`, names each one passed over and why.
 - feat: `set-scope` takes `records`: the next run covers every configured project, and takes a project from the
   test-evidence store only when a verdict graded the run that earned its green, and graded it green (FSHW-204).
 - perf: the trace shadow (`tests.traces.select: "shadow"`) reads and judges each stored scope once instead of once per

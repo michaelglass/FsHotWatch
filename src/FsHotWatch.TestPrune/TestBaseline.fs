@@ -64,13 +64,17 @@ let IndexSchema = "fshw-test-baseline-index-v1"
 [<Literal>]
 let IndexCapacity = 20
 
-/// How many of the index's newest baselines keep their analysis records alive (AUTOMATION-1793
-/// step 1, amendment 2). The index record keeps the exact analysis keys these baselines pinned
-/// (`appendIndex`); an older baseline keeps only its own record, may lose its analyses to GC,
+/// How many of the index's newest baselines, of those this analyser build can read, a restart
+/// may choose from and keep their analysis records alive (AUTOMATION-1793 step 1, amendment 2).
+/// Lands add a baseline every hour or so, so this is most of a day of them: at 3, the baseline
+/// nearest a fresh workspace had left the window (FSHW-205). Trees share nearly every analysis:
+/// one more tree of the same analyser build pinned 0.4 to 7 MB more, beside 360 MB for the first
+/// (measured on the box 2026-12-26). The index record keeps the exact analysis keys these
+/// baselines pinned (`appendIndex`); an older baseline keeps only its own record, may lose its analyses to GC,
 /// and then simply does not resolve (`BaselineRebuild`). Never each baseline's own keeps: that
 /// would pin the analyses of every baseline the store still holds.
 [<Literal>]
-let RetainedTrees = 3
+let RetainedTrees = 10
 
 /// The key T's baseline is filed under: T's receipt identity (ADR-013 content address).
 let keyOf (tree: string) : ActionKey.ActionKey = ActionKey.create Kind [ "tree", tree ]
@@ -453,21 +457,41 @@ let checkoutRecordFor (store: OutcomeRecords.IOutcomeStore) (tree: string) : Res
     | Some(_, None) -> Error "the test-baseline record for that tree has no outputs"
     | Some(record, Some outputs) -> parseRecord tree key.Value.Text record.RecordedAt outputs
 
-/// The analysis keys a baseline pinned; none for a baseline that cannot be read or was filed
-/// before keys were pinned.
-let private pinnedKeysOf (store: OutcomeRecords.IOutcomeStore) (entry: IndexEntry) : string list =
-    match checkoutRecordFor store entry.Tree with
-    | Ok record ->
-        record.Analyses
-        |> Map.toList
-        |> List.choose (fun (_, analysis) ->
-            match analysis with
-            | RowAnalysis.Pinned(_, _, key) -> Some key
-            | RowAnalysis.Unpinned _ -> None)
-    | Error _ -> []
+/// `entries` (newest first) read, each tree with its record or why it does not read here, up to
+/// the `RetainedTrees`th that does. One filed by another analyser build takes no place: two
+/// builds file into one index while an upgrade rolls out, and the other's baselines would
+/// otherwise crowd out every one this build can restart from (FSHW-205).
+let private readings
+    (store: OutcomeRecords.IOutcomeStore)
+    (entries: IndexEntry list)
+    : (string * Result<CheckoutRecord, string>) list =
+    let rec read (places: int) (entries: IndexEntry list) =
+        match entries with
+        | entry :: rest when places > 0 ->
+            let record = checkoutRecordFor store entry.Tree
+
+            (entry.Tree, record)
+            :: read (if Result.isOk record then places - 1 else places) rest
+        | _ -> []
+
+    read RetainedTrees entries
+
+/// The baselines a restart may choose from, newest first: each indexed tree with its record, or
+/// why it does not read here, up to the `RetainedTrees`th that does. READ-ONLY.
+let readRetained (store: OutcomeRecords.IOutcomeStore) : (string * Result<CheckoutRecord, string>) list =
+    readings store (readIndex store)
+
+/// The analysis keys a baseline pinned; none for one filed before keys were pinned.
+let private pinnedKeysOf (record: CheckoutRecord) : string list =
+    record.Analyses
+    |> Map.toList
+    |> List.choose (fun (_, analysis) ->
+        match analysis with
+        | RowAnalysis.Pinned(_, _, key) -> Some key
+        | RowAnalysis.Unpinned _ -> None)
 
 /// The index's outputs: its entries, and as `keeps` every baseline it names plus `pinned`, the
-/// analysis keys of the newest `RetainedTrees` of them.
+/// analysis keys of the retained ones (`readings`).
 let private indexOutputs (entries: IndexEntry list) (pinned: string list) : string =
     let o = JsonObject()
     o["schema"] <- IndexSchema
@@ -492,7 +516,7 @@ let private indexOutputs (entries: IndexEntry list) (pinned: string list) : stri
 
 /// Put `entry` at the front of the index, drop any older entry for the same tree, keep the
 /// newest `IndexCapacity`, and rewrite the index as its key's one record, keeping alive every
-/// baseline it names and the analysis records the newest `RetainedTrees` of them pinned.
+/// baseline it names and the analysis records the retained ones pinned (`readings`).
 /// Returns the entry count and the record's bytes, or `None` when it could not be filed.
 let appendIndex (store: OutcomeRecords.IOutcomeStore) (producer: Producer) (entry: IndexEntry) : (int * int64) option =
     let entries =
@@ -500,9 +524,8 @@ let appendIndex (store: OutcomeRecords.IOutcomeStore) (producer: Producer) (entr
         |> List.truncate IndexCapacity
 
     let pinned =
-        entries
-        |> List.truncate RetainedTrees
-        |> List.collect (pinnedKeysOf store)
+        readings store entries
+        |> List.collect (fun (_, record) -> record |> Result.map pinnedKeysOf |> Result.defaultValue [])
         |> List.distinct
 
     OutcomeStore.Through.supersede store (recordOf indexKey "index" None producer) (Some(indexOutputs entries pinned))

@@ -681,15 +681,16 @@ let internal currentContentInputsIn
 /// step 2b): each configured project's K_P over the tree as it is now, keyed as the reuse path
 /// keys it (`TestEvidenceRun.keysOf`), and its `.fsproj` and compile-input identity under the
 /// current model. A project the model names no identity for has no current K_P, and is refused.
+/// Those inputs are one walk of the tree, read before the judge is returned: every retained
+/// baseline is judged over the same ones.
 let internal boxJudgeIn
     (repoRoot: string)
     (testConfigs: TestConfig list option)
     (graph: ProjectGraphAccessor)
     (wiring: TestEvidenceRun.Wiring)
     (store: OutcomeRecords.IOutcomeStore)
-    (record: TestBaseline.CheckoutRecord)
     (current: ReceiptTree)
-    : Map<string, BoxProject> =
+    : TestBaseline.CheckoutRecord -> Map<string, BoxProject> =
     let identities = ObservedModel.inputs graph |> Option.defaultValue Map.empty
     let candidates = evidenceCandidates graph (defaultArg testConfigs [])
 
@@ -704,7 +705,7 @@ let internal boxJudgeIn
             |> Option.map (fun identity -> c.Project, (c.ProjectFile, identity)))
         |> Map.ofList
 
-    BoxBaseline.judge store inputs compileInputs record current
+    BoxBaseline.judge store inputs compileInputs current
 
 /// The full pass a restarted daemon would diff from, whatever the tree is when it restarts:
 /// the tree T the impact index beside `dbPath` is sealed at, which is the tree the cold

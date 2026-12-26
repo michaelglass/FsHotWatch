@@ -1077,7 +1077,7 @@ let ``a linked file whose two projects hold DIFFERENT analyses refuses the basel
         test <@ Result.isError row @>)
 
 [<Fact>]
-let ``the index keeps the analysis records of the newest three baselines, not of the fourth newest`` () =
+let ``the index keeps the analysis records of the newest RetainedTrees baselines, not of the one before`` () =
     withTempDir "baseline" (fun dir ->
         let store = storeIn dir
         projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
@@ -1090,7 +1090,9 @@ let ``the index keeps the analysis records of the newest three baselines, not of
 
         let treeOf (i: int) = $"sha256:tree-%d{i}"
 
-        for i in 1..4 do
+        let retained = TestBaseline.RetainedTrees
+
+        for i in 1 .. retained + 1 do
             for KeyValue(path, identity) in keysOf i do
                 fileAnalysisUnder store (List.head (projectsOf path)) analysis identity path
 
@@ -1117,18 +1119,22 @@ let ``the index keeps the analysis records of the newest three baselines, not of
         let baselines (trees: int list) =
             trees |> List.map (fun i -> (TestBaseline.keyOf (treeOf i)).Value.Text)
 
-        test <@ TestBaseline.RetainedTrees = 3 @>
-
-        test <@ keeps () = Set.ofList (baselines [ 1..4 ] @ analysisKeysOf 4 @ analysisKeysOf 3 @ analysisKeysOf 2) @>
+        test
+            <@
+                keeps () = Set.ofList (
+                    baselines [ 1 .. retained + 1 ]
+                    @ List.collect analysisKeysOf [ 2 .. retained + 1 ]
+                )
+            @>
 
         // A baseline filed before keys were pinned (3-cell rows) pins nothing, yet takes a
-        // retained place: the fourth newest's analyses go unkept.
-        let old = treeOf 5
+        // retained place: the oldest retained one's analyses go unkept.
+        let old = treeOf (retained + 2)
 
         store.Supersede(
             OutcomeStore.Record.ofAction (TestBaseline.keyOf old) old OutcomeStore.Outcome.Pass "fshw-test" root t0,
             Some(
-                $"""{{"schema":"%s{TestBaseline.Schema}","tree":"%s{old}","runId":"run-1","analyzer":"%s{AnalysisRecords.analyzerIdentity}","manifest":[["src/A/A.fs","sha256:a","id-a-5"]]}}"""
+                $"""{{"schema":"%s{TestBaseline.Schema}","tree":"%s{old}","runId":"run-1","analyzer":"%s{AnalysisRecords.analyzerIdentity}","manifest":[["src/A/A.fs","sha256:a","id-a-old"]]}}"""
             )
         )
         |> ignore
@@ -1137,11 +1143,17 @@ let ``the index keeps the analysis records of the newest three baselines, not of
             { Tree = old
               Baseline = (TestBaseline.keyOf old).Value.Text
               RunId = "run-1"
-              At = t0.AddMinutes 5.0 }
+              At = t0.AddMinutes(float (retained + 2)) }
 
         test <@ (TestBaseline.appendIndex store (producerAt entry.At) entry).IsSome @>
 
-        test <@ keeps () = Set.ofList (baselines [ 1..5 ] @ analysisKeysOf 4 @ analysisKeysOf 3) @>)
+        test
+            <@
+                keeps () = Set.ofList (
+                    baselines [ 1 .. retained + 2 ]
+                    @ List.collect analysisKeysOf [ 3 .. retained + 1 ]
+                )
+            @>)
 
 [<Fact>]
 let ``a file's projects are every project the graph compiles it in, by the name its analyses are filed under`` () =
