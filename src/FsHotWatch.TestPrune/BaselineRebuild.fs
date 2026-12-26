@@ -47,10 +47,9 @@ type Resolved =
         Analysis: AnalysisResult
     }
 
-/// One pinned row's analysis, read from `store` under `root`.
+/// One pinned row's analysis, read with `lookup`.
 let private resolvePinned
-    (store: OutcomeRecords.IOutcomeStore)
-    (root: string)
+    (lookup: ActionKey.ActionKey -> AnalysisResult option)
     (projectsOf: string -> string list)
     (path: string)
     (identity: string)
@@ -70,7 +69,7 @@ let private resolvePinned
         if key.Value.Text <> pinnedKey then
             Error(Miss.NoRecord path)
         else
-            match AnalysisRecords.lookup store root key with
+            match lookup key with
             | None -> Error(Miss.NoRecord path)
             | Some analysis ->
                 Ok
@@ -79,14 +78,14 @@ let private resolvePinned
                       Project = project
                       Analysis = analysis }
 
-/// Every analysable file of `record`'s manifest with its analysis read from `store` under
-/// this checkout's `root`, in manifest order; or every entry that did not resolve.
+/// Every analysable file of `record`'s manifest with its analysis read with `lookup`
+/// (`AnalysisRecords.lookup` under this checkout's root), in manifest order; or every entry
+/// that did not resolve.
 /// `projectsOf` is the reading checkout's project model: every project a repo-relative path
 /// compiles in. A pinned row resolves only while its project still compiles the file, this
 /// analyser computes the key it pinned, and the record under that key reads. READ-ONLY.
-let resolve
-    (store: OutcomeRecords.IOutcomeStore)
-    (root: string)
+let resolveWith
+    (lookup: ActionKey.ActionKey -> AnalysisResult option)
     (projectsOf: string -> string list)
     (record: TestBaseline.CheckoutRecord)
     : Result<Resolved list, Miss list> =
@@ -96,7 +95,7 @@ let resolve
         |> List.map (fun (path, analysis) ->
             match analysis with
             | TestBaseline.RowAnalysis.Pinned(identity, project, key) ->
-                resolvePinned store root projectsOf path identity project key
+                resolvePinned lookup projectsOf path identity project key
             | TestBaseline.RowAnalysis.Unpinned _ -> Error(Miss.NoRecord path))
 
     let resolved, misses =
@@ -111,3 +110,7 @@ let resolve
     match misses with
     | [] -> Ok resolved
     | _ -> Error misses
+
+/// `resolveWith`, reading each analysis from `store` under this checkout's `root`.
+let resolve (store: OutcomeRecords.IOutcomeStore) (root: string) =
+    resolveWith (AnalysisRecords.lookup store root)

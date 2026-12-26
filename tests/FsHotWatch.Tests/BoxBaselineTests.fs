@@ -1,7 +1,7 @@
 /// AUTOMATION-1793 step 2 (intelligence ADR 0651, revised): a checkout with no full pass of
 /// its own (a land checks out a new merge every time) restarts from the box's retained green
 /// baseline. Among the newest `TestBaseline.RetainedTrees` baselines it takes the tree T whose
-/// manifest differs least from its working files, rebuilds its impact index at T from the
+/// pass vouches for the most projects, then the nearest to its working files, rebuilds its impact index at T from the
 /// box-wide analysis records T's manifest pins, seals the index at T, and diffs T to T' as a
 /// daemon that had passed T itself would.
 ///
@@ -64,6 +64,8 @@ let private treeOf (entries: (string * string) list) : ReceiptTree =
     { Identity = TreeHash.hashEntries entries
       Entries = entries }
 
+let private nothingIgnored (_: string) = false
+
 let private sources = [ "src/A.fs"; "src/B.fs"; "src/C.fs" ]
 
 let private current =
@@ -81,7 +83,7 @@ let ``the retained tree whose manifest differs least from the working files is c
     let oldest =
         recordOf [ "src/A.fs", "a1"; "src/A.fsproj", "ap1"; "src/B.fs", "b2"; "src/C.fs", "c2" ] sources
 
-    match BoxBaseline.choose [ newest; middle; oldest ] (treeOf current) with
+    match BoxBaseline.choose nothingIgnored [ newest; middle; oldest ] (treeOf current) with
     | Some(record, distance) ->
         test <@ record.Tree = middle.Tree @>
         test <@ distance = { Differing = 1; NonSource = 0 } @>
@@ -100,7 +102,7 @@ let ``a file only one side holds counts as a difference, from either side`` () =
 
     let withNew = current @ [ "src/New.fs", "n" ]
 
-    test <@ BoxBaseline.distance record withNew = { Differing = 3; NonSource = 0 } @>
+    test <@ BoxBaseline.distance nothingIgnored record withNew = { Differing = 3; NonSource = 0 } @>
 
 [<Fact>]
 let ``of two retained trees equally far from the working files, the newest is chosen`` () =
@@ -112,13 +114,13 @@ let ``of two retained trees equally far from the working files, the newest is ch
 
     test
         <@
-            BoxBaseline.choose [ newest; older ] (treeOf current)
+            BoxBaseline.choose nothingIgnored [ newest; older ] (treeOf current)
             |> Option.map (fst >> _.Tree) = Some newest.Tree
         @>
 
     test
         <@
-            BoxBaseline.choose [ older; newest ] (treeOf current)
+            BoxBaseline.choose nothingIgnored [ older; newest ] (treeOf current)
             |> Option.map (fst >> _.Tree) = Some older.Tree
         @>
 
@@ -135,12 +137,12 @@ let ``a tree that differs only in source files beats one that matches every sour
     let twoSourcesMoved =
         recordOf [ "src/A.fs", "a1"; "src/A.fsproj", "ap1"; "src/B.fs", "b1"; "src/C.fs", "c2" ] sources
 
-    test <@ BoxBaseline.distance projectFileMoved current = { Differing = 1; NonSource = 1 } @>
-    test <@ BoxBaseline.distance twoSourcesMoved current = { Differing = 2; NonSource = 0 } @>
+    test <@ BoxBaseline.distance nothingIgnored projectFileMoved current = { Differing = 1; NonSource = 1 } @>
+    test <@ BoxBaseline.distance nothingIgnored twoSourcesMoved current = { Differing = 2; NonSource = 0 } @>
 
     test
         <@
-            BoxBaseline.choose [ projectFileMoved; twoSourcesMoved ] (treeOf current)
+            BoxBaseline.choose nothingIgnored [ projectFileMoved; twoSourcesMoved ] (treeOf current)
             |> Option.map (fst >> _.Tree) = Some twoSourcesMoved.Tree
         @>
 
@@ -150,11 +152,11 @@ let ``a working file the manifest lacks is a source difference only when it is a
     let added = [ "src/New.fs", "n"; "src/New.fsi", "s"; "build.props", "p" ]
     let expected: BoxDistance = { Differing = 3; NonSource = 1 }
 
-    test <@ BoxBaseline.distance record (current @ added) = expected @>
+    test <@ BoxBaseline.distance nothingIgnored record (current @ added) = expected @>
 
 [<Fact>]
 let ``no retained tree is no choice`` () =
-    test <@ BoxBaseline.choose [] (treeOf current) = None @>
+    test <@ BoxBaseline.choose nothingIgnored [] (treeOf current) = None @>
 
 // ---------------------------------------------------------------------------
 // The box: two checkouts, one store. "live" passed T and filed its analyses and its
@@ -548,27 +550,49 @@ let ``a retained record whose manifest does not hash to its tree is not a candid
 
         unchanged l)
 
+/// File `count` baselines, one a minute, each of its own tree; the trees, oldest first.
+let private fileTrees (l: Land) (count: int) =
+    let trees =
+        [ 1..count ]
+        |> List.map (fun n -> treeOf (("extra.txt", string n) :: entriesAt "sha256:lib-T"))
+
+    trees
+    |> List.iteri (fun n tree ->
+        fileBaselineWith l.Store tree Set.empty (DateTimeOffset(2026, 11, 24, 12, n, 0, TimeSpan.Zero)))
+
+    trees
+
 [<Fact>]
 let ``only the newest RetainedTrees baselines are candidates`` () =
     withTempDir "box" (fun dir ->
         let l = landing dir
 
-        let trees =
-            [ 1..4 ]
-            |> List.map (fun n -> treeOf (("extra.txt", string n) :: entriesAt "sha256:lib-T"))
-
-        trees
-        |> List.iteri (fun n tree ->
-            fileBaselineWith l.Store tree Set.empty (DateTimeOffset(2026, 11, 24, 12, n, 0, TimeSpan.Zero)))
-
-        // Newest first: the last filed leads, the first filed is the fourth and is not kept.
+        // Newest first: the last filed leads, and the first filed is one too many.
         let expected =
-            trees
+            fileTrees l (TestBaseline.RetainedTrees + 1)
             |> List.rev
             |> List.truncate TestBaseline.RetainedTrees
             |> List.map _.Identity
 
         test <@ BoxBaseline.retained l.Store |> List.map _.Tree = expected @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``baselines another analyser build filed take no candidate's place`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        boxAfterLivePassedT l
+
+        // As many as are retained, all newer than T, and none readable here.
+        for n in 1 .. TestBaseline.RetainedTrees do
+            fileBaselineShaped
+                (fun o -> o["analyzer"] <- "another-build")
+                l.Store
+                (treeOf (("extra.txt", string n) :: entriesAt "sha256:lib-T"))
+                Set.empty
+                (DateTimeOffset(2026, 11, 24, 13, n, 0, TimeSpan.Zero))
+
+        test <@ BoxBaseline.retained l.Store |> List.map _.Tree = [ treeT.Identity ] @>)
 
 [<Fact>]
 let ``a retained T that IS the working tree is no baseline: the skip on records answers it`` () =
@@ -707,6 +731,167 @@ let private refusal (project: BoxProject) =
     match project with
     | BoxProject.Refused why -> why
     | BoxProject.Vouched _ -> failwith "expected a refusal"
+
+// ---------------------------------------------------------------------------
+// FSHW-205: of several retained baselines, the one that vouches for the most projects.
+// ---------------------------------------------------------------------------
+
+[<Literal>]
+let private GeneratedPath = "src/Lib/.generated/Lib.js"
+
+/// The working tree T', and the same tree with other generated files beside it.
+let private generated (hash: string) (tree: ReceiptTree) =
+    treeOf (tree.Entries @ [ GeneratedPath, hash ])
+
+/// T' with another project file.
+let private projectFileMoved =
+    treeOf (
+        treeT'.Entries
+        |> List.map (fun (path, hash) ->
+            path,
+            (if path = "src/Lib/Lib.fsproj" then
+                 "sha256:proj-2"
+             else
+                 hash))
+    )
+
+let private vouched (project: string) =
+    project, BoxProject.Vouched($"tests/%s{project}/%s{project}.fsproj", $"identity:%s{project}")
+
+let private refusedFor (why: string) (project: string) = project, BoxProject.Refused why
+
+/// A judge that vouches for "T" and "Lib" at every tree but those in `refusing`, where it
+/// vouches for "Lib" alone.
+let private vouchingExceptAt (refusing: ReceiptTree list) (_: ReceiptTree) (record: TestBaseline.CheckoutRecord) =
+    if refusing |> List.exists (fun tree -> tree.Identity = record.Tree) then
+        Map.ofList [ refusedFor "its options moved" "T"; vouched "Lib" ]
+    else
+        Map.ofList [ vouched "T"; vouched "Lib" ]
+
+let private rebuiltTree (outcome: Result<BoxRebuilt, string>) =
+    outcome |> Result.map (fun rebuilt -> rebuilt.Baseline.Tree)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``an older baseline equal to the tree but for generated files beats a newer one with a changed project file`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        File.WriteAllText(Path.Combine(l.Root, ".gitignore"), ".generated/\n")
+        fileAnalyses l.Store "/ws/live"
+        let older = generated "sha256:js-then" treeT'
+        fileBaselineWith l.Store older Set.empty (at 0)
+        fileBaselineWith l.Store projectFileMoved Set.empty (at 1)
+        let logged = ResizeArray<string>()
+
+        let rebuilt =
+            BoxBaseline.rebuild
+                { envOf l logged.Add with
+                    Judge = vouchingExceptAt [ projectFileMoved ] }
+                treeT'
+
+        test <@ rebuiltTree rebuilt = Ok older.Identity @>
+        // The generated file is ignored by git, so it is no distance.
+        test <@ rebuilt |> Result.map _.Distance = Ok { Differing = 0; NonSource = 0 } @>
+
+        let passedOver =
+            logged |> Seq.filter (fun line -> line.Contains "passed over") |> List.ofSeq
+
+        test <@ passedOver.Length = 1 @>
+        test <@ passedOver.Head.Contains $"chose tree %s{older.Identity}" @>
+        test <@ passedOver.Head.Contains $"%s{projectFileMoved.Identity} (vouches for 1 project(s), not 2" @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``a baseline that vouches for more projects beats a nearer one`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileAnalyses l.Store "/ws/live"
+        // `projectFileMoved` differs in one non-source path; `treeT` in one source.
+        fileBaselineWith l.Store projectFileMoved Set.empty (at 0)
+        fileBaselineWith l.Store treeT Set.empty (at 1)
+
+        let rebuilt =
+            BoxBaseline.rebuild
+                { envOf l ignore with
+                    Judge = vouchingExceptAt [ treeT ] }
+                treeT'
+
+        test <@ rebuiltTree rebuilt = Ok projectFileMoved.Identity @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``of baselines that vouch for as many projects the nearer is adopted, and each other one is named with why`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileAnalyses l.Store "/ws/live"
+
+        let twin (note: string) =
+            treeOf (("note.txt", note) :: treeT'.Entries)
+
+        fileBaselineWith l.Store (twin "older") Set.empty (at 0)
+        fileBaselineWith l.Store (twin "newer") Set.empty (at 1)
+        let far = treeOf (("other.txt", "o") :: (twin "far").Entries)
+        fileBaselineWith l.Store far Set.empty (at 2)
+
+        fileBaselineShaped (fun o -> o["analyzer"] <- "another-build") l.Store (twin "foreign") Set.empty (at 3)
+
+        let logged = ResizeArray<string>()
+
+        let rebuilt =
+            BoxBaseline.rebuild
+                { envOf l logged.Add with
+                    Judge = vouchingExceptAt [] }
+                treeT'
+
+        let newer, older, foreign = twin "newer", twin "older", twin "foreign"
+        test <@ rebuiltTree rebuilt = Ok newer.Identity @>
+        let line = logged |> Seq.find (fun line -> line.Contains "passed over")
+        test <@ line.Contains $"%s{older.Identity} (as near, and older)" @>
+
+        test
+            <@
+                line.Contains
+                    $"%s{far.Identity} (vouches for as many projects, but differs more: differing=2 non-source=2)"
+            @>
+
+        test <@ line.Contains $"%s{foreign.Identity} (the record was filed by a different analyser build)" @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``a baseline whose analyses do not resolve is passed over for the next`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        boxAfterLivePassedT l
+        // The nearest, equal but for an ignored file, has an unpinned row: it cannot be rebuilt.
+        File.WriteAllText(Path.Combine(l.Root, ".gitignore"), ".generated/\n")
+        let nearer = generated "sha256:js" treeT'
+        fileBaselineWith l.Store nearer (Set.singleton LibPath) (at 1)
+        let logged = ResizeArray<string>()
+
+        test <@ BoxBaseline.rebuild (envOf l logged.Add) treeT' |> rebuiltTree = Ok treeT.Identity @>
+
+        test <@ BoxBaseline.predict l.Store l.Root treeT' |> Result.map (fun (r, _) -> r.Tree) = Ok treeT.Identity @>
+        let line = logged |> Seq.find (fun line -> line.Contains "passed over")
+        test <@ line.Contains nearer.Identity && line.Contains "no-record=1" @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-205")>]
+let ``the working tree is read once for every baseline judged`` () =
+    withTempDir "box" (fun dir ->
+        let l = landing dir
+        fileAnalyses l.Store "/ws/live"
+        fileBaselineWith l.Store projectFileMoved Set.empty (at 0)
+        fileBaselineWith l.Store treeT Set.empty (at 1)
+        let read = ResizeArray<string>()
+
+        let judge (tree: ReceiptTree) =
+            read.Add tree.Identity
+            fun (_: TestBaseline.CheckoutRecord) -> (Map.empty: Map<string, BoxProject>)
+
+        let rebuilt = BoxBaseline.rebuild { envOf l ignore with Judge = judge } treeT'
+
+        test <@ Result.isOk rebuilt @>
+        test <@ List.ofSeq read = [ treeT'.Identity ] @>)
 
 [<Fact>]
 let ``a project whose K_P is unchanged since T is vouched for, with its compile inputs now`` () =
@@ -1029,8 +1214,8 @@ let ``judge answers for every project T's pass names and every one the model con
                 store
                 (Map.ofList [ "P", Ok(inputsWith []); "New", Ok(inputsWith []) ])
                 compileInputs
-                record
                 (treeOf record.Entries)
+                record
 
         test <@ judged |> Map.keys |> Set.ofSeq = set [ "P"; "Gone"; "New" ] @>
         test <@ judged["P"] = BoxProject.Vouched("tests/P/P.fsproj", "identity:P") @>

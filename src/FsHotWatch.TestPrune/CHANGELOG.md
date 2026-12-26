@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a fresh checkout that restarts from the box's baselines (`tests.restartFromBoxBaseline`) takes the one that vouches
+  for the most projects, and of those the nearest (FSHW-205). It chose among the newest 3, counting those another analyser
+  build had filed, so one check ran 24,272 tests whole although a baseline that differed from its tree in no tracked file
+  was in the store. It now chooses among the newest 10 it can read, and their analyses are kept as long. Files git ignores
+  no longer count in `differing=`. A baseline whose analyses are gone is passed over for the next. A new line,
+  `box-baseline: chose tree …`, names each one passed over and why.
 - feat: a red test run prints the assertion message of each failed test its CTRF report holds, so a log that is all that
   is left of a run, such as CI's, says why it was red (FSHW-197). It used to print the names alone when the console named
   the tests. At most 20 tests are quoted, 4000 characters each, and the rest are counted.
