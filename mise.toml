@@ -160,6 +160,15 @@ depends = [
   "fantomas-check",
 ]
 
+[tasks.land-main]
+description = "Land by hand: inside heavy-run's slot, merge main, run land-check on the merge, and say whether the commit may be pushed. Never pushes."
+# HEAVY_GB=22 HEAVY_WORKSPACE="$PWD" heavy-run "land-main FSHW" -- mise run land-main
+#
+# Main is merged once the slot is given, not before the wait for it, so the wait cannot make the
+# gate stale (FSHW-185). No `depends`: mise would run it before the merge. scripts/land-main.sh
+# says what each exit code means; LandMainTests.
+run = "bash scripts/land-main.sh 'mise run land-check'"
+
 [tasks.package-floors-if-changed]
 description = "Pack every released project and check its floors, when a packaging input changed since main@origin"
 # The landing gate's packaging step (AUTOMATION-1654). `ci` runs
