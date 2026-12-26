@@ -615,7 +615,7 @@ let ``test evidence refuses through a seal about its own model or a later one on
             None
             Map.empty
             (Set.singleton "Tests.fsproj")
-            0
+            []
             None
             completion
         |> Option.get

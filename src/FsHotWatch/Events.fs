@@ -889,6 +889,63 @@ type TestRunCompleted =
         Verification: RunVerification
     }
 
+/// One thing a passing run still has to verify before a green can stand on it.
+[<RequireQualifiedAccess>]
+type OpenObligation =
+    /// A changed symbol, and the test projects that cover it.
+    | Symbol of name: string * coveredBy: Set<string>
+    /// A changed file that runtime coverage says `project` executes.
+    | Runtime of file: string * project: string
+    /// A file whose symbols could not be read, so its tests cannot be selected.
+    | UnanalyzableFile of file: string
+    /// A test, or a whole project, that is red and has not passed since.
+    | Failure of test: string * project: string
+    /// A project whose runtime coverage could not be stored.
+    | CoverageNotIngested of project: string * reason: string
+    /// A record of what is owed that could not be trusted.
+    | Recovery of cause: string
+
+module OpenObligation =
+    /// How many obligations of one kind a refusal names.
+    [<Literal>]
+    let private Named = 3
+
+    let private kindOf (obligation: OpenObligation) =
+        match obligation with
+        | OpenObligation.Symbol _ -> "symbols"
+        | OpenObligation.Runtime _ -> "runtime"
+        | OpenObligation.UnanalyzableFile _ -> "unanalyzable files"
+        | OpenObligation.Failure _ -> "failures"
+        | OpenObligation.CoverageNotIngested _ -> "coverage not ingested"
+        | OpenObligation.Recovery _ -> "recovery"
+
+    let private name (obligation: OpenObligation) =
+        match obligation with
+        | OpenObligation.Symbol(symbol, projects) when projects.IsEmpty -> $"%s{symbol} (no covering project indexed)"
+        | OpenObligation.Symbol(symbol, projects) ->
+            let coveredBy = String.concat ", " projects
+            $"%s{symbol} (%s{coveredBy})"
+        | OpenObligation.Runtime(file, project) -> $"%s{file} (%s{project})"
+        | OpenObligation.UnanalyzableFile file -> file
+        | OpenObligation.Failure(test, project) -> $"%s{test} (%s{project})"
+        | OpenObligation.CoverageNotIngested(project, reason) -> $"%s{project}: %s{reason}"
+        | OpenObligation.Recovery cause -> cause
+
+    /// The refusal `obligations` amount to: how many of each kind, naming the first few.
+    /// `None` when nothing is open.
+    let refusal (obligations: OpenObligation list) : string option =
+        match obligations with
+        | [] -> None
+        | _ ->
+            let kinds =
+                obligations
+                |> List.groupBy kindOf
+                |> List.map (fun (kind, open') ->
+                    $"%s{kind} %s{StringHelpers.describeManyWith Named (List.map name open')}")
+                |> String.concat "; "
+
+            Some $"%d{obligations.Length} verification obligation(s) remain pending: %s{kinds}"
+
 /// What a completed test run earned for one project model: the run, the projects it
 /// verified in full (itself or through a same-model baseline), and every reason it cannot
 /// support a green. Only an owner's result fold constructs one.
@@ -899,7 +956,10 @@ type EarnedEvidence =
             ModelGeneration: int64
             ExpectedProjects: Set<string>
             WholeProjectCoverage: Set<string>
+            /// Every reason other than `Open` the run cannot support a green.
             Refusals: string list
+            /// What was still owed when this evidence was last graded.
+            Open: OpenObligation list
             /// Each expected project's `.fsproj` and compile-input identity under the model
             /// this was earned under (`ProjectModel.ProjectInputs`), keyed by project name.
             /// `None` when any expected project's identity was not known: then this vouches
@@ -911,7 +971,9 @@ type EarnedEvidence =
     /// What each project of the run that earned this found, by project name.
     member this.Results = this.Completion.Results
     member this.Generation = this.ModelGeneration
-    member this.FailureReasons = this.Refusals
+
+    member this.FailureReasons =
+        Option.toList (OpenObligation.refusal this.Open) @ this.Refusals
 
 module internal EarnedEvidence =
     /// Is `project`'s entry in `inputs` (its `.fsproj` and identity) the identity
@@ -971,6 +1033,7 @@ module internal EarnedEvidence =
                   ExpectedProjects = projects
                   WholeProjectCoverage = projects
                   Refusals = [ "recorded by an earlier daemon: it vouches for whole-project coverage, not for a green" ]
+                  Open = []
                   Inputs = Some inputs }
 
     /// `evidence` as evidence about the model at `generation`: itself under the model it
@@ -1003,7 +1066,7 @@ module internal EarnedEvidence =
         // by. A project absent here is never recorded as covered.
         (projectFiles: Map<string, string>)
         (expectedProjects: Set<string>)
-        (pendingObligationCount: int)
+        (openObligations: OpenObligation list)
         (baseline: EarnedEvidence option)
         (completed: TestRunCompleted)
         : EarnedEvidence option =
@@ -1048,9 +1111,6 @@ module internal EarnedEvidence =
                 [ match completed.Outcome with
                   | Normal -> ()
                   | Aborted reason -> yield $"run aborted: %s{reason}"
-
-                  if pendingObligationCount <> 0 then
-                      yield $"%d{pendingObligationCount} verification obligation(s) remain pending"
 
                   if expectedProjects.IsEmpty then
                       yield "no project obligations were selected"
@@ -1104,6 +1164,7 @@ module internal EarnedEvidence =
                   ExpectedProjects = expectedProjects
                   WholeProjectCoverage = wholeProjectCoverage
                   Refusals = List.distinct refusals
+                  Open = openObligations
                   Inputs = inputs }
         | _ -> None
 
@@ -1137,8 +1198,11 @@ module internal EarnedEvidence =
         | Some evidence, Some current when evidence.RunId = runId -> forModel current currentInputs evidence
         | _ -> None
 
-    /// `evidence`, refusing for `reasons` as well: what a completion that keeps the receipt
-    /// of `evidence`'s run publishes when that run cannot vouch for every obligation owed.
+    /// `evidence`, graded against what is owed now in place of what was owed before.
+    let withOpen (obligations: OpenObligation list) (evidence: EarnedEvidence) : EarnedEvidence =
+        { evidence with Open = obligations }
+
+    /// `evidence`, refusing for `reasons` as well.
     let withRefusals (reasons: string list) (evidence: EarnedEvidence) : EarnedEvidence =
         { evidence with
             Refusals = List.distinct (evidence.Refusals @ reasons) }

@@ -458,6 +458,34 @@ let internal describeCompletionEvidence
 
     $"Run %s{idOf runId} completed: launched under project model generation %s{ObservedModel.describe launchGeneration}, completed under %s{ObservedModel.describe currentGeneration}; receipt %s{receiptText}; model evidence: %s{evidenceText}"
 
+/// What is owed beside the verification debt: the files that could not be analysed and the
+/// reds that have not passed since.
+let internal openBesideDebt
+    (unanalyzable: Map<string, UnanalyzableFile>)
+    (failures: OutstandingFailure list)
+    : OpenObligation list =
+    [ for KeyValue(_, file) in unanalyzable -> OpenObligation.UnanalyzableFile file.RelPath
+      for failure in failures ->
+          let test =
+              match failure.Class, failure.Method with
+              | Some testClass, Some testMethod -> $"%s{testClass}.%s{testMethod}"
+              | Some testClass, None -> testClass
+              | None, _ -> "whole project"
+
+          OpenObligation.Failure(test, failure.Project) ]
+
+/// The changed symbols and the runtime obligations `debt` holds. `coveredBy` answers which
+/// test projects a symbol is owed to.
+let internal openSelections (coveredBy: string -> Set<string>) (debt: VerificationDebt) : OpenObligation list =
+    [ for symbol in debt.PendingQueue -> OpenObligation.Symbol(symbol, coveredBy symbol)
+      for KeyValue(file, projects) in debt.RuntimeObligations do
+          for KeyValue(project, _) in projects -> OpenObligation.Runtime(file, project) ]
+
+/// What only a whole-project or full-suite run can discharge.
+let internal openWholeRuns (debt: VerificationDebt) : OpenObligation list =
+    [ for KeyValue(project, reason) in debt.CoverageNotIngested -> OpenObligation.CoverageNotIngested(project, reason)
+      for cause in debt.UnknownDebt -> OpenObligation.Recovery cause ]
+
 /// The warning for a completion that leaves the receipt and the model evidence naming
 /// different runs: `test-scope` would grade one run while the evidence the verdict looks
 /// it up by names another, and every check would refuse its green with "nothing vouches

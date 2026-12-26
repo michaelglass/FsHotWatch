@@ -65,23 +65,27 @@ type internal CompletionDebt =
 
 /// What a completion's earned evidence is decided from (`earnedEvidenceOf`).
 type internal CompletionEvidenceFacts =
-    { State: TestPruneState
-      Started: TestRunStarted
-      Completed: TestRunCompleted
-      Launch: TestRunLaunch
-      Debt: VerificationDebt
-      RunnableProjects: Set<string>
-      Aborted: bool
-      ExecutedFullSuite: bool
-      ProjectPassed: string -> bool
-      Unanalyzable: Map<string, UnanalyzableFile>
-      OutstandingFailures: OutstandingFailure list
-      CurrentInputTree: string option
-      CurrentInputs: Map<string, string> option
-      CurrentModelGeneration: int64 option
-      ReceiptTransition: ReceiptTransition
-      EvidenceReceipt: TestEvidenceReceipt option
-      StandingEvidence: EarnedEvidence option }
+    {
+        State: TestPruneState
+        Started: TestRunStarted
+        Completed: TestRunCompleted
+        Launch: TestRunLaunch
+        Debt: VerificationDebt
+        RunnableProjects: Set<string>
+        Aborted: bool
+        ExecutedFullSuite: bool
+        ProjectPassed: string -> bool
+        /// The test projects a queued symbol is owed to.
+        OwedTo: string -> Set<string>
+        Unanalyzable: Map<string, UnanalyzableFile>
+        OutstandingFailures: OutstandingFailure list
+        CurrentInputTree: string option
+        CurrentInputs: Map<string, string> option
+        CurrentModelGeneration: int64 option
+        ReceiptTransition: ReceiptTransition
+        EvidenceReceipt: TestEvidenceReceipt option
+        StandingEvidence: EarnedEvidence option
+    }
 
 /// The evidence a completion earns, or keeps from the standing receipt, and the log line
 /// that describes it.
@@ -122,25 +126,13 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
         && ReceiptInputTree.matches launch.InputTreeHash currentInputTree
         && runnableProjects |> Set.forall projectPassed
 
-    let owedSymbols =
-        if coveredEverythingRunnable then
-            Set.empty
-        else
-            debt.PendingQueue
-
-    let owedRuntimeObligations =
-        if coveredEverythingRunnable then
-            0
-        else
-            debt.RuntimeObligations |> Map.values |> Seq.sumBy Map.count
-
-    let pendingObligations =
-        Set.count owedSymbols
-        + owedRuntimeObligations
-        + unanalyzable.Count
-        + outstandingFailures.Length
-        + Map.count debt.CoverageNotIngested
-        + (if debt.RecoveryOutstanding then 1 else 0)
+    let openObligations =
+        (if coveredEverythingRunnable then
+             []
+         else
+             openSelections facts.OwedTo debt)
+        @ openBesideDebt unanalyzable outstandingFailures
+        @ openWholeRuns debt
 
     // A completion that leaves the receipt standing — a narrower run, or a
     // quiet one that found the tree already verified — leaves the evidence
@@ -159,17 +151,14 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
     // A receipt that covers the whole suite on the tree it is bound to has
     // run every test that tree has, so an obligation owed on that same tree
     // is one it already verified, as it is after a narrower run. A
-    // narrower receipt cannot say so: its evidence refuses for what is owed.
+    // narrower receipt cannot say so: its evidence refuses for what is owed now, and no
+    // longer for what was owed before.
     let keptWithReceipt =
         match receiptTransition, evidenceReceipt with
         | ReceiptTransition.Noop, Some receipt when
-            pendingObligations > 0
-            && not (RunCoverage.coversWholeSuite (Set.toList runnableProjects) receipt.Coverage)
+            not (RunCoverage.coversWholeSuite (Set.toList runnableProjects) receipt.Coverage)
             ->
-            standingEvidence
-            |> Option.map (
-                EarnedEvidence.withRefusals [ $"%d{pendingObligations} verification obligation(s) remain pending" ]
-            )
+            standingEvidence |> Option.map (EarnedEvidence.withOpen openObligations)
         | ReceiptTransition.Noop, _
         | ReceiptTransition.Narrower, _ -> standingEvidence
         | ReceiptTransition.Earned _, _
@@ -183,7 +172,7 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
             currentInputs
             (ObservedModel.projectFiles ctx.ProjectGraph)
             runnableProjects
-            pendingObligations
+            openObligations
             (TestPruneState.coverageEvidence state)
             completed
 
@@ -191,7 +180,7 @@ let internal earnedEvidenceOf (ctx: PluginCtx<TestPruneMsg>) (facts: CompletionE
         match keptWithReceipt, completed.Verification with
         | Some kept, _ -> Some kept
         | None, NoProjectsSelected when
-            pendingObligations = 0
+            List.isEmpty openObligations
             && not aborted
             && launch.ZeroSelection <> ZeroSelection.NotAZero
             && launch.ModelGeneration = currentModelGeneration
@@ -521,8 +510,8 @@ let internal decideReceipt (ctx: PluginCtx<TestPruneMsg>) (facts: ReceiptFacts) 
       EvidenceReceipt = evidenceReceipt }
 
 /// The state a completion leaves before its debt is settled: the session ledgers, the
-/// failures and coverage it assembled, the receipt it holds, the red it stands on, and the
-/// mode `endRun` leaves.
+/// failures and coverage it assembled, the receipt it holds, the red it stands on, and what
+/// `endRun` leaves.
 let internal recordCompletion
     (endRun: bool -> TestPruneState -> TestPruneState)
     (state: TestPruneState)
@@ -542,8 +531,14 @@ let internal recordCompletion
     let currentModelGeneration = receipt.CurrentModelGeneration
     let receiptTransition = receipt.ReceiptTransition
 
+    let ended =
+        endRun
+            (completed.Results
+             |> Map.exists (fun _ result -> TestResult.executedTests result))
+            state
+
     let state =
-        { state with
+        { ended with
             CompletedRuns = completedRuns
             CheckReaches =
                 (completed.RunId, launch.WouldHaveRun, checkReach, conditionalFailureRecall)
@@ -558,7 +553,6 @@ let internal recordCompletion
             // BootScan cohort sealed. Failure keeps it durable, but must not
             // let a later unrelated run claim it implicitly.
             DebtDuringFullRun = Map.empty
-            InFlight = None
             // A conclusion only when the run executed to a red over the
             // tree and model it launched under (`onlyRetriesRed`).
             LastRed =
@@ -573,12 +567,6 @@ let internal recordCompletion
                         { SymbolRevisions = launch.SymbolRevisions
                           Tree = current }
                 | _ -> None
-            Mode =
-                (endRun
-                    (completed.Results
-                     |> Map.exists (fun _ result -> TestResult.executedTests result))
-                    state)
-                    .Mode
             // Carried with them: the pruned map is what the ledger was
             // just written from, so the next run's coarse-fallback
             // widening reads the same set the user was shown.

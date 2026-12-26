@@ -363,6 +363,7 @@ let internal onRunFinishedWith
                       Aborted = aborted
                       ExecutedFullSuite = executedFullSuite
                       ProjectPassed = projectPassed
+                      OwedTo = owedTo
                       Unanalyzable = unanalyzable
                       OutstandingFailures = outstandingFailures
                       CurrentInputTree = currentInputTree

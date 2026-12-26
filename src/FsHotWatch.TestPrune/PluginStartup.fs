@@ -272,7 +272,7 @@ let internal initialStateOf
     let loadedFailures = restored.LoadedFailures
     let restoredEvidence = restored.RestoredEvidence
 
-    { ColdScan = ColdScan.NotStarted
+    { ColdScan = ColdScan.NotStarted RequestedRun.NoneConcluded
       Debt = loadedDebt
       Mode = initialMode
       InFlight = None

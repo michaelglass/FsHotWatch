@@ -185,7 +185,7 @@ let ``a configured project the model does not name is never carried as whole-pro
             (Some inputs)
             (Map.ofList [ "Lib.Tests", "tests/Lib.Tests/Lib.Tests.fsproj" ])
             (Set.ofList expected)
-            0
+            []
             None
             completion
         |> Option.get
