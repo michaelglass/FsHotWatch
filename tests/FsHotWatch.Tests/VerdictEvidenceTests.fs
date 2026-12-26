@@ -24,6 +24,9 @@ let private fullRun runId =
 let private modelOf (projects: string seq) =
     projects |> Seq.map (fun p -> p, p) |> Map.ofSeq
 
+let private oneOpen =
+    [ OpenObligation.Symbol("Library.changed", Set.singleton "Tests") ]
+
 /// Mint evidence for the single configured project `Tests.fsproj`.
 let private earn launchGeneration currentGeneration pending baseline (completion: TestRunCompleted) =
     EarnedEvidence.fromCompletion
@@ -38,16 +41,43 @@ let private earn launchGeneration currentGeneration pending baseline (completion
         completion
 
 [<Fact>]
+let ``a refusal for what is still owed counts each kind and names the first few with their project`` () =
+    let runtime = [ for n in 1..5 -> OpenObligation.Runtime($"src/F%d{n}.fs", "Unit") ]
+
+    let owed =
+        [ OpenObligation.Symbol("Lib.a", Set.ofList [ "Unit"; "Database" ])
+          OpenObligation.Symbol("Lib.b", Set.empty) ]
+        @ runtime
+        @ [ OpenObligation.UnanalyzableFile "src/Broken.fs"
+            OpenObligation.Failure("UnitTests.red", "Unit")
+            OpenObligation.CoverageNotIngested("Database", "report missing")
+            OpenObligation.Recovery "a ledger could not be read" ]
+
+    let proof =
+        earn (Some 1L) (Some 1L) owed None (fullRun (Guid.NewGuid())) |> Option.get
+
+    Assert.Equal<string list>(
+        [ "11 verification obligation(s) remain pending: "
+          + "symbols 2 [Lib.a (Database, Unit); Lib.b (no covering project indexed)]; "
+          + "runtime 5 [src/F1.fs (Unit); src/F2.fs (Unit); src/F3.fs (Unit); … +2 more]; "
+          + "unanalyzable files 1 [src/Broken.fs]; "
+          + "failures 1 [UnitTests.red (Unit)]; "
+          + "coverage not ingested 1 [Database: report missing]; "
+          + "recovery 1 [a ledger could not be read]" ],
+        proof.FailureReasons
+    )
+
+[<Fact>]
 let ``only actual current completion with discharged obligations earns evidence`` () =
     let result = fullRun (Guid.NewGuid())
-    let proof = earn (Some 3L) (Some 3L) 0 None result |> Option.get
+    let proof = earn (Some 3L) (Some 3L) [] None result |> Option.get
     Assert.Equal(result.RunId, proof.RunId)
     Assert.Empty proof.FailureReasons
     // A launch with no model, or selected under a replaced one, earns nothing.
-    Assert.True((earn None (Some 3L) 0 None result).IsNone)
-    Assert.True((earn (Some 2L) (Some 3L) 0 None result).IsNone)
+    Assert.True((earn None (Some 3L) [] None result).IsNone)
+    Assert.True((earn (Some 2L) (Some 3L) [] None result).IsNone)
     // Remaining debt is a refusal the evidence carries, not a reason to drop it.
-    Assert.NotEmpty((earn (Some 3L) (Some 3L) 1 None result |> Option.get).FailureReasons)
+    Assert.NotEmpty((earn (Some 3L) (Some 3L) oneOpen None result |> Option.get).FailureReasons)
 
     // A completion cannot be claimed by a different launch.
     Assert.True(
@@ -58,7 +88,7 @@ let ``only actual current completion with discharged obligations earns evidence`
             None
             Map.empty
             (Set.singleton "Tests.fsproj")
-            0
+            []
             None
             result)
             .IsNone
@@ -67,18 +97,21 @@ let ``only actual current completion with discharged obligations earns evidence`
 [<Fact>]
 let ``filtered completion requires the same model whole-project baseline`` () =
     let baseline =
-        fullRun (Guid.NewGuid()) |> earn (Some 3L) (Some 3L) 0 None |> Option.get
+        fullRun (Guid.NewGuid()) |> earn (Some 3L) (Some 3L) [] None |> Option.get
 
     let filtered =
         completed (Guid.NewGuid()) (Map.ofList [ "Tests.fsproj", TestsPassed("one passed", true, TimeSpan.Zero) ])
 
-    let withoutBaseline = earn (Some 3L) (Some 3L) 0 None filtered |> Option.get
+    let withoutBaseline = earn (Some 3L) (Some 3L) [] None filtered |> Option.get
     Assert.NotEmpty withoutBaseline.FailureReasons
-    let withBaseline = earn (Some 3L) (Some 3L) 0 (Some baseline) filtered |> Option.get
+
+    let withBaseline =
+        earn (Some 3L) (Some 3L) [] (Some baseline) filtered |> Option.get
+
     Assert.Empty withBaseline.FailureReasons
     // A baseline from a replaced model vouches for nothing in the current one.
     let staleBaseline =
-        earn (Some 4L) (Some 4L) 0 (Some baseline) filtered |> Option.get
+        earn (Some 4L) (Some 4L) [] (Some baseline) filtered |> Option.get
 
     Assert.NotEmpty staleBaseline.FailureReasons
 
@@ -91,16 +124,16 @@ let ``missing and errored outcomes remain refusal evidence`` () =
                 [ "Tests.fsproj", TestsPassed("passed", false, TimeSpan.Zero)
                   "Integration.fsproj", TestsErrored(HostAbort.NotUsable "host exited without a report") ])
 
-    let proof = earn (Some 1L) (Some 1L) 0 None mixed |> Option.get
+    let proof = earn (Some 1L) (Some 1L) [] None mixed |> Option.get
     Assert.Contains(proof.FailureReasons, fun reason -> reason.Contains "Integration.fsproj")
     let missing = completed (Guid.NewGuid()) Map.empty
-    Assert.NotEmpty((earn (Some 1L) (Some 1L) 0 None missing |> Option.get).FailureReasons)
+    Assert.NotEmpty((earn (Some 1L) (Some 1L) [] None missing |> Option.get).FailureReasons)
 
 [<Fact>]
 let ``a red full suite is no whole-project baseline: a filtered recovery refuses until a whole project passes`` () =
     let red =
         completed (Guid.NewGuid()) (Map.ofList [ "Tests.fsproj", TestsFailed("one failed", false, TimeSpan.Zero) ])
-        |> earn (Some 1L) (Some 1L) 1 None
+        |> earn (Some 1L) (Some 1L) oneOpen None
         |> Option.get
 
     let rerun =
@@ -112,22 +145,22 @@ let ``a red full suite is no whole-project baseline: a filtered recovery refuses
     Assert.NotEmpty red.FailureReasons
     // A red project never counts as covered (AUTOMATION-1581): a host that stopped early
     // reported only the tests it reached, so a filtered green still lacks a baseline.
-    let afterRed = earn (Some 1L) (Some 1L) 0 (Some red) rerun |> Option.get
+    let afterRed = earn (Some 1L) (Some 1L) [] (Some red) rerun |> Option.get
     Assert.Contains(afterRed.FailureReasons, fun reason -> reason.Contains "without a whole-project baseline")
 
     // Positive control: coverage a green whole-project run earned is carried through a
     // later red run, so the same filtered green is accepted once nothing is owed...
     let green =
-        fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) 0 None |> Option.get
+        fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) [] None |> Option.get
 
     let redAfterGreen =
         completed (Guid.NewGuid()) (Map.ofList [ "Tests.fsproj", TestsFailed("one failed", false, TimeSpan.Zero) ])
-        |> earn (Some 1L) (Some 1L) 1 (Some green)
+        |> earn (Some 1L) (Some 1L) oneOpen (Some green)
         |> Option.get
 
-    Assert.Empty((earn (Some 1L) (Some 1L) 0 (Some redAfterGreen) rerun |> Option.get).FailureReasons)
+    Assert.Empty((earn (Some 1L) (Some 1L) [] (Some redAfterGreen) rerun |> Option.get).FailureReasons)
     // ...and refused while the red is still owed.
-    Assert.NotEmpty((earn (Some 1L) (Some 1L) 1 (Some redAfterGreen) rerun |> Option.get).FailureReasons)
+    Assert.NotEmpty((earn (Some 1L) (Some 1L) oneOpen (Some redAfterGreen) rerun |> Option.get).FailureReasons)
 
 [<Theory>]
 [<InlineData("aborted", "run aborted")>]
@@ -172,7 +205,7 @@ let ``actual completion preserves every independent refusal reason`` (kind: stri
             None
             Map.empty
             expectedProjects
-            0
+            []
             None
             completion
         |> Option.get
@@ -198,7 +231,7 @@ let ``same-model baseline accounts untouched and no-match siblings without hidin
             None
             (modelOf expected)
             expected
-            0
+            []
             baseline
             completion
         |> Option.get
@@ -241,7 +274,7 @@ let ``evidence and event retirement share the same immutable publication`` () =
     let owner = FsHotWatch.PluginWorkOwner.Owner({ Proof = None }, store, "tests")
     let identity = owner.AdmitEvent()
     let before = store.Snapshot
-    let proof = fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) 0 None
+    let proof = fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) [] None
     owner.CommitEvent(identity, { Proof = proof })
     let after = store.Snapshot
     Assert.True before.IsBusy
@@ -889,7 +922,7 @@ let private earnedUnder (expected: string list) (inputs: Map<string, string> opt
         inputs
         (expected |> List.map (fun project -> project, project + ".fsproj") |> Map.ofList)
         (Set.ofList expected)
-        0
+        []
         None
         completion
     |> Option.get
@@ -970,7 +1003,7 @@ let ``a sibling run in full but not expected is covered under its own model only
             (Some before)
             (Map.ofList [ "Tests", "Tests.fsproj"; "Sibling", "Sibling.fsproj" ])
             (Set.ofList [ "Tests" ])
-            0
+            []
             None
             completion
         |> Option.get
@@ -1019,7 +1052,7 @@ let ``evidence is carried to a new generation only while that generation's model
         let store = FsHotWatch.PluginWorkOwner.Store()
         let owner = FsHotWatch.PluginWorkOwner.Owner({ Proof = None }, store, "tests")
         let identity = owner.AdmitEvent()
-        let proof = fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) 0 None
+        let proof = fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) [] None
         owner.CommitEvent(identity, { Proof = proof })
         store.PublishProjectModelWithInputs(observation, Set.empty, Some(Map.ofList [ "Tests.fsproj", "t" ]))
         let snapshot = store.Snapshot

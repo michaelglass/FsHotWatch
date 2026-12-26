@@ -24,7 +24,7 @@ missing is the other half: the thing a green is read from. Before this change:
 - **Evidence is minted by the owner fold, never reported.** `Events.EarnedEvidence` is a
   private record built only by `EarnedEvidence.fromCompletion`, from the launch identity,
   the launch's model generation, the current model generation, the runnable projects, the
-  count of obligations still pending, the previous evidence (as baseline) and the actual
+  obligations still open, the previous evidence (as baseline) and the actual
   completion. It answers `None` when the launch named no model, when the model was
   replaced, or when the completion belongs to a different launch.
 - **A proof can refuse.** Evidence carries `FailureReasons`: an abort, remaining

@@ -512,7 +512,7 @@ let private evidenceOf (prior: EarnedEvidence option) (completed: TestRunComplet
         (Some pInputs)
         (Map.ofList [ "P", "/repo/tests/P/P.fsproj" ])
         (Set.ofList [ "P" ])
-        0
+        []
         prior
         completed
     |> Option.get

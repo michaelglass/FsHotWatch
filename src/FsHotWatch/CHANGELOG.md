@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat: the refusal "N verification obligation(s) remain pending" says how many are open of each kind (symbols, runtime,
+  unanalyzable files, failures, coverage not ingested, recovery) and names the first three of each, with their project
+  (FSHW-195).
+- feat!: `OpenObligation` is new: one thing a passing run still has to verify (FSHW-195).
 - feat!: `TestRunStarted` gains `Origin`, a `TestRunOrigin`: `Launched`, or `ReplayOf` the run a task-cache replay
   repeats. A replay is announced under a run id of its own, so a subscriber that reads a run's files needs the id of the
   run that wrote them (FSHW-166).

@@ -211,7 +211,7 @@ let ``test-prune's replayed summary names the run its evidence rests on and that
                 None
                 (projects |> Seq.map (fun p -> p, p) |> Map.ofSeq)
                 projects
-                0
+                []
                 None
                 { RunId = runId
                   TotalElapsed = TimeSpan.Zero

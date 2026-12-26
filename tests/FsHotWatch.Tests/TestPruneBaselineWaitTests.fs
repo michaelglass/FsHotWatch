@@ -737,7 +737,7 @@ let ``flag off: a checkout with no full pass of its own gets exactly today's ans
     let v = boxed ()
 
     let outcome, writes, current =
-        restartFor RestartBaselines.OwnCheckoutOnly ColdScan.NotStarted v
+        restartFor RestartBaselines.OwnCheckoutOnly (ColdScan.NotStarted RequestedRun.NoneConcluded) v
 
     let today =
         PluginSteps.checkoutBaselineIn (Some v.Wiring) (dbPathOf v.F) (Some(ledgerOf v)) current
@@ -753,7 +753,7 @@ let ``flag on: a checkout with no full pass of its own restarts from the retaine
     let v = boxed ()
 
     let outcome, writes, current =
-        restartFor RestartBaselines.RetainedBoxBaselines ColdScan.NotStarted v
+        restartFor RestartBaselines.RetainedBoxBaselines (ColdScan.NotStarted RequestedRun.NoneConcluded) v
 
     match outcome with
     | Ok(RestartBaseline.BoxBaseline rebuilt) ->
@@ -772,7 +772,7 @@ let ``flag on: a checkout with its own full pass still restarts from it, and not
     editLib v
 
     let outcome, writes, current =
-        restartFor RestartBaselines.RetainedBoxBaselines ColdScan.NotStarted v
+        restartFor RestartBaselines.RetainedBoxBaselines (ColdScan.NotStarted RequestedRun.NoneConcluded) v
 
     let own =
         PluginSteps.checkoutBaselineIn (Some v.Wiring) (dbPathOf v.F) (Some(ledgerOf v)) current
@@ -786,7 +786,7 @@ let ``flag on: once a file has been checked this session the index is not rebuil
     let v = boxed ()
 
     let outcome, writes, _ =
-        restartFor RestartBaselines.RetainedBoxBaselines (ColdScan.InProgress []) v
+        restartFor RestartBaselines.RetainedBoxBaselines (ColdScan.InProgress([], RequestedRun.NoneConcluded)) v
 
     match outcome with
     | Error why -> test <@ why.Contains "already checked" @>
@@ -809,7 +809,7 @@ let ``flag on: with no outcome store, or a tree that cannot be read, there is no
             (fun _ -> failwith "no coverage may be adopted")
             (fun _ -> [])
             (fun _ _ _ _ -> Map.empty)
-            ColdScan.NotStarted
+            (ColdScan.NotStarted RequestedRun.NoneConcluded)
             (Some(ledgerOf v))
             "sha256:current"
 
