@@ -191,6 +191,14 @@ Decided by the maintainer 2026-11-12. It replaces the pre-push requirement above
 
 - **Land on the fast gate:** compile, plus fshw's filtered `check` on the exact tree being
   landed. No full `mise run ci` and no per-commit hosted Linux run before landing.
+- **Land by hand with `mise run land-main`**, on factory machine 2, from the workspace holding the
+  described work:
+  `HEAVY_GB=22 HEAVY_WORKSPACE="$PWD" heavy-run "land-main FSHW" -- mise run land-main`.
+  Do not merge main yourself first and then queue for the slot: main moves while you wait. Once it
+  holds the slot, the task merges main, stops on a conflict, and runs `land-check` on the merge. It
+  waits for a running factory merge queue check, which a push would make stale. It never pushes: push
+  the commit it names after `push now:`, at once, and only when it exits 0. Any other exit says
+  why not; exit 5 means the gate was green but it cannot tell whether a merge queue check is running.
 - **Post-land spot check:** the full `mise run ci` runs on `main` after landings, coalesced,
   one at a time.
 - **A red spot check stops landings** until it is bisected and fixed forward, or reverted,
