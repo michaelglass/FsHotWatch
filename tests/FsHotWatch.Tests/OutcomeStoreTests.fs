@@ -7,6 +7,8 @@ module FsHotWatch.Tests.OutcomeStoreTests
 
 open System
 open System.IO
+open System.Threading
+open System.Threading.Tasks
 open Xunit
 open Swensen.Unquote
 open FsHotWatch
@@ -756,7 +758,7 @@ let ``gc if due runs the first time and records when it ran`` () =
 
         match store.GcIfDue(t0.AddDays 15.0, Set.empty, TimeSpan.FromHours 6.0) with
         | GcRun.Ran evicted -> test <@ evicted = [ old.Value ] @>
-        | GcRun.NotDue lastRanAt -> failwith $"expected a GC, got not due (last ran %O{lastRanAt})")
+        | other -> failwith $"expected a GC, got %A{other}")
 
 [<Fact>]
 let ``gc if due within the interval does not run and evicts nothing`` () =
@@ -768,7 +770,7 @@ let ``gc if due within the interval does not run and evicts nothing`` () =
 
         match store.GcIfDue(now.AddHours 5.0, Set.empty, TimeSpan.FromHours 6.0) with
         | GcRun.NotDue lastRanAt -> test <@ lastRanAt = now @>
-        | GcRun.Ran evicted -> failwith $"expected not due, but a GC ran and evicted %d{evicted.Length}"
+        | other -> failwith $"expected not due, got %A{other}"
 
         test <@ store.Lookup old <> None @>)
 
@@ -782,7 +784,7 @@ let ``gc if due runs again once the interval has passed`` () =
 
         match store.GcIfDue(now.AddHours 6.0, Set.empty, TimeSpan.FromHours 6.0) with
         | GcRun.Ran evicted -> test <@ evicted = [ old.Value ] @>
-        | GcRun.NotDue lastRanAt -> failwith $"expected a GC, got not due (last ran %O{lastRanAt})")
+        | other -> failwith $"expected a GC, got %A{other}")
 
 [<Fact>]
 let ``an unreadable gc stamp counts as never having run`` () =
@@ -792,7 +794,156 @@ let ``an unreadable gc stamp counts as never having run`` () =
 
         match store.GcIfDue(t0, Set.empty, TimeSpan.FromHours 6.0) with
         | GcRun.Ran _ -> ()
-        | GcRun.NotDue lastRanAt -> failwith $"expected a GC, got not due (last ran %O{lastRanAt})")
+        | other -> failwith $"expected a GC, got %A{other}")
+
+// --- FSHW-180: a GC runs beside the runs that file into the store ---
+
+/// A store over `dir` that calls `onLog` with each line it logs, on the thread that logs it: the
+/// tests below act in the middle of a GC from there.
+let private storeLogging (dir: string) (onLog: string -> unit) = withBudget dir 1_000_000_000L onLog
+
+[<Fact>]
+let ``a record filed under a key after gc read it is not evicted, and nothing under the key is`` () =
+    withTempDir "outcomes-beside" (fun dir ->
+        let filer = storeLogging dir ignore
+        let first = keyFor "sha256:first"
+        let second = keyFor "sha256:second"
+        filer.Record(recordOf first Outcome.Pass t0) |> ignore
+        filer.Record(recordOf second Outcome.Pass (t0.AddMinutes 1.0)) |> ignore
+        let now = t0.AddDays 15.0
+
+        // Both keys are expired and `first` is evicted first. Its directory refuses the deletion,
+        // which GC logs: by then it has read `second`, and has yet to evict it.
+        let filed = ref false
+
+        let store =
+            storeLogging dir (fun line ->
+                if line.Contains "could not evict" then
+                    filed.Value <- filer.Record(recordOf second Outcome.Fail now))
+
+        let firstDir = filer.DirectoryOf first
+        let writable = File.GetUnixFileMode firstDir
+        File.SetUnixFileMode(firstDir, UnixFileMode.UserRead ||| UnixFileMode.UserExecute)
+
+        let evicted =
+            try
+                store.Gc(now, Set.empty)
+            finally
+                File.SetUnixFileMode(firstDir, writable)
+
+        test <@ filed.Value && List.isEmpty evicted @>
+        test <@ filer.History second |> List.map _.Outcome = [ Outcome.Pass; Outcome.Fail ] @>
+        // Nothing holds the key any more: the next GC takes it once it has expired.
+        let later = filer.Gc(now.AddDays 15.0, Set.empty)
+        test <@ later |> List.contains second.Value @>)
+
+[<Fact>]
+let ``a key whose record is replaced while gc reads it is not taken for an unreadable one`` () =
+    withTempDir "outcomes-beside" (fun dir ->
+        let filer = storeLogging dir ignore
+        let key = keyFor "sha256:t1"
+        let now = t0.AddDays 15.0
+        filer.Record(recordOf key Outcome.Pass t0) |> ignore
+        let old = recordFiles dir |> List.exactlyOne
+
+        let store =
+            storeLogging dir (fun line ->
+                if line.Contains "could not be read" then
+                    filer.Supersede(recordOf key Outcome.Pass now, None) |> ignore)
+
+        File.SetUnixFileMode(old, UnixFileMode.None)
+        test <@ List.isEmpty (store.Gc(now, Set.empty)) @>
+        test <@ not (File.Exists old) @>
+        test <@ filer.Lookup key |> Option.map _.RecordedAt = Some now @>)
+
+/// The write and the eviction race for the key's directory here, in no fixed order: whichever wins,
+/// a record the store says it filed is there afterwards.
+[<Fact>]
+let ``a record filed while gc evicts its key is there afterwards`` () =
+    withTempDir "outcomes-beside" (fun dir ->
+        let store = storeLogging dir ignore
+        let now = t0.AddDays 15.0
+
+        for i in 1..200 do
+            let key = keyFor $"sha256:t%d{i}"
+            store.Record(recordOf key Outcome.Pass t0) |> ignore
+            use together = new Barrier(2)
+
+            let collection =
+                Task.Factory.StartNew(
+                    (fun () ->
+                        together.SignalAndWait()
+                        store.Gc(now, Set.empty) |> ignore),
+                    TaskCreationOptions.LongRunning
+                )
+
+            together.SignalAndWait()
+            let filed = store.Record(recordOf key Outcome.Fail now)
+            collection.Wait()
+            test <@ filed && store.Lookup key |> Option.map _.Outcome = Some Outcome.Fail @>)
+
+[<Fact>]
+let ``one process runs one gc of a store at a time, and stamps it only once it is done`` () =
+    withTempDir "outcomes-beside" (fun dir ->
+        use reached = new ManualResetEventSlim(false)
+        use release = new ManualResetEventSlim(false)
+        let interval = TimeSpan.FromHours 6.0
+        let now = t0.AddDays 15.0
+        let old = keyFor "sha256:old"
+        let stamp = Path.Combine(dir, GcStampFile)
+
+        let store =
+            storeLogging dir (fun line ->
+                if line.Contains "gc evicted" then
+                    reached.Set()
+                    release.Wait())
+
+        store.Record(recordOf old Outcome.Pass t0) |> ignore
+
+        let collection =
+            Task.Factory.StartNew((fun () -> store.GcIfDue(now, Set.empty, interval)), TaskCreationOptions.LongRunning)
+
+        try
+            Assert.True(reached.Wait HangWait, "positive control: the gc is under way")
+            test <@ not (File.Exists stamp) @>
+            // Another checkout's store of the same root, as a repository host opens one.
+            test <@ (storeLogging dir ignore).GcIfDue(now, Set.empty, interval) = GcRun.AlreadyRunning @>
+        finally
+            release.Set()
+
+        test <@ collection.Result = GcRun.Ran [ old.Value ] @>
+        test <@ File.Exists stamp @>
+        test <@ store.GcIfDue(now, Set.empty, interval) = GcRun.NotDue now @>)
+
+[<Fact>]
+let ``a gc that is cut off leaves no stamp, so the next run asks again`` () =
+    withTempDir "outcomes-beside" (fun dir ->
+        let interval = TimeSpan.FromHours 6.0
+        let now = t0.AddDays 15.0
+
+        let cutOff =
+            storeLogging dir (fun line ->
+                if line.Contains "gc evicted" then
+                    invalidOp "cut off")
+
+        cutOff.Record(recordOf (keyFor "sha256:old") Outcome.Pass t0) |> ignore
+
+        raises<InvalidOperationException> <@ cutOff.GcIfDue(now, Set.empty, interval) @>
+        test <@ not (File.Exists(Path.Combine(dir, GcStampFile))) @>
+        test <@ (storeLogging dir ignore).GcIfDue(now, Set.empty, interval) = GcRun.Ran [] @>)
+
+[<Fact>]
+let ``a store wired beside its runs collects on a background thread, which a stopping daemon does not wait for`` () =
+    withStore 1_000_000L (fun _ _ store ->
+        let seen = TaskCompletionSource<int * bool>()
+
+        (Wired.diskBeside store ignore)
+            .RunCollection(fun () ->
+                seen.SetResult(Environment.CurrentManagedThreadId, Thread.CurrentThread.IsBackground))
+
+        Assert.True(seen.Task.Wait HangWait, "the collection ran")
+        let thread, isBackground = seen.Task.Result
+        test <@ thread <> Environment.CurrentManagedThreadId && isBackground @>)
 
 // AUTOMATION-1744: a test run's per-test rows are filed beside its record, under its key, so they
 // live and die with it under the store's own TTL and byte budget.
