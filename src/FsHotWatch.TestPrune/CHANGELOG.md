@@ -10,6 +10,9 @@
   (halfway through a wait shorter than a minute), and logs the traces it gave up as not recorded.
 - fix: the stale refusal over an assembly that a stopped daemon may have left incomplete says so, in place of a compile
   time (FSHW-172).
+- fix: the nightly shadow of the references key no longer counts a file compiled into several projects as a differing
+  test-prune analysis when the impact index holds the analysis of another of its projects (FSHW-162). The daemon's log
+  now names the files that do differ.
 - perf: storing the traces of a run whose tests already have traces no longer reads the same scopes again for every
   test, which held a full check's verdict for 7 to 8 minutes (FSHW-182). The log now says where the time of each
   project's trace storage went: `traces: <project> ingestion steps: join …s, previous traces …s, record …s, collect

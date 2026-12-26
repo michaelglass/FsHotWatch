@@ -255,6 +255,20 @@ let ``a result is emitted as its own check returns, not when its project's round
     test <@ emitted |> Seq.forall id @>
 
 [<Fact(Timeout = 20000)>]
+let ``a failed publication is raised as it was thrown, not wrapped`` () =
+    // Both callers start again on the exception's own type (FSHW-173).
+    let emit (_: string) : Async<unit> =
+        async { return raise (ModelSupersededException 1L) }
+
+    let check (key: string) (_: AbsFilePath) = async { return Some key }
+
+    Assert.Throws<ModelSupersededException>(fun () ->
+        runDependentChecks 0 4 check emit [ node "A" [] [ "a" ] ]
+        |> Async.RunSynchronously
+        |> ignore)
+    |> ignore
+
+[<Fact(Timeout = 20000)>]
 let ``a check that finishes after its run was cancelled and has returned is harmless`` () =
     // GitHub CI run 40782595728: the run returned on its caller's cancellation, and a
     // check still in flight then finished. Its cancellation continuation cancelled the

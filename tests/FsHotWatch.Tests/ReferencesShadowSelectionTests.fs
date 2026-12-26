@@ -7,6 +7,7 @@ open System.IO
 open Xunit
 open Swensen.Unquote
 open FsHotWatch
+open FsHotWatch.Events
 open FsHotWatch.ReferencesShadowReport
 open FsHotWatch.ReferencesShadowJson
 open FsHotWatch.TestPrune
@@ -83,6 +84,9 @@ let private fixture (dir: string) (stale: AnalysisResult option) =
 
     root, db, dbPath, (store :> OutcomeRecords.IOutcomeStore)
 
+/// The host's project graph, naming `projects` for every file.
+let private projectsOf (projects: string list) (_file: string) = projects
+
 /// The premise held: sealed at the tree on disk, nothing pending (`IndexAtRun`).
 let private atRun =
     match IndexAtRun.ofSeal (Some "tree") (Some "tree") 0 with
@@ -100,7 +104,7 @@ let private row (test: string) (watermark: TestOutcome) (nightly: TestOutcome) :
 let ``a reused analysis that drops an edge puts T in S but not S-prime, on a copy that is deleted`` () =
     withTempDir "refshadow-selection" (fun dir ->
         let root, db, dbPath, store = fixture dir (Some(testsAnalysis false))
-        let reused = reusedAnalysisOf store root (db.GetFileKeys()) servable
+        let reused = reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) servable
 
         test
             <@
@@ -149,13 +153,14 @@ let ``a reused analysis that drops an edge puts T in S but not S-prime, on a cop
 let ``no differing analysis copies nothing, and an unreadable one is unverifiable`` () =
     withTempDir "refshadow-selection-none" (fun dir ->
         let root, db, dbPath, store = fixture dir None
-        let reused = reusedAnalysisOf store root (db.GetFileKeys()) servable
+        let reused = reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) servable
         test <@ reused = ReusedAnalysis.Unverifiable @>
 
         let undescribed =
             reusedAnalysisOf
                 store
                 root
+                (projectsOf [])
                 (db.GetFileKeys())
                 { servable with
                     UsedSignatures = UsedSignaturesKey.Undescribed }
@@ -166,6 +171,7 @@ let ``no differing analysis copies nothing, and an unreadable one is unverifiabl
             reusedAnalysisOf
                 store
                 root
+                (projectsOf [])
                 (Map.ofList [ "tests/Tests.fs", IndexedAnalysis.identity testsSource "reused-fcs" "reused-used" ])
                 servable
 
@@ -217,7 +223,8 @@ let ``a stale analysis changing which symbols count as changed changes S-prime``
                 File = "src/Lib.fs"
                 Project = "src/Lib.fsproj" }
 
-        let reused = reusedAnalysisOf store root (db.GetFileKeys()) libServable
+        let reused =
+            reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) libServable
 
         test
             <@
@@ -321,6 +328,7 @@ let ``with a third version in the index the attributable set is a superset of th
             reusedAnalysisOf
                 store
                 root
+                (projectsOf [])
                 (db.GetFileKeys())
                 { servable with
                     File = "src/Lib.fs"
@@ -365,22 +373,140 @@ let ``the same record under another identity is the same analysis, and an uninde
             (testsAnalysis true)
         |> ignore
 
-        test <@ reusedAnalysisOf store root (db.GetFileKeys()) servable = ReusedAnalysis.Same @>
+        test <@ reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) servable = ReusedAnalysis.Same @>
 
         test
             <@
-                match reusedAnalysisOf store root Map.empty servable with
+                match reusedAnalysisOf store root (projectsOf []) Map.empty servable with
                 | ReusedAnalysis.Differs(file, _) -> file = "tests/Tests.fs"
                 | ReusedAnalysis.Same
                 | ReusedAnalysis.Unverifiable -> false
             @>)
+
+/// `fixture` for a linked file, compiled by `Tests` and by `Linked`: the index holds the analysis
+/// made under `Linked` (`indexed`), while the scan named the file by `Tests`. A check's identity
+/// names its project's assembly, so the two projects never share one.
+let private linkedFixture (dir: string) (stale: AnalysisResult) (indexed: AnalysisResult) =
+    let root, db, dbPath, store = fixture dir (Some stale)
+
+    AnalysisRecords.file
+        store
+        root
+        "tests/Tests.fs"
+        (AnalysisRecords.keyOf "fresh-identity" "tests/Tests.fs" "Linked")
+        indexed
+    |> ignore
+
+    root, db, dbPath, store
+
+/// `analysis` as another project compiling the file makes it: its tests are that project's.
+let private madeUnder (project: string) (analysis: AnalysisResult) =
+    { analysis with
+        TestMethods = analysis.TestMethods |> List.map (fun t -> { t with TestProject = project }) }
+
+/// `root/Down.fs` checked in `project`, which compiles it after `Up.fs`, and its analysis.
+let private checkedIn (root: string) (project: string) : FileCheckResult * AnalysisResult =
+    let result, _ =
+        checkDownstream
+            root
+            EarlierFile
+            "module Up\ntype FactAttribute() =\n    inherit System.Attribute()\nlet make () = 1\n"
+            "module Down\nopen Up\n[<Fact>]\nlet makes () = make () = 1\n"
+
+    let options =
+        { result.ProjectOptions with
+            ProjectFileName = Path.Combine(root, project + ".fsproj")
+            OtherOptions = Array.append [| $"-o:%s{project}.dll" |] result.ProjectOptions.OtherOptions }
+
+    let file = AbsFilePath.value result.File
+
+    let parse, answer =
+        daemonChecker.Value.ParseAndCheckFileInProject(
+            file,
+            0,
+            FSharp.Compiler.Text.SourceText.ofString result.Source,
+            options
+        )
+        |> Async.RunSynchronously
+
+    match answer with
+    | FSharp.Compiler.CodeAnalysis.FSharpCheckFileAnswer.Aborted -> failwith "check aborted"
+    | FSharp.Compiler.CodeAnalysis.FSharpCheckFileAnswer.Succeeded check ->
+        test <@ Array.isEmpty check.Diagnostics @>
+
+        match analyzeSourceFromResults file result.Source parse check project with
+        | Error reason -> failwith $"analysis failed: %s{reason}"
+        | Ok analysis ->
+            { result with
+                ProjectOptions = options
+                CheckResults = FullCheck(parse, check) },
+            analysis
+
+/// FSHW-162, on the real compiler: one file, unchanged, compiled into two projects. Its identity
+/// differs per project and the index keeps the last one written, `Linked`'s, while the scan names
+/// the file by `App`. This run's analysis was then looked up under `App`, found nowhere, and
+/// counted as differing.
+[<Fact(Timeout = 120000)>]
+let ``an unchanged file compiled into two projects does not differ, whichever the index holds`` () =
+    withTempDir "refshadow-selection-linked" (fun root ->
+        let store = OutcomeRecords.InMemoryOutcomeStore()
+
+        let filed project =
+            let result, analysis = checkedIn root project
+            let identity = (IndexedAnalysis.identityOf root result).Value
+
+            AnalysisRecords.file store root "Down.fs" (AnalysisRecords.keyFor root result).Value analysis
+            |> ignore
+
+            result, identity, analysis
+
+        let app, appIdentity, appAnalysis = filed "App"
+        let _, linkedIdentity, linkedAnalysis = filed "Linked"
+        test <@ appIdentity <> linkedIdentity @>
+        test <@ not appAnalysis.TestMethods.IsEmpty && appAnalysis <> linkedAnalysis @>
+
+        let servable: ServableFile =
+            { File = "Down.fs"
+              Project = "App.fsproj"
+              FcsSignature = CheckCache.fcsCheckSignature app
+              UsedSignatures =
+                CacheInputs.usedSignaturesHash (Some root) app.ProjectOptions app.CheckResults
+                |> Option.get
+                |> UsedSignaturesKey.Described }
+
+        for indexed in [ appIdentity; linkedIdentity ] do
+            let reused =
+                reusedAnalysisOf
+                    store
+                    root
+                    (projectsOf [ "App"; "Linked" ])
+                    (Map.ofList [ "Down.fs", indexed ])
+                    servable
+
+            test <@ reused = ReusedAnalysis.Same @>)
+
+/// A stale analysis of a linked file still differs, and S′ is computed with its tests named by the
+/// project the index holds them under.
+[<Fact>]
+let ``a stale analysis of a linked file still differs, under the indexed project`` () =
+    withTempDir "refshadow-selection-linked-stale" (fun dir ->
+        let root, db, _, store =
+            linkedFixture dir (testsAnalysis false) (testsAnalysis true |> madeUnder "Linked")
+
+        let reused =
+            reusedAnalysisOf store root (projectsOf [ "Tests"; "Linked" ]) (db.GetFileKeys()) servable
+
+        let expected =
+            ReusedAnalysis.Differs("tests/Tests.fs", testsAnalysis false |> madeUnder "Linked")
+
+        test <@ reused = expected @>)
 
 /// Nothing changed since the watermark selects nothing, under either analysis.
 [<Fact>]
 let ``an empty C selects nothing in S or S-prime`` () =
     withTempDir "refshadow-selection-empty" (fun dir ->
         let root, db, dbPath, store = fixture dir (Some(testsAnalysis false))
-        let reused = reusedAnalysisOf store root (db.GetFileKeys()) servable
+        let reused = reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) servable
 
         let selections =
             selections atRun db dbPath (Path.Combine(dir, "copy")) [] [ reused ]
@@ -404,7 +530,7 @@ let ``computing S-prime leaves the index the gate selects from exactly as it was
             |> List.sortBy (fun d -> d.FromSymbol, d.ToSymbol)
 
         let before = gate ()
-        let reused = reusedAnalysisOf store root (db.GetFileKeys()) servable
+        let reused = reusedAnalysisOf store root (projectsOf []) (db.GetFileKeys()) servable
 
         let shadow =
             selections atRun db dbPath (Path.Combine(dir, "copy")) changed [ reused ]
