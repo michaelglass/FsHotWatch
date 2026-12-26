@@ -4,8 +4,8 @@
 /// `additive-model:` line. It changes nothing: the refusal and the whole-project runs stay
 /// exactly as they are, and the land shadow reads the line from the daemon log.
 ///
-/// The baseline is the retained box tree a box restart would diff from (`BoxBaseline.choose`,
-/// the tree whose manifest differs least from the working files), read whether or not
+/// The baseline is the retained box tree nearest the working files (`BoxBaseline.nearest`; a box
+/// restart takes a farther one when it vouches for more projects), read whether or not
 /// `tests.restartFromBoxBaseline` is on:
 ///   * BEFORE: T's compile model, filed with its `test-baseline` record (`CompileModel`);
 ///   * AFTER: each project's shape under the current model (`ObservedShapes`);
@@ -111,7 +111,7 @@ let observe (env: Env) : Outcome =
     | None, _ -> Outcome.NotJudged NotJudged.NoStore
     | Some _, None -> Outcome.NotJudged NotJudged.NoTree
     | Some store, Some current ->
-        match BoxBaseline.choose (BoxBaseline.retained store) current with
+        match BoxBaseline.nearest store env.Root current with
         | None -> Outcome.NotJudged NotJudged.NoRetainedBaseline
         | Some(record, _) when record.CompileModel.IsEmpty -> Outcome.NotJudged(NotJudged.NoCompileModelAtT record.Tree)
         | Some(record, _) ->

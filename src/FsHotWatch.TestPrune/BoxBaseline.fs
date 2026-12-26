@@ -6,10 +6,12 @@
 /// that passed a tree T in full filed T's `test-baseline` record, pinning the analysis record
 /// of every analysable file (step 1), and GC keeps those of the newest `RetainedTrees`. So:
 ///
-///   1. CHOOSE, among those retained trees, the T whose manifest differs least from the working
-///      files (`distance`, `choose`). Trees are content identities: any green T is sound, and
-///      the choice only decides how much the diff T to T' selects. VCS ancestry plays no part.
-///   2. RESOLVE every analysable file of T (`BaselineRebuild.resolve`), or there is no baseline.
+///   1. CHOOSE, among those retained trees, the T whose pass vouches for the most projects now
+///      (`judge`), and of those the one whose manifest differs least from the working files
+///      (`distance`, FSHW-205). Trees are content identities: any green T is sound, and the
+///      choice only decides how much runs. VCS ancestry plays no part.
+///   2. RESOLVE every analysable file of T (`BaselineRebuild.resolveWith`), or pass T over for
+///      the next best. With none left there is no baseline.
 ///   3. REBUILD the index at T: each resolved analysis written exactly as the cold scan writes a
 ///      live one (`FileCheckedHandler.indexedAnalysisOf`, `IndexMaintenance.writeAnalyses`), in
 ///      one transaction, with the `file_keys` identities T's manifest names; then SEAL it at T.
@@ -33,11 +35,28 @@ open FsHotWatch.TestPrune.PluginState
 /// difference only with one of these.
 let private sourceExtensions = set [ ".fs"; ".fsi"; ".fsx" ]
 
+/// Whether git ignores a repo-relative path under `root`, by the `.gitignore` files there.
+let private gitIgnores (root: string) : string -> bool =
+    let ignores = PathFilter.GitIgnores root
+
+    fun path ->
+        let absolute = Path.GetFullPath(Path.Combine(root, path))
+
+        ignores.IsIgnored(absolute, false)
+        || ignores.IsUnderIgnored(Path.GetDirectoryName absolute)
+
 /// How far `record`'s manifest is from the working files `current` (path, content hash, as the
 /// receipt tree hashes them): every manifest path whose hash differs or that the working files
-/// lack, and every working file the manifest lacks. A path is a source when T analysed it, or,
-/// absent from T, when it is an F# source; every other difference is non-source.
-let distance (record: TestBaseline.CheckoutRecord) (current: (string * string) list) : BoxDistance =
+/// lack, and every working file the manifest lacks, but for the paths `ignored` by git. Those
+/// are generated (a build in T's checkout left them, a fresh one has none yet), so they say
+/// nothing of how near two trees are, and 188 of them drowned the real differences (FSHW-205).
+/// A path is a source when T analysed it, or, absent from T, when it is an F# source; every
+/// other difference is non-source.
+let distance
+    (ignored: string -> bool)
+    (record: TestBaseline.CheckoutRecord)
+    (current: (string * string) list)
+    : BoxDistance =
     let working = Map.ofList current
     let manifest = Map.ofList record.Entries
 
@@ -48,6 +67,7 @@ let distance (record: TestBaseline.CheckoutRecord) (current: (string * string) l
         @ (current
            |> List.filter (fun (path, _) -> not (manifest.ContainsKey path))
            |> List.map fst)
+        |> List.filter (ignored >> not)
 
     let isSource (path: string) =
         record.Analyses.ContainsKey path
@@ -57,29 +77,53 @@ let distance (record: TestBaseline.CheckoutRecord) (current: (string * string) l
     { Differing = differing.Length
       NonSource = differing |> List.filter (isSource >> not) |> List.length }
 
-/// The baselines a restart may rebuild from: the newest `TestBaseline.RetainedTrees` index
-/// entries whose record still reads as a pass from this analyser build and whose manifest
-/// hashes to its tree, newest first. READ-ONLY.
-let retained (store: OutcomeRecords.IOutcomeStore) : TestBaseline.CheckoutRecord list =
-    TestBaseline.readIndex store
-    |> List.truncate TestBaseline.RetainedTrees
-    |> List.choose (fun entry ->
-        match TestBaseline.checkoutRecordFor store entry.Tree with
-        | Ok record when TreeHash.hashEntries record.Entries = record.Tree -> Some record
-        | Ok _
-        | Error _ -> None)
+/// The retained baselines (`TestBaseline.readRetained`), newest first: each tree with its
+/// record, when that reads as a pass from this analyser build and its manifest hashes to its
+/// tree, or why not. READ-ONLY.
+let private readings
+    (store: OutcomeRecords.IOutcomeStore)
+    : (string * Result<TestBaseline.CheckoutRecord, string>) list =
+    TestBaseline.readRetained store
+    |> List.map (fun (tree, reading) ->
+        tree,
+        reading
+        |> Result.bind (fun record ->
+            if TreeHash.hashEntries record.Entries = record.Tree then
+                Ok record
+            else
+                Error "its manifest does not hash to its tree"))
 
-/// Of `records` (newest first), the one whose manifest differs least from `current`: fewest
-/// non-source differences, then fewest differences, then the newest.
+let private readable (readings: (string * Result<TestBaseline.CheckoutRecord, string>) list) =
+    readings |> List.choose (snd >> Result.toOption)
+
+/// The baselines a restart may rebuild from, newest first (`readings`). READ-ONLY.
+let retained (store: OutcomeRecords.IOutcomeStore) : TestBaseline.CheckoutRecord list = readings store |> readable
+
+/// `records` (newest first), nearest to `current` first: fewest non-source differences, then
+/// fewest differences, then the newest.
+let private nearestFirst
+    (ignored: string -> bool)
+    (records: TestBaseline.CheckoutRecord list)
+    (current: ReceiptTree)
+    : (TestBaseline.CheckoutRecord * BoxDistance) list =
+    records
+    |> List.map (fun record -> record, distance ignored record current.Entries)
+    // A stable sort: of two as near, the newer stays first.
+    |> List.sortBy (fun (_, d) -> d.NonSource, d.Differing)
+
+/// Of `records` (newest first), the one nearest `current`, by its files alone: what a reader
+/// with no projects to judge (`predict`, `AdditiveShadow`) takes for the one a restart rebuilds
+/// from. `rebuild` also asks what each vouches for.
 let choose
+    (ignored: string -> bool)
     (records: TestBaseline.CheckoutRecord list)
     (current: ReceiptTree)
     : (TestBaseline.CheckoutRecord * BoxDistance) option =
-    records
-    |> List.mapi (fun newestFirst record -> newestFirst, record, distance record current.Entries)
-    |> List.sortBy (fun (newestFirst, _, d) -> d.NonSource, d.Differing, newestFirst)
-    |> List.tryHead
-    |> Option.map (fun (_, record, d) -> record, d)
+    nearestFirst ignored records current |> List.tryHead
+
+/// `choose` among the baselines `store` retains, for the checkout at `root`.
+let nearest (store: OutcomeRecords.IOutcomeStore) (root: string) (current: ReceiptTree) =
+    choose (gitIgnores root) (retained store) current
 
 /// The K_P labels that digest only the verdict tree's file contents: the files under the
 /// closure's project directories, under no project, and under other projects. A move in any
@@ -200,8 +244,8 @@ let judge
     (store: OutcomeRecords.IOutcomeStore)
     (currentInputs: Map<string, Result<TestEvidenceKey.Inputs, string>>)
     (compileInputs: Map<string, string * string>)
-    (record: TestBaseline.CheckoutRecord)
     (current: ReceiptTree)
+    (record: TestBaseline.CheckoutRecord)
     : Map<string, BoxProject> =
     let covered = covers record current
 
@@ -230,13 +274,14 @@ let private ledgerOf (record: TestBaseline.CheckoutRecord) : Result<FullSuiteBas
     | false, _ -> Error $"T's baseline names run %s{record.RunId}, which is not a run id"
 
 /// What T's full pass vouches for per project, judged over the current model with the
-/// evidence wiring and outcome store (`judge`, as `PluginSteps.boxJudgeIn` wires it).
+/// evidence wiring and outcome store (`judge`, as `PluginSteps.boxJudgeIn` wires it). Given the
+/// working tree it reads the projects' inputs, once; the judge it answers with is then asked
+/// about each retained baseline.
 type Judge =
     TestEvidenceRun.Wiring
         -> OutcomeRecords.IOutcomeStore
-        -> TestBaseline.CheckoutRecord
         -> ReceiptTree
-        -> Map<string, BoxProject>
+        -> (TestBaseline.CheckoutRecord -> Map<string, BoxProject>)
 
 /// What a rebuild reads and writes.
 type RebuildEnv =
@@ -255,9 +300,9 @@ type RebuildEnv =
         /// Give the index other checkouts' complete runtime-coverage baselines, per project
         /// (`Database.AdoptRuntimeCoverage`), or throw having adopted none.
         AdoptCoverage: Map<string, RuntimeCoverageBaseline> -> unit
-        /// What T's full pass vouches for per project now (`judge` over the current model and
-        /// the working tree T is diffed to).
-        Judge: TestBaseline.CheckoutRecord -> ReceiptTree -> Map<string, BoxProject>
+        /// What a baseline's full pass vouches for per project now (`judge` over the current
+        /// model and the working tree it is diffed to). Applied to the tree once (`Judge`).
+        Judge: ReceiptTree -> (TestBaseline.CheckoutRecord -> Map<string, BoxProject>)
         Log: string -> unit
     }
 
@@ -302,6 +347,14 @@ let private writeAndSeal
         else
             Error $"the index was rebuilt at %s{record.Tree} but its seal could not be written")
 
+/// The projects among `projects` a baseline's pass vouches for.
+let private vouchedFor (projects: Map<string, BoxProject>) : Map<string, BoxProject> =
+    projects
+    |> Map.filter (fun _ project ->
+        match project with
+        | BoxProject.Vouched _ -> true
+        | BoxProject.Refused _ -> false)
+
 /// Adopt T's runtime coverage for every project T's pass vouches for, and log which got it.
 /// A refused project runs whole, and that run measures its coverage again, so it takes none.
 /// A write that fails leaves the index without it: those projects widen, as they would with
@@ -311,12 +364,7 @@ let private adoptCoverage
     (record: TestBaseline.CheckoutRecord)
     (projects: Map<string, BoxProject>)
     : unit =
-    let vouched =
-        projects
-        |> Map.filter (fun _ project ->
-            match project with
-            | BoxProject.Vouched _ -> true
-            | BoxProject.Refused _ -> false)
+    let vouched = vouchedFor projects
 
     let adopted =
         record.RuntimeCoverage
@@ -337,19 +385,53 @@ let private adoptCoverage
         env.Log
             $"box-baseline: runtime coverage of tree %s{record.Tree} not adopted: %s{ex.GetType().Name}: %s{ex.Message}"
 
-/// The retained tree closest to `current`, unless it IS `current`; or why none.
-let private candidate
-    (store: OutcomeRecords.IOutcomeStore)
+/// The baselines `records` a restart over `current` may rebuild from, nearest first; or why
+/// none: there is none, or one IS `current`.
+let private candidates
+    (root: string)
+    (records: TestBaseline.CheckoutRecord list)
     (current: ReceiptTree)
-    : Result<TestBaseline.CheckoutRecord * BoxDistance, string> =
-    match choose (retained store) current with
-    | None -> Error "no retained test-baseline reads as a pass of this analyser build"
-    | Some(record, _) when record.Tree = current.Identity ->
-        Error $"the tree has not moved from the retained baseline %s{record.Tree} (the skip on records answers it)"
-    | Some chosen -> Ok chosen
+    : Result<(TestBaseline.CheckoutRecord * BoxDistance) list, string> =
+    if List.isEmpty records then
+        Error "no retained test-baseline reads as a pass of this analyser build"
+    elif records |> List.exists (fun record -> record.Tree = current.Identity) then
+        Error $"the tree has not moved from the retained baseline %s{current.Identity} (the skip on records answers it)"
+    else
+        Ok(nearestFirst (gitIgnores root) records current)
+
+/// The first of `ranked` that `resolve` answers, with its answer and, best first, the trees
+/// before it with why each did not resolve; or every one's reason. A baseline that does not
+/// resolve is passed over for the next, not the end of the restart.
+let private firstResolving
+    (resolve: TestBaseline.CheckoutRecord -> Result<'r, string>)
+    (ranked: (TestBaseline.CheckoutRecord * 'a) list)
+    : Result<TestBaseline.CheckoutRecord * 'a * 'r * (string * string) list, string> =
+    let rec go (missed: (string * string) list) (ranked: (TestBaseline.CheckoutRecord * 'a) list) =
+        match ranked with
+        | [] -> Error(missed |> List.rev |> List.map snd |> String.concat "; ")
+        | (record, facts) :: rest ->
+            match resolve record with
+            | Ok answer -> Ok(record, facts, answer, List.rev missed)
+            | Error why -> go ((record.Tree, why) :: missed) rest
+
+    go [] ranked
+
+/// Every analysis of a baseline's manifest, or the line naming its misses. One reader serves
+/// every baseline a restart tries: they pin nearly the same analyses, so each is read once and
+/// trying the next baseline costs only the analyses it does not share.
+let private resolver (store: OutcomeRecords.IOutcomeStore) (root: string) =
+    let read = ArtifactFreshness.OnceMemo<string, AnalysisResult option>()
+
+    let lookup (key: ActionKey.ActionKey) =
+        read.GetOrAdd(key.Value.Text, (fun _ -> AnalysisRecords.lookup store root key))
+
+    fun (projectsOf: string -> string list) (record: TestBaseline.CheckoutRecord) ->
+        BaselineRebuild.resolveWith lookup projectsOf record
+        |> Result.mapError (describeMisses record.Tree)
 
 /// The retained tree a restart over `current` would rebuild from, and how far it is; or why
-/// none. READ-ONLY: what `rebuild` chooses and resolves, without writing. A row resolves here
+/// none. READ-ONLY, and by the files alone: it judges no project, so where a farther tree
+/// vouches for more projects `rebuild` takes that one instead. A row resolves here
 /// through the project its record pinned; whether the restarted daemon's model still
 /// compiles the file there is the restart's own check.
 let predict
@@ -357,8 +439,9 @@ let predict
     (root: string)
     (current: ReceiptTree)
     : Result<TestBaseline.CheckoutRecord * BoxDistance, string> =
-    candidate store current
-    |> Result.bind (fun (record, chosenDistance) ->
+    let resolve = resolver store root
+
+    let resolveAsPinned (record: TestBaseline.CheckoutRecord) =
         let pinned =
             record.Analyses
             |> Map.toList
@@ -368,30 +451,100 @@ let predict
                 | TestBaseline.RowAnalysis.Unpinned _ -> None)
             |> Map.ofList
 
-        match
-            BaselineRebuild.resolve store root (fun path -> Map.tryFind path pinned |> Option.defaultValue []) record
-        with
-        | Error misses -> Error(describeMisses record.Tree misses)
-        | Ok _ -> Ok(record, chosenDistance))
+        resolve (fun path -> Map.tryFind path pinned |> Option.defaultValue []) record
 
-/// Rebuild this checkout's index at the retained tree closest to `current` and seal it there,
-/// returning the baseline the restart diffs from; or why there is none. Every refusal leaves
+    candidates root (retained store) current
+    |> Result.bind (firstResolving resolveAsPinned)
+    |> Result.map (fun (record, chosenDistance, _, _) -> record, chosenDistance)
+
+/// What one candidate offers a restart: how near it is, and what its pass vouches for now.
+type private Offer =
+    { Distance: BoxDistance
+      Projects: Map<string, BoxProject> }
+
+module private Offer =
+    let vouches (offer: Offer) = (vouchedFor offer.Projects).Count
+
+/// The one line naming the baseline chosen and every retained one passed over, with why: it
+/// did not read here, did not resolve, vouches for fewer projects, differs more, or is as near
+/// and older.
+let private describeChoice
+    (unread: (string * string) list)
+    (unresolved: (string * string) list)
+    (ranked: (TestBaseline.CheckoutRecord * Offer) list)
+    (record: TestBaseline.CheckoutRecord)
+    (chosen: Offer)
+    : string =
+    let vouches = Offer.vouches chosen
+    let missed = Map.ofList unresolved
+
+    let whyNot (tree: string) (offer: Offer) =
+        match Map.tryFind tree missed with
+        | Some why -> why
+        | None when Offer.vouches offer < vouches -> $"vouches for %d{Offer.vouches offer} project(s), not %d{vouches}"
+        | None when offer.Distance <> chosen.Distance ->
+            $"vouches for as many projects, but differs more: differing=%d{offer.Distance.Differing} non-source=%d{offer.Distance.NonSource}"
+        | None -> "as near, and older"
+
+    let passedOver =
+        (ranked
+         |> List.filter (fun (other, _) -> other.Tree <> record.Tree)
+         |> List.map (fun (other, offer) -> other.Tree, whyNot other.Tree offer))
+        @ unread
+
+    let named =
+        passedOver
+        |> List.map (fun (tree, why) -> $"%s{tree} (%s{why})")
+        |> String.concat "; "
+
+    $"box-baseline: chose tree %s{record.Tree} (vouches for %d{vouches} of %d{chosen.Projects.Count} project(s), "
+    + $"differing=%d{chosen.Distance.Differing} non-source=%d{chosen.Distance.NonSource}, git-ignored paths not counted); "
+    + $"passed over %d{passedOver.Length}: %s{named}"
+
+/// Rebuild this checkout's index at the retained tree that vouches for the most projects over
+/// `current` (of those the nearest, then the newest) and seal it there, returning the baseline
+/// the restart diffs from; or why there is none. Every refusal leaves
 /// the index not sealed at T: the seal it had before, or none.
 let rebuild (env: RebuildEnv) (current: ReceiptTree) : Result<BoxRebuilt, string> =
-    match candidate env.Store current with
-    | Error why -> Error why
-    | Ok(record, chosenDistance) ->
-        match ledgerOf record, BaselineRebuild.resolve env.Store env.Root env.ProjectsOf record with
-        | Error why, _ -> Error why
-        | Ok _, Error misses ->
-            let line = describeMisses record.Tree misses
-            env.Log line
-            Error line
-        | Ok ledger, Ok resolved ->
+    let readings = readings env.Store
+    let resolve = resolver env.Store env.Root
+
+    let usable (record: TestBaseline.CheckoutRecord) =
+        ledgerOf record
+        |> Result.bind (fun ledger ->
+            resolve env.ProjectsOf record
+            |> Result.map (fun resolved -> ledger, resolved)
+            |> Result.mapError (fun line ->
+                env.Log line
+                line))
+
+    candidates env.Root (readable readings) current
+    |> Result.bind (fun nearest ->
+        let judge = env.Judge current
+
+        let ranked =
+            nearest
+            |> List.map (fun (record, distance) ->
+                record,
+                { Distance = distance
+                  Projects = judge record })
+            // A stable sort: of those that vouch for as many projects, the nearest stays first.
+            |> List.sortByDescending (snd >> Offer.vouches)
+
+        firstResolving usable ranked
+        |> Result.bind (fun (record, offer, (ledger, resolved), unresolved) ->
+            let unread =
+                readings
+                |> List.choose (fun (tree, reading) ->
+                    match reading with
+                    | Ok _ -> None
+                    | Error why -> Some(tree, why))
+
+            env.Log(describeChoice unread unresolved ranked record offer)
+
             writeAndSeal env record resolved
             |> Result.map (fun () ->
-                let projects = env.Judge record current
-                adoptCoverage env record projects
+                adoptCoverage env record offer.Projects
 
                 { Baseline =
                     { Tree = record.Tree
@@ -400,9 +553,9 @@ let rebuild (env: RebuildEnv) (current: ReceiptTree) : Result<BoxRebuilt, string
                       Manifest =
                         { Identity = record.Tree
                           Entries = record.Entries } }
-                  Distance = chosenDistance
+                  Distance = offer.Distance
                   Ledger = ledger
-                  Projects = projects })
+                  Projects = offer.Projects })))
 
 /// `state` once it restarts from the box baseline `rebuilt` (AUTOMATION-1793 step 2b), as it
 /// would after an own full pass at T: T's pass becomes the ledger's full-suite baseline (the
