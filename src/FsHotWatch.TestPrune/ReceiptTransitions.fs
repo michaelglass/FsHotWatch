@@ -458,6 +458,57 @@ let internal describeCompletionEvidence
 
     $"Run %s{idOf runId} completed: launched under project model generation %s{ObservedModel.describe launchGeneration}, completed under %s{ObservedModel.describe currentGeneration}; receipt %s{receiptText}; model evidence: %s{evidenceText}"
 
+/// What is owed beside the verification debt: the files that could not be analysed and the
+/// reds that have not passed since.
+let internal openBesideDebt
+    (unanalyzable: Map<string, UnanalyzableFile>)
+    (failures: OutstandingFailure list)
+    : OpenObligation list =
+    let files =
+        unanalyzable
+        |> Map.toList
+        |> List.map (fun (_, file) -> OpenObligation.UnanalyzableFile file.RelPath)
+
+    let reds =
+        failures
+        |> List.map (fun failure ->
+            let test =
+                match failure.Class, failure.Method with
+                | Some testClass, Some testMethod -> $"%s{testClass}.%s{testMethod}"
+                | Some testClass, None -> testClass
+                | None, _ -> "whole project"
+
+            OpenObligation.Failure(test, failure.Project))
+
+    files @ reds
+
+/// The changed symbols and the runtime obligations `debt` holds. `coveredBy` answers which
+/// test projects a symbol is owed to.
+let internal openSelections (coveredBy: string -> Set<string>) (debt: VerificationDebt) : OpenObligation list =
+    let symbols =
+        debt.PendingQueue
+        |> Set.toList
+        |> List.map (fun symbol -> OpenObligation.Symbol(symbol, coveredBy symbol))
+
+    let runtime =
+        debt.RuntimeObligations
+        |> Map.toList
+        |> List.collect (fun (file, projects) ->
+            projects
+            |> Map.toList
+            |> List.map (fun (project, _) -> OpenObligation.Runtime(file, project)))
+
+    symbols @ runtime
+
+/// What only a whole-project or full-suite run can discharge.
+let internal openWholeRuns (debt: VerificationDebt) : OpenObligation list =
+    let notIngested =
+        debt.CoverageNotIngested
+        |> Map.toList
+        |> List.map OpenObligation.CoverageNotIngested
+
+    notIngested @ List.map OpenObligation.Recovery debt.UnknownDebt
+
 /// The warning for a completion that leaves the receipt and the model evidence naming
 /// different runs: `test-scope` would grade one run while the evidence the verdict looks
 /// it up by names another, and every check would refuse its green with "nothing vouches

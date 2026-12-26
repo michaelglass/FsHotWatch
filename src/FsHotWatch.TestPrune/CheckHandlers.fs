@@ -90,6 +90,58 @@ type internal BatchCheckedEnv =
         PublishRestartSelection: FullSuiteBaseline.Baseline option -> unit
     }
 
+/// Grade the standing receipt's evidence again at a seal that owes no run (FSHW-195).
+///
+/// A run that concludes while a scan is still checking files refuses for every symbol the
+/// scan has queued by then. The seal's flush can show that no test covers any of them, and
+/// then no run follows to replace that refusal. The evidence is graded only for the tree and
+/// model its run was earned on, and not while a dependency force-run is owed; what is still
+/// red or unanalyzable keeps refusing.
+let internal regradeStanding
+    (ctx: PluginCtx<TestPruneMsg>)
+    (modelGeneration: int64 option)
+    (state: TestPruneState)
+    : TestPruneState =
+    let sealedTree = state.SealedTree |> Option.map _.Identity
+
+    let standing =
+        state.EvidenceReceipt
+        |> Option.filter (fun receipt ->
+            state.InFlight.IsNone
+            && Set.isEmpty state.PendingForceRunProjects
+            && ReceiptInputTree.matches receipt.InputTreeHash sealedTree)
+        |> Option.bind (fun receipt ->
+            EarnedEvidence.retainedForRun
+                modelGeneration
+                (ObservedModel.inputs ctx.ProjectGraph)
+                receipt.RunId
+                state.Earned)
+
+    match standing with
+    | None -> state
+    | Some evidence ->
+        let regraded =
+            evidence
+            |> EarnedEvidence.withOpen (openBesideDebt state.UnanalyzableFiles state.OutstandingFailures)
+
+        if regraded.FailureReasons = evidence.FailureReasons then
+            state
+        else
+            let runId = evidence.RunId.ToString("N")
+
+            Logging.info
+                "test-prune"
+                $"The scan sealed owing no test: run %s{runId} no longer refuses for what was queued while it ran"
+
+            if List.isEmpty regraded.FailureReasons then
+                ctx.ReportStatus(
+                    PluginStatus.completedNow
+                        $"no further test needed: run %s{runId} passed, and no test covers what the scan found while it ran"
+                        TimeSpan.Zero
+                )
+
+            { state with Earned = Some regraded }
+
 /// A sealed batch of check results under the current model.
 let internal onBatchCheckedWith
     (env: BatchCheckedEnv)
@@ -211,7 +263,7 @@ let internal onBatchCheckedWith
                 if flushedState.AwaitingDiff.IsSome then
                     return launchHeld ctx flushedState "the check results it waited for are folded and owe nothing"
                 else
-                    return flushedState
+                    return regradeStanding ctx modelGeneration flushedState
             else
                 match testConfigs with
                 | Some configs when not configs.IsEmpty && onlyRetriesRed flushedState ->
@@ -244,8 +296,18 @@ let internal onBatchCheckedWith
                     let hasCachedResults = flushedState.HasBaselineInHand
                     let forceRunProjects = flushedState.PendingForceRunProjects
 
+                    // A check's run that concluded before this seal did not answer for what
+                    // the scan found since, so what is owed launches for that request.
+                    let requestedState =
+                        match batch.Trigger with
+                        | BootScan ->
+                            { flushedState with
+                                Mode = ColdScan.modeAtSeal flushedState.ColdScan flushedState.Mode }
+                        | InSessionBatch _ -> flushedState
+
                     let drainedState =
-                        { flushedState with
+                        { requestedState with
+                            OwedRunHeld = false
                             PendingForceRunProjects = Set.empty
                             AwaitingDiff = None }
 
@@ -278,7 +340,7 @@ let internal onBatchCheckedWith
                             "test-prune"
                             $"BatchChecked: %s{owedDescription flushedState.Debt} still outstanding while a run is in flight — queueing re-run"
 
-                        enqueueImpactRun ctx flushedState
+                        enqueueImpactRun ctx requestedState
 
                         return
                             { flushedState with

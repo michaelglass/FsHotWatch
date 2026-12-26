@@ -981,7 +981,7 @@ let ``an index probe during the boot scan waits for the scan's flush`` () =
 
     let scanning =
         { f.Handler.Init with
-            ColdScan = ColdScan.InProgress [] }
+            ColdScan = ColdScan.InProgress([], RequestedRun.NoneConcluded) }
 
     let held = update f scanning (Custom(IndexFoldProbe probe))
     test <@ not probe.Task.IsCompleted @>
@@ -997,7 +997,7 @@ let ``an in-session batch does not release a probe the boot scan owes`` () =
 
     let scanning =
         { f.Handler.Init with
-            ColdScan = ColdScan.InProgress [] }
+            ColdScan = ColdScan.InProgress([], RequestedRun.NoneConcluded) }
 
     let held = update f scanning (Custom(IndexFoldProbe probe))
     update f held (BatchChecked(batchOf (InSessionBatch []))) |> ignore
@@ -1018,8 +1018,23 @@ let ``an index probe after the boot scan answers at once`` () =
 [<Fact(Timeout = 30000)>]
 let ``the first checked file starts the cold scan, and a later one leaves it alone`` () =
     let probe = probeTask ()
-    test <@ ColdScan.onFileChecked ColdScan.NotStarted = ColdScan.InProgress [] @>
-    test <@ ColdScan.onFileChecked (ColdScan.InProgress [ probe ]) = ColdScan.InProgress [ probe ] @>
+
+    test
+        <@
+            ColdScan.onFileChecked (ColdScan.NotStarted RequestedRun.NoneConcluded) = ColdScan.InProgress(
+                [],
+                RequestedRun.NoneConcluded
+            )
+        @>
+
+    test
+        <@
+            ColdScan.onFileChecked (ColdScan.InProgress([ probe ], RequestedRun.NoneConcluded)) = ColdScan.InProgress(
+                [ probe ],
+                RequestedRun.NoneConcluded
+            )
+        @>
+
     test <@ ColdScan.onFileChecked ColdScan.Flushed = ColdScan.Flushed @>
 
 [<Fact(Timeout = 30000)>]
@@ -1031,4 +1046,4 @@ let ``a file checked through the fold starts the cold scan`` () =
             ModelGeneration = Some 1L }
 
     let scanned = update f f.Handler.Init (FileChecked result)
-    test <@ scanned.ColdScan = ColdScan.InProgress [] @>
+    test <@ scanned.ColdScan = ColdScan.InProgress([], RequestedRun.NoneConcluded) @>

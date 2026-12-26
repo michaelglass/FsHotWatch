@@ -4958,7 +4958,7 @@ let ``the completion line names both generations, the graded run and the evidenc
             None
             Map.empty
             (Set.ofList (if refusing then [ "ProjA"; "ProjB" ] else [ "ProjA" ]))
-            0
+            []
             None
             completion
 
@@ -5388,7 +5388,8 @@ let ``a quiet completion that keeps a narrower receipt while an obligation is ow
                 evidence
                 |> Option.exists (fun held ->
                     held.FailureReasons
-                    |> List.contains "1 verification obligation(s) remain pending")
+                    |> List.contains
+                        "1 verification obligation(s) remain pending: recovery 1 [a ledger could not be read (fixture)]")
             @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]

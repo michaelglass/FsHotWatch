@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: on a cold daemon with `tests.runOn: "request"`, tests owed to files the scan checked after the requested run
+  had started now run before `check` answers. When that run finished before the scan did, they were held, and the check was
+  refused with "N verification obligation(s) remain pending", exit 2, though every test had passed (FSHW-195).
+- fix: a passed run is no longer refused for symbols queued while it ran once the scan shows that no test covers them
+  (FSHW-195).
+- feat!: `ColdScan.NotStarted` and `ColdScan.InProgress` carry a `RequestedRun` (FSHW-195).
 - fix: `test-rerun` answers with its totals and exit code when its tests have finished, though the symbol index is still
   folding or traces are still being stored (FSHW-155). Its run waited for them longer than `test-rerun` itself did,
   which then said "NOTHING RAN TO COMPLETION", exit 6. The run now stops waiting for traces 30 s before `--wait-sec` ends
