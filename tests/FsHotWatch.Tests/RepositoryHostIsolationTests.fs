@@ -178,8 +178,20 @@ let private withWorld (run: SessionRun) (body: World -> unit) =
             serving.Wait(TimeSpan.FromSeconds 30.0) |> ignore)
 
 /// What an observer of B can see: its diagnostics (without their clocks), its scan
-/// generation, and the bytes of everything under its `.fshw`.
-let private observeB (world: World) =
+/// generation, the bytes of everything under its `.fshw` but its heartbeat, and the heartbeat.
+type private ObservedB =
+    {
+        Diagnostics: (string * string) list
+        ScanGeneration: int64
+        /// Each file's content hash, by its path under `.fshw`.
+        Files: Map<string, string>
+        /// The Unix second B's last beat is stamped with; `None` before its first.
+        Beat: int64 option
+        /// When the observation was complete.
+        At: DateTimeOffset
+    }
+
+let private observeB (world: World) : ObservedB =
     let diagnostics =
         JsonNode.Parse(call world.Endpoint world.SessionB "GetDiagnostics" [| box "" |])
 
@@ -194,12 +206,15 @@ let private observeB (world: World) =
     let session = (world.Host.Registry.TryGet world.SessionB).Value
     let state = FsHwPaths.root world.B.Root.Value
 
+    let heartbeat = Heartbeat.path world.B.Root.Value
+
+    // B's own timer writes the heartbeat, and the temp file it is renamed from. A beat that
+    // was due during B's first scan can land after an observation (FSHW-197), so it is judged
+    // by its stamp in `assertBUntouched`, not by its bytes.
     let files =
         allFilesUnder "*" state
-        |> Array.ofList
-        |> Array.filter (fun f -> not (f.EndsWith "daemon.lock"))
-        |> Array.sort
-        |> Array.map (fun f ->
+        |> List.filter (fun f -> not (f.EndsWith "daemon.lock") && not (f.StartsWith heartbeat))
+        |> List.map (fun f ->
             let hash =
                 try
                     Convert.ToHexString(SHA256.HashData(File.ReadAllBytes f))
@@ -207,13 +222,36 @@ let private observeB (world: World) =
                     "unreadable"
 
             Path.GetRelativePath(state, f), hash)
-        |> List.ofArray
+        |> Map.ofList
 
-    projection, session.Daemon.GetScanGeneration(), files, obj.ReferenceEquals(session.Daemon, session.Daemon)
+    { Diagnostics = projection
+      ScanGeneration = session.Daemon.GetScanGeneration()
+      Files = files
+      Beat =
+        if File.Exists heartbeat then
+            Some(Int64.Parse(File.ReadAllText heartbeat))
+        else
+            None
+      At = DateTimeOffset.UtcNow }
 
-let private assertBUntouched (world: World) before =
+/// The files that were added, removed or rewritten between two observations, by name: a
+/// failure then says what moved, not only that something did.
+let private movedFiles (before: ObservedB) (after: ObservedB) : string list =
+    Set.union (before.Files |> Map.keys |> Set.ofSeq) (after.Files |> Map.keys |> Set.ofSeq)
+    |> Set.filter (fun file -> Map.tryFind file before.Files <> Map.tryFind file after.Files)
+    |> Set.toList
+
+let private assertBUntouched (world: World) (before: ObservedB) =
     let after = observeB world
-    test <@ after = before @>
+    let moved = movedFiles before after
+    test <@ moved = [] @>
+    // B beats only while it works, so a beat stamped later says that something set it to work.
+    let beatsSince =
+        after.Beat |> Option.filter (fun beat -> beat > before.At.ToUnixTimeSeconds())
+
+    test <@ beatsSince = None @>
+    test <@ after.Diagnostics = before.Diagnostics @>
+    test <@ after.ScanGeneration = before.ScanGeneration @>
     test <@ (world.Host.Registry.TryGet world.SessionB).IsSome @>
 
 /// A verdict B's CLI wrote earlier: nothing A does may rewrite it.
@@ -327,14 +365,9 @@ let ``T3: requests abandoned and a stop in A leave B serving, mid-request includ
 
         // B rescanned on its own request, so compare what a rescan of unchanged
         // files must leave alone: its diagnostics and its verdict.
-        let projection, _, files, _ = observeB world
-        let beforeProjection, _, beforeFiles, _ = before
-        test <@ projection = beforeProjection @>
-
-        let verdict (files: (string * string) list) =
-            files |> List.filter (fun (f, _) -> f = "verdict.json")
-
-        test <@ verdict files = verdict beforeFiles @>
+        let after = observeB world
+        test <@ after.Diagnostics = before.Diagnostics @>
+        test <@ after.Files["verdict.json"] = before.Files["verdict.json"] @>
         test <@ not (String.IsNullOrWhiteSpace(call world.Endpoint world.SessionB "GetStatus" [||])) @>)
 
 [<Fact(Timeout = 300000)>]
@@ -436,3 +469,24 @@ let ``T6: a rediscovery in A moves A's project to a new generation and leaves B'
         scanAndWait world world.SessionA
         test <@ generation world.B = bBefore @>
         assertBUntouched world before)
+
+[<Fact(Timeout = 300000)>]
+let ``a beat B stamped before the observation may land after it, one stamped later may not (FSHW-197)`` () =
+    withWorld defaultRun (fun world ->
+        let before = observeB world
+
+        let beatAt (at: DateTimeOffset) =
+            Heartbeat.writeTo world.B.Root.Value (Heartbeat.render at.UtcDateTime)
+
+        // B's own first scan was still running when its timer read the clock; the write came late.
+        beatAt (before.At.AddSeconds -1.0)
+        assertBUntouched world before
+
+        // A beat stamped after the observation says something set B to work.
+        beatAt (before.At.AddSeconds 2.0)
+        raises<exn> <@ assertBUntouched world before @>
+
+        // Every other file is still compared by its bytes.
+        beatAt (before.At.AddSeconds -1.0)
+        File.WriteAllText(Path.Combine(FsHwPaths.root world.B.Root.Value, "verdict.json"), "from A")
+        raises<exn> <@ assertBUntouched world before @>)
