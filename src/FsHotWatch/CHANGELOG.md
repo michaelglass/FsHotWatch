@@ -15,6 +15,9 @@
   analyzer run of a file is not replayed as a failure (FSHW-190).
 - feat!: `PluginCtx.WithholdFromCache` says that an event's report is no verdict on its inputs, and stores nothing for
   it (FSHW-190).
+- fix: a scan or a change batch whose project model is replaced while a checked file's result is published starts again on
+  the new model. It ended in `performScan failed: System.AggregateException ... ModelSupersededException`, and the check
+  that asked for it had no verdict (FSHW-173).
 
 ## 0.10.0-alpha.137 - 2026-12-25
 

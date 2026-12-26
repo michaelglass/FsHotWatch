@@ -3874,6 +3874,201 @@ let ``a scan whose model changes on every attempt fails by name instead of loopi
                     && FsHotWatch.Daemon.isModelKeptChangingDuringScanMessage fault.Message)
             @>)
 
+/// A project of `Early.fs` and `Late.fs`, which reads `Early.value`, on a daemon whose model
+/// a test replaces while results are being published (FSHW-173).
+type private PublicationFixture =
+    {
+        Daemon: Daemon
+        Early: string
+        /// Deliver a file event as the watcher would.
+        Deliver: FileChangeKind -> unit
+        Results: System.Collections.Concurrent.ConcurrentQueue<FileCheckResult>
+        Seals: System.Collections.Concurrent.ConcurrentQueue<BatchChecked>
+    }
+
+let private withPublicationFixture (name: string) (body: PublicationFixture -> unit) =
+    withTempDir name (fun root ->
+        let directory = Path.Combine(root, "src")
+        Directory.CreateDirectory directory |> ignore
+        let project = Path.Combine(directory, "Probe.fsproj")
+        let early = Path.Combine(directory, "Early.fs")
+        let late = Path.Combine(directory, "Late.fs")
+        File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+        File.WriteAllText(early, "module Early\nlet value = 1\n")
+        File.WriteAllText(late, "module Late\nlet other = Early.value + 1\n")
+        let assets = FsHotWatch.DepsFreshness.assetsPath project
+        Directory.CreateDirectory(Path.GetDirectoryName assets) |> ignore
+        File.WriteAllText(assets, "{}")
+
+        let checker =
+            FSharp.Compiler.CodeAnalysis.FSharpChecker.Create(
+                projectCacheSize = 200,
+                keepAssemblyContents = true,
+                keepAllBackgroundResolutions = true
+            )
+
+        let options, _ =
+            scriptProjectOptions (checker, late, FSharp.Compiler.Text.SourceText.ofString (File.ReadAllText late))
+            |> Async.RunSynchronously
+
+        let options =
+            { options with
+                ProjectFileName = project
+                SourceFiles = [| early; late |] }
+
+        // One outcome, repeated: every rediscovery succeeds and installs a new generation.
+        let loader =
+            SequencedWorkspaceLoader(
+                [ [ { minimalLoadedProject project with
+                        SourceFiles = [ early; late ] } ] ]
+            )
+
+        loader.Resume(0)
+        let callback = ref None
+
+        let watcher: Daemon.WatcherFactory =
+            fun _ onChange _ _ _ ->
+                callback.Value <- Some onChange
+
+                { Mode = FsHotWatch.Watcher.WatcherMode.NativeEvents
+                  Disposables = [] }
+
+        // One live result at a time: a result waits until the plugins are done with the last.
+        use daemon =
+            Daemon.createWithWorkspaceLoaderAndWatcher
+                checker
+                root
+                { watchingDaemonOptions with
+                    LiveResultBound = 1 }
+                loader
+                (fun _ -> [ options ])
+                watcher
+
+        daemon.DiscoverAndRegisterProjects() |> Async.RunSynchronously
+
+        let results = System.Collections.Concurrent.ConcurrentQueue<FileCheckResult>()
+        let seals = System.Collections.Concurrent.ConcurrentQueue<BatchChecked>()
+
+        daemon.RegisterHandler
+            { Name = PluginName.create "publication-recorder"
+              Init = ()
+              Update =
+                fun _ state event ->
+                    async {
+                        match event with
+                        | FileChecked result -> results.Enqueue result
+                        | BatchChecked batch -> seals.Enqueue batch
+                        | _ -> ()
+
+                        return state
+                    }
+              Commands = []
+              Subscriptions = Set.ofList [ SubscribeFileChecked; SubscribeBatchChecked ]
+              CacheKey = None
+              PrepareCommit = None
+              Teardown = None }
+
+        try
+            body
+                { Daemon = daemon
+                  Early = early
+                  Deliver = callback.Value |> Option.get
+                  Results = results
+                  Seals = seals }
+        finally
+            waitUntil (fun () -> not daemon.Host.WorkSnapshot.IsBusy) 15000)
+
+/// The files of the results published about `generation`.
+let private filesPublishedAbout generation (fixture: PublicationFixture) =
+    fixture.Results.ToArray()
+    |> Array.filter (fun result -> result.ModelGeneration = generation)
+    |> Array.map (fun result -> Path.GetFileName(AbsFilePath.value result.File))
+    |> Set.ofArray
+
+let private sealedGenerations (fixture: PublicationFixture) =
+    fixture.Seals.ToArray() |> Array.map (fun batch -> batch.ModelGeneration)
+
+[<Fact(Timeout = 90000)>]
+let ``a scan whose model is replaced as a result is published starts again on the new model`` () =
+    withPublicationFixture "daemon-scan-publication-superseded" (fun fixture ->
+        let daemon = fixture.Daemon
+        let publications = ref 0
+
+        daemon.HoldScanPublications(fun _ ->
+            if Interlocked.Increment(&publications.contents) = 1 then
+                daemon.DiscoverAndRegisterProjects() |> Async.RunSynchronously)
+
+        let before = currentModel daemon
+        daemon.ScanAll() |> Async.RunSynchronously
+        let after = currentModel daemon
+        test <@ after <> before @>
+
+        waitUntil (fun () -> not fixture.Seals.IsEmpty && not daemon.Host.WorkSnapshot.IsBusy) 30000
+
+        test <@ filesPublishedAbout after fixture = Set.ofList [ "Early.fs"; "Late.fs" ] @>
+        test <@ sealedGenerations fixture = [| after |] @>)
+
+[<Fact(Timeout = 90000)>]
+let ``a scan whose model is replaced at every publication fails by name at the attempt limit`` () =
+    withPublicationFixture "daemon-scan-publication-storm" (fun fixture ->
+        let daemon = fixture.Daemon
+        daemon.HoldScanPublications(fun _ -> daemon.DiscoverAndRegisterProjects() |> Async.RunSynchronously)
+
+        let failure =
+            Assert.ThrowsAny<Exception>(fun () -> daemon.ScanAll() |> Async.RunSynchronously)
+
+        let message = failure.GetBaseException().Message
+        test <@ FsHotWatch.Daemon.isModelKeptChangingDuringScanMessage message @>
+        Assert.Empty(fixture.Seals.ToArray()))
+
+[<Fact(Timeout = 90000)>]
+let ``a change batch whose model is replaced as a dependent's result is published starts again on the new model`` () =
+    withPublicationFixture "daemon-batch-publication-superseded" (fun fixture ->
+        let daemon = fixture.Daemon
+        daemon.ScanAll() |> Async.RunSynchronously
+        waitUntil (fun () -> not fixture.Seals.IsEmpty && not daemon.Host.WorkSnapshot.IsBusy) 30000
+        fixture.Results.Clear()
+        fixture.Seals.Clear()
+
+        // Early.fs's result holds the only live-result place while this replaces the model.
+        // All the batch still has to publish then is Late.fs's result, which waits for that
+        // place and so meets the new model.
+        let replacements = ref 0
+
+        daemon.RegisterHandler
+            { Name = PluginName.create "model-replacer"
+              Init = ()
+              Update =
+                fun _ state event ->
+                    async {
+                        match event with
+                        | FileChecked _ when Interlocked.Increment(&replacements.contents) = 1 ->
+                            do! daemon.DiscoverAndRegisterProjects()
+                        | _ -> ()
+
+                        return state
+                    }
+              Commands = []
+              Subscriptions = Set.ofList [ SubscribeFileChecked ]
+              CacheKey = None
+              PrepareCommit = None
+              Teardown = None }
+
+        let before = currentModel daemon
+        // A new declaration, so the batch re-checks Late.fs too.
+        File.WriteAllText(fixture.Early, "module Early\nlet value = 1\nlet added = 2\n")
+        fixture.Deliver(SourceChanged [ fixture.Early ])
+
+        waitUntil (fun () -> Volatile.Read(&replacements.contents) > 0 && not daemon.Host.WorkSnapshot.IsBusy) 30000
+
+        let after = currentModel daemon
+        test <@ after <> before @>
+
+        // The first attempt published Early.fs about the model it captured, and no seal.
+        test <@ filesPublishedAbout before fixture = Set.ofList [ "Early.fs" ] @>
+        test <@ filesPublishedAbout after fixture = Set.ofList [ "Early.fs"; "Late.fs" ] @>
+        test <@ sealedGenerations fixture = [| after |] @>)
+
 /// Old work finishes after new work: a change batch is admitted and captures model 1,
 /// held inside preprocessing while a rediscovery settles model 2, then released. The
 /// held attempt's publications are refused and its admitted source is retried against
