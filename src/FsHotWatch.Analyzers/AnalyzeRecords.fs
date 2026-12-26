@@ -38,8 +38,11 @@ let Schema = "fshw-analyze-v1"
 /// one. It stands where fshw's own assembly identity would, which moves with every build
 /// (AUTOMATION-1616). `AnalyzeRecordsTests`' golden key fails on any change to how the key
 /// is computed and says to bump this.
+///
+/// v2 (FSHW-191) orphans what a repository host filed for files it checked under a virtual
+/// root: their analyzers read no config file, and the key did not say so.
 [<Literal>]
-let AnalyzeRecordSchema = "fshw-analyze-semantics-v1"
+let AnalyzeRecordSchema = "fshw-analyze-semantics-v2"
 
 /// Whether analyses are filed as records, and whether a record may answer.
 type RecordMode =

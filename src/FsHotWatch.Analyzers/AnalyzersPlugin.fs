@@ -672,6 +672,12 @@ let internal cachedReflection =
 
 /// Construct CliContext via reflection to bypass FCS version mismatch.
 /// All params are obj to prevent JIT from binding to wrong FCS assembly version.
+///
+/// `fileName` is the file's own path in its worktree, also when it was checked under a
+/// virtual root: analyzers find `.editorconfig` and `fsharplint.json` by walking up from
+/// it, and nothing exists at the virtual path. The ranges in `parseResults` and
+/// `checkResults` then name the file by its virtual path, so an analyzer must not compare
+/// a range's file name with the context's.
 let internal createCliContext
     (fileName: obj)
     (sourceText: obj)
@@ -801,10 +807,12 @@ let internal runSafely: AnalyzerRunner =
 /// with every build (AUTOMATION-1616, AUTOMATION-1629). `AnalyzerCacheKeyTests`' golden key
 /// fails on any change to how the key is computed and says to bump this.
 ///
+/// v9 (FSHW-191) orphans what a repository host filed for files it checked under a virtual
+/// root: their analyzers read no config file, and the key did not say so.
 /// v8 (AUTOMATION-1629) adds the checker build and the analyzer SDK release, and orphans
 /// every entry keyed without them; v7 added the shape of what the file resolved upstream.
 [<Literal>]
-let AnalyzerTaskSchema = "analyzers-merkle-v8"
+let AnalyzerTaskSchema = "analyzers-merkle-v9"
 
 /// The host an analysis runs under: every component of an analyzers task-cache key that
 /// is neither the analyzers nor the file. fshw's own build is NOT one: it moves with every
@@ -1128,7 +1136,7 @@ let internal createShadowedWithSeams
 
             let context =
                 createCliContext
-                    (box (FsHotWatch.PathFrame.nameIn result.Frame fileStr))
+                    (box fileStr)
                     (box (SourceText.ofString result.Source))
                     (box parseResults)
                     (box checkResults)
@@ -1316,15 +1324,9 @@ let internal createShadowedWithSeams
                                                                 |> List.filter (fun path -> admits path.Path fileStr)
                                                                 |> List.map _.Client
 
-                                                            // Checked under a virtual root, every range in
-                                                            // the results names the file by its virtual
-                                                            // path: the analyzers are told the same name.
-                                                            let analyzedFile =
-                                                                FsHotWatch.PathFrame.nameIn result.Frame fileStr
-
                                                             let context =
                                                                 createCliContext
-                                                                    (box analyzedFile)
+                                                                    (box fileStr)
                                                                     (box sourceText)
                                                                     (box (
                                                                         FileCheckResult.requireParseResults

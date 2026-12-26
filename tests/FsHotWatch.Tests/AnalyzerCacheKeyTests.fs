@@ -349,13 +349,13 @@ let ``golden: the analyzers task-cache key of a fixed file under a fixed host`` 
 
     golden
         "taskKeyWith"
-        "f8a9a2eb5780ba6296fe0bfb57e6a98abd2b94583645e0726b3c377ea0227562"
+        "6d5044443511d6d790bc93131017ad17101c64c6d6c3ea95c236c2754b0d79db"
         (ContentHash.value (taskKeyWith hostN [ "file", "src/A.fs"; "source", "let x = 1\n" ]))
 
     withTempDir "golden" (fun root ->
         golden
             "The plugin's key for the fixture file"
-            "59f16753d53665fc56910dd58c0134bd0c9021989a70bfb78b0c12e014d4a667"
+            "1cdbf1e6a9672ef1adbaec60fd8561efdc18b0bbe7d9aa2104a7735b2c7b8bd0"
             (ContentHash.value (keyUnder hostN root (resultIn root)).Value))
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
