@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: with the repository host on, analyzers are given a file's own path, not its path under the virtual root, so they
+  find the worktree's `.editorconfig` and `fsharplint.json` again. Before, every rule ran with its defaults: one check
+  reported 9256 false errors, and a rule that only a config file switches on reported nothing. The
+  stores may hold such findings under keys an ordinary daemon also reads, so both analysis keys are re-versioned: each
+  file is analyzed once more after the upgrade (FSHW-191).
+
 ## 0.7.0-alpha.66 - 2026-12-25
 
 - build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes the MD5 it creates for each hash

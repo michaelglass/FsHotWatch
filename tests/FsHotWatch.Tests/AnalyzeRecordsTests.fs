@@ -28,7 +28,7 @@ let private checkerOf (fcs: string) (fsharpCore: string) (schema: string) =
 
 /// Fixed components: the golden pins how a key is folded from them, not this process's.
 let private goldenParts: AnalyzeRecords.KeyParts =
-    { RecordSchema = "fshw-analyze-semantics-v1"
+    { RecordSchema = "fshw-analyze-semantics-v2"
       Checker =
         checkerOf
             "FSharp.Compiler.Service@43.10.0.0/fcs-mvid"
@@ -65,7 +65,7 @@ let ``golden: a fixed analysis's key and every component it is folded from`` () 
           "toolchain"
           "used-signatures" ]
 
-    let golden = "ak1:418bd81c520afce8d139328d9c7d1a5f29505bec3eab312bd1127bbedac147c1"
+    let golden = "ak1:a9ececec6bd46cb49b08fb29c685e1adbc182b152342c57ceff2b89c267ecf94"
 
     if key.Value.Text <> golden || (key.Inputs |> List.map fst) <> expectedLabels then
         failwith
@@ -143,7 +143,7 @@ let ``a schema bump re-keys every analysis`` () =
     let bumped =
         AnalyzeRecords.keyWith
             { goldenParts with
-                RecordSchema = "fshw-analyze-semantics-v2" }
+                RecordSchema = "fshw-analyze-semantics-v3" }
 
     test <@ bumped.Value <> (AnalyzeRecords.keyWith goldenParts).Value @>
 
