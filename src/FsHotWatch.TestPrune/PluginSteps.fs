@@ -1001,7 +1001,7 @@ let internal tracesForIn
 
 /// The test-evidence plan of a run about to launch `configs`: every project the model
 /// can key, and a lookup for each one `launching` admits that has no outstanding
-/// failure, when `lookups` allows any. `None` without a store, or without the
+/// failure, for the greens `taken` allows. `None` without a store, or without the
 /// model's compile-input identities (nothing can be keyed without them).
 let internal evidencePlanForIn
     (evidence: TestEvidenceRun.Wiring option)
@@ -1009,7 +1009,7 @@ let internal evidencePlanForIn
     (ctx: PluginCtx<TestPruneMsg>)
     (configs: TestConfig list)
     (launching: string -> bool)
-    (lookups: bool)
+    (taken: EvidenceTaken)
     (outstanding: OutstandingFailure list)
     : TestEvidenceRun.Plan option =
     evidence
@@ -1028,7 +1028,8 @@ let internal evidencePlanForIn
                     repoRoot
                     (fun fsproj -> Map.tryFind fsproj identities)
                     candidates
-                    (fun project -> lookups && launching project && not (failing.Contains project))
+                    (fun project -> launching project && not (failing.Contains project))
+                    taken
 
             for KeyValue(project, why) in plan.Misses do
                 Logging.info "test-prune" $"%s{project}: launching — %s{why}"
@@ -1152,11 +1153,11 @@ let internal indexNamesOnlyRunnableIn
     | Some indexed -> Set.isSubset (debtScope excluded (fun _ -> indexed) "") runnableProjects
     | None -> false
 
-/// The run-tests force run: under a mode, a project set, an optional filter, and the reply
-/// it resolves.
+/// The run-tests force run: launched against what `TestRunInputs` captured, over a project set,
+/// an optional filter, and the reply it resolves.
 type internal ForceRunner =
     PluginCtx<TestPruneMsg>
-        -> TestMode
+        -> TestRunInputs
         -> TestConfig list
         -> string option
         -> TraceWait
@@ -1173,7 +1174,7 @@ let internal requestTestRunWith
     reply
     =
     let workOf runCtx =
-        PluginWork.cooperativeSafe (commandForceRun runCtx state.Mode configs filter traceWait reply)
+        PluginWork.cooperativeSafe (commandForceRun runCtx (TestRunInputs.ofState state) configs filter traceWait reply)
 
     match runTestHostExclusive ctx Set.empty (Some reply) workOf with
     | Claimed ->

@@ -51,6 +51,11 @@ type Freshness =
     | MayReuse
     /// `confirm --fresh`: only a run this invocation launched is evidence.
     | RequireNewRun
+    /// `confirm --from-records`: only a run this invocation launched to answer from records is
+    /// evidence. That run takes each project with a graded full green at its current key and
+    /// runs every other project whole. Any other run may have taken a green on looser terms
+    /// (`check` asks for no graded run), so it is refused though it is a full-suite one.
+    | RecordedOrNewRun
 
 /// WHY a test project's tests did not run — the question "waiting on build" answered
 /// with one word for two causes that need OPPOSITE remedies.
@@ -586,29 +591,41 @@ let confirmNeedsFullRun (mode: CheckMode) (scope: TestScope) : bool =
     | InnerLoop -> false
     | Confirmation -> not (TestScope.isFullSuite scope)
 
+/// Is the run a reading names one this `confirm` may grade? `launchedHere`: this invocation
+/// launched it. `scope`: what it covered, and why it covered every project.
+let answers (freshness: Freshness) (launchedHere: bool) (scope: TestScope) : bool =
+    match freshness, scope with
+    | Freshness.MayReuse, _ -> true
+    // Another confirm's run that finished while this one waited may hold projects taken from
+    // records, which `--fresh` never accepts.
+    | Freshness.RequireNewRun, FullSuite(_, Some FsHotWatch.TestPrune.FullSuiteCause.RecordsRequested) -> false
+    | Freshness.RequireNewRun, _ -> launchedHere
+    | Freshness.RecordedOrNewRun, FullSuite(_, Some FsHotWatch.TestPrune.FullSuiteCause.RecordsRequested) ->
+        launchedHere
+    | Freshness.RecordedOrNewRun, _ -> false
+
 /// Must `confirm` launch a run even though the settled reading may already be a
-/// full-suite one? Only under `--fresh`, and only when the run that reading names was
-/// not launched by this invocation (`launchedHere`) — a cold daemon whose scan already
-/// ran the suite for this `confirm` has nothing left to launch.
+/// full-suite one? Only when it does not take any full-suite run (`--fresh`,
+/// `--from-records`), and only when the run that reading names does not answer it
+/// (`answers`) — a cold daemon whose scan already ran the suite for this `confirm` has
+/// nothing left to launch.
 ///
 /// `confirmNeedsFullRun` decides whether the SCOPE is earned; this decides whether the
 /// RUN is new. The two are independent and a `confirm` escalates when either says so.
-let confirmNeedsNewRun (mode: CheckMode) (freshness: Freshness) (launchedHere: bool) : bool =
+let confirmNeedsNewRun (mode: CheckMode) (freshness: Freshness) (answered: bool) : bool =
     match mode, freshness with
     | InnerLoop, _
     | Confirmation, Freshness.MayReuse -> false
-    | Confirmation, Freshness.RequireNewRun -> not launchedHere
+    | Confirmation, (Freshness.RequireNewRun | Freshness.RecordedOrNewRun) -> not answered
 
-/// Hold a `--fresh` green to its promise: a `Clean` graded from a run this invocation
-/// did not launch becomes `NoNewRun`. Every other outcome passes through untouched —
-/// a red or a refusal is already no green, and must keep its own reason.
-let requireNewRun
-    (freshness: Freshness)
-    (launchedHere: bool)
-    (gradedRun: string)
-    (outcome: CheckOutcome)
-    : CheckOutcome =
+/// Hold a `--fresh` or `--from-records` green to its promise: a `Clean` graded from a run
+/// that does not answer it (`answers`) becomes `NoNewRun`. Every other outcome passes
+/// through untouched — a red or a refusal is already no green, and must keep its own reason.
+let requireNewRun (freshness: Freshness) (answered: bool) (gradedRun: string) (outcome: CheckOutcome) : CheckOutcome =
     match freshness, outcome with
-    | Freshness.RequireNewRun, CheckOutcome.Clean _ when not launchedHere ->
+    | Freshness.RecordedOrNewRun, CheckOutcome.Clean _ when not answered ->
+        CheckOutcome.NoNewRun
+            $"the run graded was %s{gradedRun}, which this `confirm --from-records` did not launch to answer from records"
+    | Freshness.RequireNewRun, CheckOutcome.Clean _ when not answered ->
         CheckOutcome.NoNewRun $"the run graded was %s{gradedRun}, which this `confirm --fresh` did not launch"
     | _ -> outcome

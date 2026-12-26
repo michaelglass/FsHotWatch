@@ -332,7 +332,12 @@ let internal runTestsWithImpactWith
 
                 let recordsAnswer =
                     if onlyNoSessionBaseline then
-                        env.Launch.EvidencePlanFor ctx configs (fun _ -> true) true inputs.OutstandingFailures
+                        env.Launch.EvidencePlanFor
+                            ctx
+                            configs
+                            (fun _ -> true)
+                            EvidenceTaken.AnyGreen
+                            inputs.OutstandingFailures
                         |> RecordedSkip.decide runnable
                         |> Some
                     else

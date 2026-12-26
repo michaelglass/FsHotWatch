@@ -3517,11 +3517,11 @@ let ``both transports say and decide the same thing for the same scope-command a
             untimed stderr, decided
 
         // Every scope command `check`/`confirm` sends, as (what it printed, what it decided).
-        let observeAll (readTestRun, readCheckReach, requestFullSuiteScope, requestFullRun) =
+        let observeAll (readTestRun, readCheckReach, requestScope, requestRun) =
             [ observe readTestRun
               observe readCheckReach
-              observe requestFullSuiteScope
-              observe requestFullRun ]
+              observe requestScope
+              observe requestRun ]
 
         let originalLevel = FsHotWatch.Logging.logLevel
 
@@ -3532,16 +3532,16 @@ let ``both transports say and decide the same thing for the same scope-command a
                 observeAll (
                     (fun () -> RunOnceCheck.readTestRun host),
                     (fun () -> RunOnceCheck.readCheckReach host None),
-                    (fun () -> RunOnceCheck.requestFullSuiteScope host),
-                    (fun () -> RunOnceCheck.requestFullRun host)
+                    (fun () -> RunOnceCheck.requestConfirmScope FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse host),
+                    (fun () -> RunOnceCheck.requestConfirmRun FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse host)
                 )
 
             let overDaemon =
                 observeAll (
                     (fun () -> readTestRun ipc "pipe"),
                     (fun () -> readCheckReach ipc "pipe" None),
-                    (fun () -> requestFullSuiteScope ipc "pipe"),
-                    (fun () -> forceFullSuiteRun ipc "pipe")
+                    (fun () -> requestConfirmScope FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse ipc "pipe"),
+                    (fun () -> forceConfirmRun FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse ipc "pipe")
                 )
 
             test <@ inProcess = overDaemon @>
@@ -3557,7 +3557,7 @@ let ``both transports say and decide the same thing for the same scope-command a
             FsHotWatch.Logging.setLogLevel originalLevel)
 
 [<Fact(Timeout = 15000)>]
-let ``requestFullSuiteScope sends set-scope with a PARSEABLE {"scope":"full"} payload`` () =
+let ``requestConfirmScope sends set-scope with a PARSEABLE {"scope":"full"} payload`` () =
     // Doubly broken before: the command name was wrong AND the args were `set-scope
     // {"scope":"full"}`, which is not JSON — so even correctly routed, the handler's
     // `JsonDocument.Parse` would have thrown and defaulted to IMPACT, handing `confirm` a
@@ -3573,7 +3573,7 @@ let ``requestFullSuiteScope sends set-scope with a PARSEABLE {"scope":"full"} pa
                         return """{"scope":"full"}"""
                     } }
 
-    requestFullSuiteScope ipc "pipe"
+    requestConfirmScope FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse ipc "pipe"
 
     match seen with
     | [ (name, args) ] ->

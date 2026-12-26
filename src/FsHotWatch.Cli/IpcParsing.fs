@@ -637,6 +637,12 @@ let RunTestsCommand = "run-tests"
 [<Literal>]
 let FullSuiteScopeArgs = """{"scope":"full"}"""
 
+/// The `set-scope` payload `confirm --from-records` sends: every project whole, or its full
+/// green on record from a run a verdict graded green. A request like `FullSuiteScopeArgs`:
+/// what answered is read back as the scope's cause (`FullSuiteCause.RecordsRequested`).
+[<Literal>]
+let RecordsScopeArgs = """{"scope":"records"}"""
+
 /// The `set-scope` payload `check` sends for the run its daemon owes. A daemon whose
 /// `tests.runOn` is `"request"` holds that run until asked; any other daemon already
 /// launches it, and is left as it is.

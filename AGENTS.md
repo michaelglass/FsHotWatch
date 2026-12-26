@@ -30,6 +30,8 @@ The verbs that matter:
   that earned the green (in `-a` mode, the envelope's `reused: {runId, producedAt}`).
   `confirm --fresh` launches a new full-suite run instead — use it when the gate must
   report a green earned in this invocation (a deploy gate), or for timing or tracing a run.
+  `confirm --from-records` runs only the projects without a green full run on record at their
+  inputs, and names the run behind each of the others.
 
 **Which verb gates a merge is YOUR project's policy, not fshw's.** The two verbs
 report different strengths of evidence and say honestly which one they produced;

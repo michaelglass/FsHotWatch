@@ -30,14 +30,14 @@ let internal readTestRun (host: PluginHost.PluginHost) : TestRunReport =
 let internal readCheckReach (host: PluginHost.PluginHost) (gradedRun: System.Guid option) : CheckReachReading =
     ScopeCommands.readCheckReach (ScopeCommands.inProcess host) gradedRun
 
-/// `ScopeCommands.requestFullSuiteScope` over the in-process host.
-let internal requestFullSuiteScope (host: PluginHost.PluginHost) : unit =
-    ScopeCommands.requestFullSuiteScope (ScopeCommands.inProcess host)
+/// `ScopeCommands.requestConfirmScope` over the in-process host.
+let internal requestConfirmScope (freshness: CheckVerdict.Freshness) (host: PluginHost.PluginHost) : unit =
+    ScopeCommands.requestConfirmScope freshness (ScopeCommands.inProcess host)
 
-/// `ScopeCommands.requestFullRun` over the in-process host. `forceFullRun` below is what
+/// `ScopeCommands.requestConfirmRun` over the in-process host. `forceFullRun` below is what
 /// waits for it.
-let internal requestFullRun (host: PluginHost.PluginHost) : unit =
-    ScopeCommands.requestFullRun (ScopeCommands.inProcess host)
+let internal requestConfirmRun (freshness: CheckVerdict.Freshness) (host: PluginHost.PluginHost) : unit =
+    ScopeCommands.requestConfirmRun freshness (ScopeCommands.inProcess host)
 
 /// Request the full run AND wait for it.
 ///
@@ -50,8 +50,12 @@ let internal requestFullRun (host: PluginHost.PluginHost) : unit =
 /// A settle that passes its deadline is not survivable: the forced run is still going, so
 /// there is no evidence to read. That failure goes to the caller, which exits 2 naming the
 /// plugin still running (FSHW-141).
-let internal forceFullRun (settle: Daemon.Daemon -> Async<unit>) (daemon: Daemon.Daemon) : unit =
-    requestFullRun daemon.Host
+let internal forceFullRun
+    (settle: Daemon.Daemon -> Async<unit>)
+    (freshness: CheckVerdict.Freshness)
+    (daemon: Daemon.Daemon)
+    : unit =
+    requestConfirmRun freshness daemon.Host
 
     try
         settle daemon |> Async.RunSynchronously
@@ -177,6 +181,9 @@ let internal runOnceAndVerdictIn
     (settleForcedRun: Daemon.Daemon -> Async<unit>)
     (renderSummary: Map<string, ParsedPluginStatus> -> string)
     (checkMode: CheckVerdict.CheckMode)
+    // Every run this host completes is one this invocation launched, so `--fresh` always has
+    // its new run here. `--from-records` still grades only a run that answered from records.
+    (freshness: CheckVerdict.Freshness)
     (noWarnFail: bool)
     (createDaemon: string -> Daemon.Daemon)
     (repoRoot: string)
@@ -201,7 +208,7 @@ let internal runOnceAndVerdictIn
 
         // BEFORE the scan — the run it provokes must already be unfiltered.
         if checkMode = CheckVerdict.Confirmation then
-            requestFullSuiteScope daemon.Host
+            requestConfirmScope freshness daemon.Host
 
         // The `--run-once` twin of the daemon path's
         // post-`WaitForComplete` capture: the tree as it was when the in-process run
@@ -331,24 +338,40 @@ let internal runOnceAndVerdictIn
             // Captured BEFORE the forced run, from state that already exists:
             // same tree, same host, same instant as the verdict below. `None` when no
             // escalation was needed, which the verdict RECORDS rather than omitting.
-            if CheckVerdict.confirmNeedsFullRun checkMode preEscalation.Scope then
+            let needsFullScope = CheckVerdict.confirmNeedsFullRun checkMode preEscalation.Scope
+
+            if needsFullScope then
                 impactScoped.Value <- Some(Verdict.impactScopedRun repoRoot finalRun.Value preEscalation)
 
-            let initialRead =
-                match impactScoped.Value with
-                | Some _ ->
-                    eprintfn "%s" (Verdict.CheckProse.forcingFullSuite preEscalation.Scope)
+            let answered (scope: TestScope) =
+                CheckVerdict.answers freshness true scope
 
-                    forceFullRun settleForcedRun daemon
+            let initialRead =
+                if
+                    needsFullScope
+                    || CheckVerdict.confirmNeedsNewRun checkMode freshness (answered preEscalation.Scope)
+                then
+                    if needsFullScope then
+                        eprintfn "%s" (Verdict.CheckProse.forcingFullSuite preEscalation.Scope)
+                    else
+                        eprintfn "%s" (Verdict.CheckProse.forcingNewRun freshness finalRun.Value.RunId)
+
+                    forceFullRun settleForcedRun freshness daemon
                     awaitDiscovery ()
                     settledTree.Value <- IpcOutput.SettledTree.capture repoRoot config.Exclude
                     // Re-read: the forced run's failures ARE the answer.
                     reread ()
-                | None -> preEscalation
+                else
+                    preEscalation
 
             // ONE read decides, the same as the daemon path: this read was taken after the
             // scan settled, so re-scanning could only produce a different tree's answer.
-            let outcome = CheckVerdict.verdict checkMode initialRead
+            let outcome =
+                CheckVerdict.verdict checkMode initialRead
+                |> CheckVerdict.requireNewRun
+                    freshness
+                    (answered finalRun.Value.Scope)
+                    (Verdict.CheckProse.describeRun finalRun.Value.RunId)
 
             let summary = renderSummary finalStatuses.Value
 
@@ -458,6 +481,7 @@ let runOnceAndVerdictWith
         _.Settle()
         renderSummary
         checkMode
+        CheckVerdict.Freshness.MayReuse
         noWarnFail
         createDaemon
         repoRoot
@@ -469,6 +493,7 @@ let runOnceAndVerdictForInvocation
     (invocation: Verdict.Invocation)
     (renderSummary: Map<string, ParsedPluginStatus> -> string)
     (checkMode: CheckVerdict.CheckMode)
+    (freshness: CheckVerdict.Freshness)
     (noWarnFail: bool)
     (createDaemon: string -> Daemon.Daemon)
     (repoRoot: string)
@@ -480,6 +505,7 @@ let runOnceAndVerdictForInvocation
         _.Settle()
         renderSummary
         checkMode
+        freshness
         noWarnFail
         createDaemon
         repoRoot
@@ -498,6 +524,7 @@ let runOnceAndVerdict
         (Verdict.Invocation.start ())
         renderSummary
         checkMode
+        CheckVerdict.Freshness.MayReuse
         noWarnFail
         createDaemon
         repoRoot

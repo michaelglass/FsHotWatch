@@ -1349,6 +1349,39 @@ let ``a --fresh green graded from a run this confirm did not launch is NoNewRun,
     test
         <@ requireNewRun Freshness.RequireNewRun false "run 22" CheckOutcome.FailuresFound = CheckOutcome.FailuresFound @>
 
+// --- `confirm --from-records` (FSHW-204) ---
+
+[<Fact>]
+let ``--from-records grades only a run this confirm launched to answer from records`` () =
+    let records =
+        FullSuite(3, Some FsHotWatch.TestPrune.FullSuiteCause.RecordsRequested)
+
+    let whole = FullSuite(3, Some FsHotWatch.TestPrune.FullSuiteCause.Requested)
+
+    test <@ answers Freshness.RecordedOrNewRun true records @>
+    test <@ not (answers Freshness.RecordedOrNewRun false records) @>
+    // Full scope, but it may rest on a green no verdict graded.
+    test
+        <@
+            not (
+                answers
+                    Freshness.RecordedOrNewRun
+                    true
+                    (FullSuite(3, Some FsHotWatch.TestPrune.FullSuiteCause.NoFullSuiteBaseline))
+            )
+        @>
+    // And the other way round: `--fresh` never grades a run that took projects from records.
+    test <@ not (answers Freshness.RequireNewRun true records) @>
+    test <@ answers Freshness.RequireNewRun true whole @>
+    test <@ not (answers Freshness.RequireNewRun false whole) @>
+    test <@ answers Freshness.MayReuse false whole @>
+    test <@ confirmNeedsNewRun Confirmation Freshness.RecordedOrNewRun false @>
+    test <@ not (confirmNeedsNewRun Confirmation Freshness.RecordedOrNewRun true) @>
+
+    match requireNewRun Freshness.RecordedOrNewRun false "run 22" (CheckOutcome.Clean BaselineFixtures.baseline) with
+    | CheckOutcome.NoNewRun reason -> test <@ reason.Contains "run 22" && reason.Contains "--from-records" @>
+    | other -> failwith $"expected NoNewRun, got %A{other}"
+
 [<Fact>]
 let ``an unchecked count names files only when it names at least one`` () =
     test <@ Unverified.ofCount 3 = Unverified.Files 3 @>

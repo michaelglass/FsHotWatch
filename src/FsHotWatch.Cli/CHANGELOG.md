@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- feat: `confirm --from-records` takes each test project whose green full run is on record at its current inputs from
+  that record, runs every other project whole, and names the run behind each project it took (FSHW-204). A record counts
+  only when every verdict that graded its run was green, given by the same fshw build under the same `.fshw.json`, with
+  the project's key unchanged when the verdict was given. The scope's `cause` reads `records-requested`. `check` and
+  `confirm` now put on record what they said of the run they graded.
+- fix: `confirm --fresh` does not grade a run that took projects from records (FSHW-204).
+
 ## 0.14.0-alpha.175 - 2026-12-26
 
 - fix: `fshw stop` says that output may be incomplete only when it stopped a running plugin (FSHW-172).

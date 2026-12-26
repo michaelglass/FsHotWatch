@@ -1680,6 +1680,27 @@ let ``confirm --fresh does not run the suite twice when its own scan already lau
     test <@ v.RunId = Some freshRun @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``confirm --from-records forces its own run over any other full-suite evidence, and grades only that`` () =
+    let recordsRun =
+        { fullSuiteRun freshRun [ freshRun; earlierRun ] with
+            Scope = FullSuite(1, Some FsHotWatch.TestPrune.FullSuiteCause.RecordsRequested) }
+
+    let exitCode, forceCalls, v =
+        driveFresh CheckVerdict.Freshness.RecordedOrNewRun retainedReceipt retainedReceipt (Some recordsRun)
+
+    test <@ (exitCode, forceCalls, v.RunId) = (0, 1, Some freshRun) @>
+
+    // A check's run that finished while this confirm waited is new, and full, and not its own.
+    let refusedCode, refusedForces, _ =
+        driveFresh
+            CheckVerdict.Freshness.RecordedOrNewRun
+            retainedReceipt
+            (fullSuiteRun freshRun [ freshRun; earlierRun ])
+            None
+
+    test <@ (refusedCode, refusedForces) = (3, 1) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``confirm --fresh cannot prove a run new without a baseline, so it forces one`` () =
     // The pre-scan read faulted: an earlier run cannot be told from a new one.
     let mutable reads = 0
