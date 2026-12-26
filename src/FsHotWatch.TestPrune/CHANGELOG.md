@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- perf: the trace shadow (`tests.traces.select: "shadow"`) reads and judges each stored scope once instead of once per
+  test, which took 5 to 6 minutes of CPU per run of a large suite (FSHW-181).
 - fix: a full green run files its `test-baseline` record though a configured test project has no key, such as one outside
   the discovery roots (FSHW-184). One such project refused the whole record, so a repository that has one never filed any.
   The record now leaves the project out, and the log line names it and says why (`left-out=1 … — left out, so not vouched

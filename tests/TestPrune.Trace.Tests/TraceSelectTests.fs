@@ -26,12 +26,34 @@ let private stored =
           "P|C|input", trace "P|C|input" true [] [] [ "read", "b.txt", "old" ]
           "P|C|incomplete", trace "P|C|incomplete" false [ "no-outcome" ] [ "N.f", "h1" ] [] ]
 
+/// Traces as the store hands them to a selection, each test's content in a scope of its own.
+let private byScope (traces: Map<string, StoredTrace>) : StoredTraces =
+    let numbered = traces |> Map.toList |> List.indexed
+
+    { Tests =
+        numbered
+        |> List.map (fun (i, (key, t)) ->
+            key,
+            { Complete = t.Complete
+              Reasons = t.Reasons
+              OwnScopes = [ int64 i ]
+              StaticInitScopes = [] })
+        |> Map.ofList
+      Scopes =
+        numbered
+        |> List.map (fun (i, (_, t)) ->
+            int64 i,
+            ({ Symbols = Set.toArray t.Symbols
+               Inputs = Set.toArray t.Inputs }
+            : StoredScope))
+        |> readOnlyDict }
+
 let private versions = Map [ "N.f", "h1"; "N.g", "new" ]
 
 let private inputs = Map [ ("read", "a.txt"), "ha"; ("read", "b.txt"), "new" ]
 
 let private selectAll universe =
-    TraceSelect.select "P" universe stored.TryFind versions.TryFind inputs.TryFind
+    TraceSelect.select "P" universe (byScope stored) versions.TryFind inputs.TryFind
 
 [<Fact>]
 let ``a test is selected when it has no trace, its trace changed, or its trace is incomplete`` () =
@@ -227,7 +249,7 @@ let ``a test held only by an untraced child process is counted, one held by anyt
     let traces = Map [ "P|C|child", child; "P|C|both", both; "P|C|other", other ]
 
     let s =
-        TraceSelect.select "P" [ "P|C|child"; "P|C|both"; "P|C|other" ] traces.TryFind versions.TryFind inputs.TryFind
+        TraceSelect.select "P" [ "P|C|child"; "P|C|both"; "P|C|other" ] (byScope traces) versions.TryFind inputs.TryFind
 
     test <@ TraceSelect.childUntracedTests s = 1 @>
 
@@ -540,7 +562,7 @@ let ``an incomplete trace with no reason is not held by an untraced child`` () =
     let traces = Map [ "P|C|none", none ]
 
     let s =
-        TraceSelect.select "P" [ "P|C|none" ] traces.TryFind versions.TryFind inputs.TryFind
+        TraceSelect.select "P" [ "P|C|none" ] (byScope traces) versions.TryFind inputs.TryFind
 
     test <@ s.Selected.ContainsKey "P|C|none" && TraceSelect.childUntracedTests s = 0 @>
 
@@ -663,7 +685,7 @@ let ``a changed file no trace claims also selects the census's gap tests (R7, Ta
                     ChangedFiles = changed
                     FileGaps = set [ "D.x" ]
                     FileFallback = fun _ -> Some [] }))
-            (TraceSelect.select "P" universe6 (fun _ -> None) (fun _ -> None) (fun _ -> None)
+            (TraceSelect.select "P" universe6 (byScope Map.empty) (fun _ -> None) (fun _ -> None)
              |> fun s -> { s with Selected = Map.empty })
 
     test

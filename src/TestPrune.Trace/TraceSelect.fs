@@ -88,14 +88,27 @@ let fallCode =
     | StaticInitOnly -> "static-init"
     | OrderUnstable -> "order-unstable"
 
-/// Select from traces. `traceOf` reads a test's trace under the fingerprint in use;
-/// `currentVersion` is a symbol's content hash in the tree now (`None` when it is gone);
-/// `currentInput` is a (kind, key) input's hash now (`None` when it cannot be computed,
-/// which counts as changed). Each distinct symbol and input is looked up once.
+/// What one stored scope holds that differs from the tree now: the first such symbol and the
+/// first such input, in the order of their values.
+type private ScopeChange =
+    { Symbol: (string * string) option
+      Input: (string * string * string) option }
+
+let private first (values: 'a array) : 'a option =
+    if Array.isEmpty values then
+        None
+    else
+        Some(Array.min values)
+
+/// Select from `traces`, the traces of `universe` under the fingerprint in use
+/// (`Store.ReadByScope`). `currentVersion` is a symbol's content hash in the tree now (`None`
+/// when it is gone); `currentInput` is a (kind, key) input's hash now (`None` when it cannot be
+/// computed, which counts as changed). Each distinct symbol and input is looked up once, and
+/// each scope is judged once, however many tests share it (FSHW-181).
 let select
     (testProject: string)
     (universe: string list)
-    (traceOf: string -> StoredTrace option)
+    (traces: StoredTraces)
     (currentVersion: string -> string option)
     (currentInput: string * string -> string option)
     : Selection =
@@ -112,20 +125,39 @@ let select
 
     let keys = universe |> List.distinct
 
+    let changes =
+        traces.Scopes
+        |> Seq.map (fun (KeyValue(id, scope)) ->
+            id,
+            { Symbol =
+                scope.Symbols
+                |> Array.filter (fun (name, hash) -> memo versionNow currentVersion name <> Some hash)
+                |> first
+              Input =
+                scope.Inputs
+                |> Array.filter (fun (kind, k, hash) -> memo inputNow currentInput (kind, k) <> Some hash)
+                |> first })
+        |> readOnlyDict
+
     let judged =
         keys
         |> List.map (fun key ->
-            match traceOf key with
+            match traces.Tests.TryFind key with
             | None -> key, false, [ NoTrace ]
             | Some t ->
+                let inScopes =
+                    Seq.append t.OwnScopes t.StaticInitScopes
+                    |> Seq.map (fun id -> changes.[id])
+                    |> Array.ofSeq
+
+                // The first change of a trace is the first of its scopes' first changes.
                 let changedSymbol =
-                    t.Symbols
-                    |> Seq.tryFind (fun (name, hash) -> memo versionNow currentVersion name <> Some hash)
-                    |> Option.map (fst >> SymbolChanged)
+                    inScopes |> Array.choose _.Symbol |> first |> Option.map (fst >> SymbolChanged)
 
                 let changedInput =
-                    t.Inputs
-                    |> Seq.tryFind (fun (kind, k, hash) -> memo inputNow currentInput (kind, k) <> Some hash)
+                    inScopes
+                    |> Array.choose _.Input
+                    |> first
                     |> Option.map (fun (kind, k, _) -> InputChanged(kind, k))
 
                 let incomplete = if t.Complete then None else Some(Incomplete t.Reasons)

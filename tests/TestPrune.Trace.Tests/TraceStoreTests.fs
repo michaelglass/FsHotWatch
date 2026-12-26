@@ -591,7 +591,7 @@ let ``a change to a static-init scope's code selects exactly the tests that inhe
         TestPrune.Trace.TraceSelect.select
             "P"
             (tests |> List.map _.TestKey)
-            (fun key -> store.TryRead(key, "E1"))
+            (store.ReadByScope(tests |> List.map _.TestKey, "E1"))
             versions.TryFind
             (fun _ -> Some "fh")
 
@@ -697,3 +697,114 @@ let ``reading by scope reads a shared scope once, however many tests share it`` 
     let perTest shared = rowsFor 20 shared - rowsFor 10 shared
     let few, many = perTest 2, perTest 200
     test <@ many = few @>
+
+// ---------------------------------------------------------------------------------------
+// Selecting many tests by scope (FSHW-181)
+// ---------------------------------------------------------------------------------------
+
+/// Select `keys` from what `store` holds for them, as a host does.
+let private selectFrom (store: Store) (keys: string list) versionNow inputNow =
+    TestPrune.Trace.TraceSelect.select "P" keys (store.ReadByScope(keys, "E1")) versionNow inputNow
+
+/// The rules of one test as selection found them before FSHW-181, from the union of all the
+/// test's scopes: the reference the selection by scope must agree with.
+let private rulesFromUnion (trace: StoredTrace option) versionNow inputNow : TestPrune.Trace.TraceSelect.Rule list =
+    match trace with
+    | None -> [ TestPrune.Trace.TraceSelect.NoTrace ]
+    | Some t ->
+        [ yield!
+              t.Symbols
+              |> Seq.tryFind (fun (name, hash) -> versionNow name <> Some hash)
+              |> Option.map (fst >> TestPrune.Trace.TraceSelect.SymbolChanged)
+              |> Option.toList
+          yield!
+              t.Inputs
+              |> Seq.tryFind (fun (kind, key, hash) -> inputNow (kind, key) <> Some hash)
+              |> Option.map (fun (kind, key, _) -> TestPrune.Trace.TraceSelect.InputChanged(kind, key))
+              |> Option.toList
+          if not t.Complete then
+              TestPrune.Trace.TraceSelect.Incomplete t.Reasons ]
+
+[<Fact>]
+let ``selecting reads a shared scope once, however many tests share it`` () =
+    let rowsFor (tests: int) (sharedRows: int) =
+        use store = Store.Open(tempPath ())
+
+        // One type initializer every test inherits, and one fixture linked to every test.
+        let shared key : ScopeContent =
+            { Key = key
+              Symbols = [ for j in 1..sharedRows -> $"Lib.%s{key}.f%d{j}", "h" ]
+              Inputs = [ for j in 1..sharedRows -> "read", $"cfg/%s{key}/%d{j}.json", "fh" ] }
+
+        let own = [ for i in 1..tests -> testScope $"T:%d{i}" [ $"Lib.t%d{i}", "h" ] ]
+
+        let traces =
+            [ for i in 1..tests -> passed $"P|Ns.C|m%d{i}" [ $"T:%d{i}"; "S:A"; "C:Ns.C" ] ]
+
+        store.RecordRun(run "r1", shared "S:A" :: shared "C:Ns.C" :: own, traces)
+
+        let before = store.RowsRead
+
+        let selection =
+            selectFrom store (traces |> List.map _.TestKey) (fun _ -> Some "h") (fun _ -> Some "fh")
+
+        test <@ selection.Selected.IsEmpty && selection.CompleteShare = 1.0 @>
+        store.RowsRead - before
+
+    // What a further test costs does not depend on how much its shared scopes hold.
+    let perTest shared = rowsFor 20 shared - rowsFor 10 shared
+    let few, many = perTest 2, perTest 200
+    test <@ many = few @>
+
+[<Fact>]
+let ``selecting by scope finds the rules and the first change the union of a test's scopes gives`` () =
+    // Fixed seeds: a failure names the store that shows it.
+    for seed in 1..60 do
+        let rng = Random seed
+
+        let some share (xs: 'a list) =
+            xs |> List.filter (fun _ -> rng.NextDouble() < share)
+
+        let hash () = if rng.Next 6 = 0 then "old" else "now"
+        let symbols = [ for i in 1..12 -> $"Lib.f%d{i}" ]
+
+        let files =
+            [ for i in 1..8 -> (if i % 2 = 0 then "read" else "exists"), $"cfg/%d{i}.json" ]
+
+        // A symbol may be stored under different versions in different scopes of one test.
+        let scopes: ScopeContent list =
+            [ for key in [ "S:A"; "S:B"; "S:C"; "C:Ns.C"; "T:1"; "T:2"; "T:3"; "T:4" ] ->
+                  { Key = key
+                    Symbols = some 0.3 symbols |> List.map (fun s -> s, hash ())
+                    Inputs = some 0.3 files |> List.map (fun (kind, file) -> kind, file, hash ()) } ]
+
+        let tests =
+            [ for i in 1..8 ->
+                  { passed $"P|Ns.C|m%d{i}" (some 0.4 (scopes |> List.map _.Key)) with
+                      Reasons = (if rng.Next 4 = 0 then [ NoOutcome ] else []) } ]
+
+        use store = Store.Open(tempPath ())
+        store.RecordRun(run "r1", scopes, tests)
+
+        // Some symbols and files are gone from the tree.
+        let kept = Set.ofList (some 0.95 symbols)
+        let keptFiles = Set.ofList (some 0.95 files)
+
+        let versionNow name =
+            if kept.Contains name then Some "now" else None
+
+        let inputNow input =
+            if keptFiles.Contains input then Some "now" else None
+
+        let keys = "P|Ns.C|unknown" :: (tests |> List.map _.TestKey)
+        let selection = selectFrom store keys versionNow inputNow
+
+        let expected =
+            keys
+            |> List.map (fun key -> key, rulesFromUnion (store.TryRead(key, "E1")) versionNow inputNow)
+            |> List.filter (fun (_, rules) -> not rules.IsEmpty)
+            |> Map.ofList
+
+        let complete = tests |> List.filter _.Reasons.IsEmpty |> List.length
+        test <@ (seed, selection.Selected) = (seed, expected) @>
+        test <@ selection.CompleteShare = float complete / float keys.Length @>

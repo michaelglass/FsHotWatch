@@ -226,11 +226,13 @@ module TraceShadow =
         let fingerprint = prepared.Fingerprint
         let fallbacks = index.Fallbacks
 
+        let universe = index.UniverseOf project |> List.map keyOf
+
         let selection =
             TraceSelect.select
                 project
-                (index.UniverseOf project |> List.map keyOf)
-                (fun key -> store.TryRead(key, fingerprint))
+                universe
+                (store.ReadByScope(universe, fingerprint))
                 index.Versions.TryFind
                 inputNow
             |> TraceSelect.withFallbacks

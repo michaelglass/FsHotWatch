@@ -258,7 +258,13 @@ let ``a failed theory row of a nested class with a backticked name is keyed as t
 
     // A selection that left both out records both as misses, under their index keys.
     let selection =
-        TraceSelect.select "P" (indexed |> List.map TraceShadow.keyOf) (fun _ -> None) (fun _ -> None) (fun _ -> None)
+        TraceSelect.select
+            "P"
+            (indexed |> List.map TraceShadow.keyOf)
+            { Tests = Map.empty
+              Scopes = readOnlyDict [] }
+            (fun _ -> None)
+            (fun _ -> None)
 
     let nothingSelected = { selection with Selected = Map.empty }
 
