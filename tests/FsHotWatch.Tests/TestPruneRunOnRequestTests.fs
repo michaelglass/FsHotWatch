@@ -15,7 +15,9 @@ open System
 open System.IO
 open Xunit
 open Swensen.Unquote
+open FsHotWatch.CheckPipeline
 open FsHotWatch.Events
+open FsHotWatch.PluginFramework
 open FsHotWatch.PluginHost
 open FsHotWatch.TestPrune
 open FsHotWatch.TestPrune.PluginRuns
@@ -26,8 +28,10 @@ open FsHotWatch.TestPrune.TestPrunePlugin
 open FsHotWatch.TestPrune.PluginQueries
 open FsHotWatch.TestPrune.SelectionAssembly
 open FsHotWatch.TestPrune.RunLaunch
+open FsHotWatch.TestPrune.PluginState
 open FsHotWatch.TestPrune.PluginTypes
 open FsHotWatch.TestPrune.CoverageArtifacts
+open TestPrune.AstAnalyzer
 open TestPrune.Database
 open FsHotWatch.Tests.TestHelpers
 open FsHotWatch.Tests.TestPrunePluginTestSupport
@@ -274,3 +278,200 @@ let ``a session that already launches owed runs is left as it is by a request`` 
         waitForQuiescent host 10000
         test <@ reply = Some """{"scope":"owed"}""" @>
         test <@ runsOf tmpDir "P1" = 1 && runsOf tmpDir "P2" = 1 @>)
+
+// ---------------------------------------------------------------------------
+// The requested run concludes while the cold scan is still checking files (FSHW-195).
+//
+// A cold daemon's build launches the run `check` asked for before the scan has checked
+// anything, so what the scan finds is owed only after that run launched. These fold the
+// same events in the same order against a published project model, so the evidence the
+// run earned is the one `check` grades.
+// ---------------------------------------------------------------------------
+
+/// A cold daemon with two test projects, of which only P1 has to run: an earlier daemon's
+/// whole-project coverage vouches for P2. `Launched` holds the runs claimed and not yet
+/// executed.
+type private ColdDaemon =
+    { Root: string
+      Handler: PluginHandler<TestPruneState, TestPruneMsg>
+      Ctx: PluginCtx<TestPruneMsg>
+      Launched: Collections.Generic.Queue<SharedResourceState -> Async<TestPruneMsg>>
+      Statuses: Collections.Generic.List<PluginStatus> }
+
+let private coldDaemon (root: string) (launchesOwedRuns: bool) : ColdDaemon * TestPruneState =
+    let dbPath = Path.Combine(root, "tp.db")
+    let db = Database.create dbPath
+    PendingQueueHelpers.seedCoveredSymbol db "Lib.covered" "src/Lib.fsx" "P1" "P1Tests" "coveredTest"
+    seedBaseline root [ "P1"; "P2" ]
+
+    let handler =
+        createWithTracesIn
+            []
+            (TestMode.startingWith launchesOwedRuns)
+            None
+            RestartBaselines.OwnCheckoutOnly
+            None
+            Set.empty
+            Map.empty
+            (fun () -> Map.empty)
+            dbPath
+            TestPrune.Domain.WalkPolicy.FollowAll
+            root
+            (Some [ runner root "P1" "P1Tests.coveredTest"; runner root "P2" "P2Tests.barTest" ])
+            None
+            None
+            None
+            None
+            []
+
+    let inputs = Map.ofList [ "/repo/P1.fsproj", "a"; "/repo/P2.fsproj", "a" ]
+    let recordingCtx, statuses, _ = makeTestPruneRecordingCtx ()
+    let launched = Collections.Generic.Queue()
+
+    let ctx =
+        { recordingCtx with
+            RepoRoot = root
+            RunExclusiveShared =
+                fun _ _ work _ _ ->
+                    launched.Enqueue work
+                    SharedClaimed
+            ProjectGraph =
+                { recordingCtx.ProjectGraph with
+                    ObserveModel = fun () -> fixtureModel
+                    ObserveProjectInputs = fun () -> Some(fixtureModelGeneration, inputs)
+                    GetAllProjects = fun () -> inputs |> Map.keys |> List.ofSeq } }
+
+    { Root = root
+      Handler = handler
+      Ctx = ctx
+      Launched = launched
+      Statuses = statuses },
+    { handler.Init with
+        RestoredEvidence = EarnedEvidence.restored (Map.ofList [ "P2", ("/repo/P2.fsproj", "a") ]) }
+
+let private fold (daemon: ColdDaemon) event (state: TestPruneState) =
+    daemon.Handler.Update daemon.Ctx state event |> Async.RunSynchronously
+
+/// Execute the one run claimed and not yet executed; its completion is the caller's to fold.
+let private execute (daemon: ColdDaemon) =
+    test <@ daemon.Launched.Count = 1 @>
+    (daemon.Launched.Dequeue()) Ready |> Async.RunSynchronously |> Custom
+
+/// The scan's check of `src/Lib.fsx`, defining `Lib.<name>`.
+let private scanFinds (root: string) (name: string) =
+    let source = Path.Combine(root, "src", "Lib.fsx")
+    let text = $"module Lib\nlet %s{name} = 42\n"
+    Directory.CreateDirectory(Path.Combine(root, "src")) |> ignore
+    File.WriteAllText(source, text)
+
+    let checker = sharedChecker.Value
+    let pipeline = CheckPipeline(checker)
+    pipeline.RegisterProject(source, getScriptOptions checker source text |> Async.RunSynchronously)
+
+    let checkedFile =
+        pipeline.CheckFile(AbsFilePath.create source)
+        |> Async.RunSynchronously
+        |> Option.defaultWith (fun () -> failwith "CheckFile returned None")
+        |> stampFixture
+
+    FileChecked checkedFile, BatchChecked(fakeBatchChecked [ source ])
+
+/// Why the run `check` grades refuses a green; empty when it vouches for one.
+let private refusals (state: TestPruneState) =
+    let evidence = state.Earned.Value
+    test <@ state.EvidenceReceipt |> Option.map _.RunId = Some evidence.RunId @>
+    evidence.FailureReasons
+
+/// `check` asks, the build launches P1, the scan checks the file while P1 runs, and the run
+/// concludes before the scan seals.
+let private concludeBeforeTheSeal (daemon: ColdDaemon) (initial: TestPruneState) found =
+    let running =
+        initial
+        |> fold daemon (Custom OwedRunRequested)
+        |> fold daemon (BuildCompleted BuildSucceeded)
+
+    let completion = execute daemon
+    let concluded = running |> fold daemon found |> fold daemon completion
+    test <@ runsOf daemon.Root "P1" = 1 && runsOf daemon.Root "P2" = 0 @>
+    concluded
+
+[<Fact(Timeout = 60000)>]
+let ``what the cold scan leaves owed after the requested run concluded runs before the check is answered`` () =
+    withTempDir "on-request-late-debt" (fun root ->
+        let found, seal = scanFinds root "covered"
+        let daemon, initial = coldDaemon root false
+        let concluded = concludeBeforeTheSeal daemon initial found
+        test <@ not (List.isEmpty (refusals concluded)) @>
+
+        let relaunched = concluded |> fold daemon seal
+        let answered = relaunched |> fold daemon (execute daemon)
+
+        test <@ runsOf root "P1" = 2 @>
+        test <@ List.isEmpty (refusals answered) @>
+
+        // The request is answered: the session holds again.
+        fold daemon (BuildCompleted BuildSucceeded) answered |> ignore
+        test <@ daemon.Launched.Count = 0 @>)
+
+[<Theory(Timeout = 60000)>]
+[<InlineData(true)>]
+[<InlineData(false)>]
+let ``a passed run vouches for the check once the seal shows that no test covers what the scan found``
+    (launches: bool)
+    =
+    withTempDir "on-request-uncovered-debt" (fun root ->
+        let found, seal = scanFinds root "uncovered"
+        let daemon, initial = coldDaemon root launches
+        let concluded = concludeBeforeTheSeal daemon initial found
+        test <@ not (List.isEmpty (refusals concluded)) @>
+
+        let answered = fold daemon seal concluded
+
+        test <@ daemon.Launched.Count = 0 && runsOf root "P1" = 1 @>
+        test <@ List.isEmpty (refusals answered) @>
+
+        match Seq.last daemon.Statuses with
+        | Completed _ -> ()
+        | other -> failwithf "nothing failed and nothing is owed, got %A" other)
+
+[<Fact(Timeout = 60000)>]
+let ``a red run is still refused when the seal owes no test`` () =
+    withTempDir "on-request-red" (fun root ->
+        let found, seal = scanFinds root "uncovered"
+        let daemon, initial = coldDaemon root false
+        setFailing root "P1" true
+        let answered = concludeBeforeTheSeal daemon initial found |> fold daemon seal
+
+        test
+            <@
+                refusals answered
+                |> List.exists (fun refusal -> refusal.Contains "P1: tests failed")
+            @>
+
+        test
+            <@
+                refusals answered
+                |> List.exists (fun refusal -> refusal.Contains "failures 1 [")
+            @>
+
+        match Seq.last daemon.Statuses with
+        | Failed _ -> ()
+        | other -> failwithf "a red run must stay red, got %A" other)
+
+[<Fact(Timeout = 60000)>]
+let ``what no run has covered still refuses the green, by name`` () =
+    withTempDir "on-request-red-rerun" (fun root ->
+        let found, seal = scanFinds root "covered"
+        let daemon, initial = coldDaemon root false
+        let relaunched = concludeBeforeTheSeal daemon initial found |> fold daemon seal
+
+        // The run for the late debt is claimed, and has not concluded.
+        test
+            <@
+                refusals relaunched
+                |> List.exists (fun refusal -> refusal.Contains "Lib.covered")
+            @>
+
+        setFailing root "P1" true
+        let red = fold daemon (execute daemon) relaunched
+        test <@ refusals red |> List.exists (fun refusal -> refusal.Contains "Lib.covered (P1)") @>)

@@ -491,9 +491,17 @@ let internal endRunFrom (initialMode: TestMode) (executedAny: bool) (state: Test
             "test-prune"
             "Scope stays FULL SUITE: the run launched for it executed no project to a verdict, so the next launch runs every project in full"
 
+    let holdsAgain =
+        TestMode.launchesOwedRuns state.Mode && not (TestMode.launchesOwedRuns mode)
+
     { state with
         InFlight = None
-        Mode = mode }
+        Mode = mode
+        ColdScan =
+            if holdsAgain then
+                ColdScan.onRequestedRunConcluded state.ColdScan
+            else
+                state.ColdScan }
 
 /// The one question every skip in this plugin is really asking: is the
 /// needs-testing queue PROVABLY empty? Unknown debt is never `true` here — an empty
@@ -807,7 +815,7 @@ let private boxBaselineIn
     | ColdScan.Flushed ->
         Error
             "files were already checked this session against the index as it was, so it is not rebuilt under their diff"
-    | ColdScan.NotStarted ->
+    | ColdScan.NotStarted _ ->
         match
             evidence
             |> Option.bind (fun wiring -> wiring.Outcomes |> Option.map (fun o -> wiring, o.Store))

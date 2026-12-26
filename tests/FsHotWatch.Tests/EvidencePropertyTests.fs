@@ -96,7 +96,7 @@ let private mint (m: Mint) =
         m.CurrentInputs
         projectFiles
         m.Expected
-        m.Pending
+        [ for n in 1 .. m.Pending -> OpenObligation.Symbol($"Library.s%d{n}", Set.empty) ]
         m.Baseline
         m.Completed
 

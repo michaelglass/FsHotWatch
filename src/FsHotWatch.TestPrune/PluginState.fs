@@ -280,6 +280,14 @@ type RedConclusion =
         Tree: string
     }
 
+/// Whether a run a command asked for has concluded since the boot scan began. Such a run
+/// was launched before the scan had checked the tree, so the request still wants what the
+/// scan leaves owed (FSHW-195).
+[<RequireQualifiedAccess>]
+type RequestedRun =
+    | NoneConcluded
+    | Concluded
+
 /// How far the boot scan has got, as the symbol index sees it. A run on a cold daemon can
 /// finish while the scan is still checking files, and the analyses are written to the
 /// index only when the boot scan's cohort flushes. Until then the index lacks most of the
@@ -287,32 +295,49 @@ type RedConclusion =
 [<RequireQualifiedAccess>]
 type ColdScan =
     /// No file has been checked yet: nothing suggests a scan, so nothing is waited for.
-    | NotStarted
+    | NotStarted of RequestedRun
     /// Files are being checked; each probe here answers when the boot scan flushes.
-    | InProgress of waiting: System.Threading.Tasks.TaskCompletionSource list
+    | InProgress of waiting: System.Threading.Tasks.TaskCompletionSource list * RequestedRun
     /// The boot scan's cohort has been flushed to the index.
     | Flushed
 
 module ColdScan =
     let onFileChecked (scan: ColdScan) : ColdScan =
         match scan with
-        | ColdScan.NotStarted -> ColdScan.InProgress []
+        | ColdScan.NotStarted requested -> ColdScan.InProgress([], requested)
         | ColdScan.InProgress _
         | ColdScan.Flushed -> scan
+
+    /// The run a command asked for has concluded, and the session holds owed runs again.
+    let onRequestedRunConcluded (scan: ColdScan) : ColdScan =
+        match scan with
+        | ColdScan.NotStarted _ -> ColdScan.NotStarted RequestedRun.Concluded
+        | ColdScan.InProgress(waiting, _) -> ColdScan.InProgress(waiting, RequestedRun.Concluded)
+        | ColdScan.Flushed -> scan
+
+    /// The mode a launch at the boot scan's seal runs under: armed, as the request it
+    /// finishes was, when that request's run concluded before the seal.
+    let modeAtSeal (scan: ColdScan) (mode: TestMode) : TestMode =
+        match scan with
+        | ColdScan.NotStarted RequestedRun.Concluded
+        | ColdScan.InProgress(_, RequestedRun.Concluded) -> TestMode.armOwedRun mode
+        | ColdScan.NotStarted RequestedRun.NoneConcluded
+        | ColdScan.InProgress(_, RequestedRun.NoneConcluded)
+        | ColdScan.Flushed -> mode
 
     /// Answer `probe` now, or hold it until the boot scan flushes.
     let onProbe (probe: System.Threading.Tasks.TaskCompletionSource) (scan: ColdScan) : ColdScan =
         match scan with
-        | ColdScan.InProgress waiting -> ColdScan.InProgress(probe :: waiting)
-        | ColdScan.NotStarted
+        | ColdScan.InProgress(waiting, requested) -> ColdScan.InProgress(probe :: waiting, requested)
+        | ColdScan.NotStarted _
         | ColdScan.Flushed ->
             probe.TrySetResult() |> ignore
             scan
 
     let onBootScanFlushed (scan: ColdScan) : ColdScan =
         match scan with
-        | ColdScan.InProgress waiting -> waiting |> List.iter (fun probe -> probe.TrySetResult() |> ignore)
-        | ColdScan.NotStarted
+        | ColdScan.InProgress(waiting, _) -> waiting |> List.iter (fun probe -> probe.TrySetResult() |> ignore)
+        | ColdScan.NotStarted _
         | ColdScan.Flushed -> ()
 
         ColdScan.Flushed
