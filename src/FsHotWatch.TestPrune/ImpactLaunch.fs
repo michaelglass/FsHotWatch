@@ -368,12 +368,42 @@ type internal LaunchSelection =
         /// The declared files that moved since the evidence was earned. Read for a full-suite
         /// launch too, whose `WouldHaveRun` says what `check` would have selected.
         DeclaredFileEdit: DeclaredFileEdit
+        /// What the paths that moved beside the changed symbols add to their selection.
+        MovedBeside: MovedBesideSymbols
         NarrowedSeeds: string list option
         AlwaysOnly: bool
         /// The projects in `AffectedByProject` only runtime coverage's selection took whole
         /// (`StaticRecord.staticOf`).
         RuntimeOnlyProjects: Set<string>
     }
+
+/// The test projects among `testProjects` that read a repo-relative path, when it is the
+/// project file of a project the model holds: that project and every one that depends on it.
+/// `None` for any other path, and for every path while no model is available, since the graph
+/// may then hold a project without its dependents.
+///
+/// A reference that a moved project file dropped or gained needs no older graph: the project
+/// whose file it is has moved too, and answers for itself and for what depends on it.
+let internal projectFileReaders
+    (repoRoot: string)
+    (graph: ProjectGraphAccessor)
+    (testProjects: Set<string>)
+    : string -> Set<string> option =
+    match ObservedModel.generation graph with
+    | None -> fun _ -> None
+    | Some _ ->
+        let byPath =
+            graph.GetAllProjects()
+            |> List.map (fun fsproj -> AbsProjectPath.create fsproj, fsproj)
+            |> Map.ofList
+
+        fun rel ->
+            Map.tryFind (AbsProjectPath.create (Path.Combine(repoRoot, rel))) byPath
+            |> Option.map (fun fsproj ->
+                fsproj :: graph.GetTransitiveDependentProjects fsproj
+                |> List.map Path.GetFileNameWithoutExtension
+                |> Set.ofList
+                |> Set.intersect testProjects)
 
 /// Select what an impact run launches: the projects covering each launched symbol, the
 /// classes the symbols reach, the shadow trace selection it starts, quarantined failures, the
@@ -654,34 +684,52 @@ let internal selectForLaunch
     // only when nothing was selected. When a symbol edit (or a prior red) selected
     // classes, a fixture, content file or config that moved with it was answered by
     // nobody: the run executed the symbol's classes, and the evidence it earned spoke
-    // for the whole new tree, including the tests that read what moved. Such a move
-    // costs what it costs alone, every project in full.
-    // The projects only runtime coverage's selection takes whole. A move beside symbols
-    // takes every project whole for static selection too, and leaves none.
+    // for the whole new tree, including the tests that read what moved. A moved project
+    // file costs the test projects that depend on its project (`projectFileReaders`,
+    // FSHW-174). Any other path left here costs what it costs alone, every project in full:
+    // the declared files are already answered, by the classes that declare them.
+    let movedBeside =
+        if
+            Option.isNone symbolFreeEdit
+            && unverified
+            && hasCachedResults
+            && not scopeIsFullSuite
+        then
+            SymbolFreeEdit.movedBesideSymbols
+                evidenceLeft
+                inputTreeLeft
+                (compiledFiles ())
+                (db.GetSymbolsInFile >> List.isEmpty >> not)
+            |> MovedBesideSymbols.costOf (projectFileReaders repoRoot ctx.ProjectGraph (fullSuiteProjects configs))
+        else
+            MovedBesideSymbols.Nothing
+
+    // The projects only runtime coverage's selection takes whole. A project that a move beside
+    // symbols takes whole is taken whole for static selection too, and is not one of them.
     let affectedByProject, runtimeOnlyProjects =
         let runtimeOnly = Set.difference forceRunProjects widenings.StaticForceRunProjects
 
-        let moved =
-            if
-                Option.isNone symbolFreeEdit
-                && unverified
-                && hasCachedResults
-                && not scopeIsFullSuite
-            then
-                SymbolFreeEdit.movedBesideSymbols
-                    evidenceLeft
-                    inputTreeLeft
-                    (compiledFiles ())
-                    (db.GetSymbolsInFile >> List.isEmpty >> not)
-            else
-                []
-
-        match moved with
-        | [] -> affectedByProject, runtimeOnly
-        | moved ->
+        match movedBeside with
+        | MovedBesideSymbols.Nothing -> affectedByProject, runtimeOnly
+        // An empty selection runs every project, unless every changed symbol is known to have
+        // no covering test: adding the readers to it would narrow the run to them.
+        | MovedBesideSymbols.ReadBy _ when
+            Map.isEmpty affectedByProject
+            && not (UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered)
+            ->
+            affectedByProject, runtimeOnly
+        | MovedBesideSymbols.ReadBy(paths, readers) ->
             Logging.info
                 "test-prune"
-                $"The tree also moved by %d{List.length moved} path(s) no symbol selection answers for (%s{describeAll moved}); running every project in full"
+                $"The tree also moved by %d{List.length paths} project file(s) (%s{describeAll paths}); adding in full the %d{Set.count readers} test project(s) that are or depend on their projects (%s{describeAll readers})"
+
+            readers
+            |> Set.fold (fun selected project -> Map.add project [] selected) affectedByProject,
+            Set.difference runtimeOnly readers
+        | MovedBesideSymbols.ReadersUnknown paths ->
+            Logging.info
+                "test-prune"
+                $"The tree also moved by %d{List.length paths} path(s) no symbol selection answers for and no project is known to read (%s{describeAll paths}); running every project in full"
 
             fullSuiteProjects configs |> Seq.map (fun project -> project, []) |> Map.ofSeq, Set.empty
 
@@ -729,6 +777,7 @@ let internal selectForLaunch
       InputTree = inputTree
       SymbolFreeEdit = symbolFreeEdit
       DeclaredFileEdit = declaredFileEdit
+      MovedBeside = movedBeside
       NarrowedSeeds = narrowedSeeds
       AlwaysOnly = alwaysOnly
       RuntimeOnlyProjects = runtimeOnlyProjects }

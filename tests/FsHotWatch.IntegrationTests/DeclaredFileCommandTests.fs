@@ -3,8 +3,10 @@
 /// with no command asking for a scan, and no other class.
 module FsHotWatch.Tests.DeclaredFileCommandTests
 
+open System
 open System.IO
 open Xunit
+open FsHotWatch
 open FsHotWatch.Tests.TestHelpers
 open FsHotWatch.Tests.ColdCheckFixture
 
@@ -63,8 +65,61 @@ let private write (root: string) (rel: string) (text: string) =
 /// How long the watcher may take to report an edit. No bound of fshw's stands behind it: macOS
 /// delivers the event, and on 2026-12-24 fseventsd delivered none to any process for 203 s
 /// (FSHW-170). The daemon warns of such a stall after 10 s, in the log a failure prints. A stall
-/// that outlasts this wait skips the test (`FileEventControl`).
+/// that outlasts this wait skips the test when the independent control got nothing either
+/// (`FileEventControl`); the daemon's log is then only quoted (`withDaemonLog`).
 let private deliveryWaitMs = 360000
+
+/// `withEnv` changes this process's environment.
+[<Collection(LogGlobalCollectionName)>]
+type SkipDecisionTests() =
+    [<Fact(Timeout = SyncHangBackstopMs)>]
+    member _.``the control alone decides between skip and fail, and an unresolved stall in the log is only quoted``() =
+        let stall =
+            StreamCanary.overdueLine
+                "/r/src, /r/tests"
+                (TimeSpan.FromSeconds 20.0)
+                (StreamCanary.WitnessAnswer.Silent(TimeSpan.FromSeconds 10.0))
+
+        let after line =
+            line "/r/src, /r/tests" (TimeSpan.FromSeconds 90.0)
+
+        let late = after StreamCanary.lateLine StreamCanary.Arrival.Event
+        let dropped = after StreamCanary.lateLine StreamCanary.Arrival.MustScan
+        let never = after StreamCanary.neverLine
+        let log lines = String.concat "\n" ("started" :: lines)
+
+        /// How a wait that ended so ends its test, beside this log.
+        let ended (ending: FileEventControl.Ending) (lines: string list) =
+            let mutable result = None
+
+            // The skip is this test's subject, so it stays off the check's list of skipped tests.
+            withEnv FileEventControl.SkipListVariable None (fun () ->
+                try
+                    Assert.True(FileEventControl.concluded ending, "no test ran")
+                with failure ->
+                    result <- Some(withDaemonLog (log lines) failure))
+
+            result.Value
+
+        let silence: FileEventControl.Silence =
+            { Waited = TimeSpan.FromSeconds 360.0
+              ControlWaited = TimeSpan.FromSeconds 350.0
+              ControlWrites = 175 }
+
+        let unresolved = [ [ stall ]; [ stall; never ]; [ stall; late; stall ] ]
+        let settled = [ []; [ stall; late ]; [ stall; dropped ] ]
+
+        for lines in unresolved @ settled do
+            let skipped = ended (FileEventControl.Ending.MachineSilent silence) lines
+            Assert.IsType<Xunit.Sdk.SkipException> skipped |> ignore
+            // One marker, at the start, or xUnit does not read a skip or shows the marker in its reason.
+            Assert.Equal(0, skipped.Message.LastIndexOf Xunit.v3.DynamicSkipToken.Value)
+            Assert.Contains(FileEventControl.skipReason silence, skipped.Message)
+            Assert.Equal(List.contains lines unresolved, skipped.Message.Contains stall)
+
+            let failed = ended FileEventControl.Ending.TimedOut lines
+            Assert.IsNotType<Xunit.Sdk.SkipException> failed |> ignore
+            Assert.Contains(log lines, failed.Message)
 
 [<Fact(Timeout = 900000)>]
 let ``an edit to a declared file outside the roots runs only its class, with no command asking`` () =

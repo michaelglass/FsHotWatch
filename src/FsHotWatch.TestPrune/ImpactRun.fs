@@ -201,8 +201,13 @@ let internal runTestsWithImpactWith
                 UncoveredChanges.isAll inputs.ChangedSymbolsAllUncovered
                 && not inputs.OnCheckoutBaselineOnly
 
+            // A path that moved beside uncovered symbols owes its readers a run of its own: that
+            // no test covers the symbols says nothing about it (FSHW-174).
             let nothingForced =
-                totalClasses = 0 && Set.isEmpty forceRunProjects && not hasQuarantinedFailures
+                totalClasses = 0
+                && Set.isEmpty forceRunProjects
+                && not hasQuarantinedFailures
+                && not (MovedBesideSymbols.forcesARun selected.MovedBeside)
 
             // Either route runs no test, so it earns no evidence: its completion keeps what
             // this daemon already earned for the model, by the completion's own rule
