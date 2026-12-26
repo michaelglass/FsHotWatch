@@ -279,3 +279,89 @@ let ``a URL constant repointed between builds moves its edge`` () =
                 storedRouteEdges repo = (baseEdges
                                          |> Set.add ("App.Tests.ViaConstantTests.Run", "App.Handlers.Users.getUser"))
             @>)
+
+/// Every way a file can hold the orders URL, one module per shape, each binding `url`.
+module ``URL constant shapes hold the same edges whichever files are parsed`` =
+
+    /// `url` is bound to the literal itself: a test reading it reaches the route.
+    let private declaring =
+        [ "let url = \"/api/orders/{id}\""
+          "let url=\"/api/orders/{id}\""
+          "let url: string = \"/api/orders/{id}\""
+          "[<Literal>]\nlet url = @\"/api/orders/{id}\""
+          "let url = \"\"\"/api/orders/{id}\"\"\""
+          "let url = ( (\"/api/orders/{id}\": string) )"
+          "let url = begin \"/api/orders/{id}\" end"
+          "let url = (* where *) \"/api/orders/{id}\""
+          "let url =\n    \"/api/orders/{id}\""
+          "let url =\r\n    \"/api/orders/{id}\""
+          "let url = // where\n    \"/api/orders/{id}\""
+          "let url =\n    // where\n\n    (\"/api/orders/{id}\")"
+          "let url =\n#if NEVER\n    \"/other\"\n#else\n    \"/api/orders/{id}\"\n#endif"
+          "let url = \"\\\n    /api/orders/{id}\""
+          "let url = \"\\\r\n    /api/orders/{id}\""
+          "let rec other = \"/other\"\nand url = \"/api/orders/{id}\"" ]
+
+    /// `url` is bound to something else that holds the literal: never a URL constant.
+    let private holding =
+        [ "let url = { Path = \"/api/orders/{id}\" }"
+          "let url =\n    { Name = \"orders\"\n      Path = \"/api/orders/{id}\" }"
+          "let url = Link(path = \"/api/orders/{id}\")"
+          "let url = <@ path = \"/api/orders/{id}\" @>"
+          "let url = get \"/api/orders/{id}\""
+          "let url = client.Get(\"/api/orders/{id}\")"
+          "let url = [ \"/api/orders/{id}\"; \"/other\" ]"
+          "let url = \"/api/orders/{id}\" + suffix"
+          "let url () =\n    let path = \"/api/orders/{id}\"\n    path"
+          "// let url = \"/api/orders/{id}\"\nlet url = 1" ]
+
+    /// A comment that makes the filter admit any file, on a last line so that no other line
+    /// moves: a tree whose files all end with it is the tree as an unfiltered refresh reads it.
+    let private admitted = "\n// = \"/\"\n"
+
+    let private shapeFiles (ending: string) : TreeFile list =
+        declaring @ holding
+        |> List.mapi (fun i body ->
+            { Path = $"src/Shape%d{i}.fs"
+              Text = $"module Shape%d{i}\n\n%s{body}\n%s{ending}"
+              Symbols = [ $"Shape%d{i}.url" ] })
+
+    let private readers: TreeFile list =
+        declaring @ holding
+        |> List.mapi (fun i _ ->
+            { Path = $"tests/IntTests/Shape%d{i}Tests.fs"
+              Text = $"type Shape%d{i}Tests() =\n    [<Fact>]\n    member _.Run() = ignore Shape%d{i}.url\n"
+              Symbols = [ $"App.Tests.Shape%d{i}Tests.Run" ] })
+
+    let private edgesAndParses (ending: string) =
+        let shapes = shapeFiles ending
+        let edges = ref Set.empty
+
+        withRepo (baseTree @ shapes @ readers) [ usersRoute; ordersRoute ] (fun repo ->
+            indexBuild repo []
+            edges.Value <- storedRouteEdges repo)
+
+        let cache = StringRouteConstants.ParseCache()
+
+        StringRouteConstants.buildConstantMapFrom
+            (cache.Sources(shapes |> List.map (fun file -> file.Path, file.Text)))
+            (set [ ordersRoute.UrlPattern ])
+        |> ignore
+
+        edges.Value, cache.Parses
+
+    [<Fact>]
+    let ``the filter parses fewer files and stores the same edges`` () =
+        let filtered, filteredParses = edgesAndParses ""
+        let unfiltered, unfilteredParses = edgesAndParses admitted
+
+        let expected =
+            declaring
+            |> List.mapi (fun i _ -> $"App.Tests.Shape%d{i}Tests.Run", "App.Handlers.Orders.getOrder")
+            |> Set.ofList
+            |> Set.union baseEdges
+
+        test <@ unfiltered = expected @>
+        test <@ filtered = unfiltered @>
+        test <@ unfilteredParses = declaring.Length + holding.Length @>
+        test <@ filteredParses < unfilteredParses @>

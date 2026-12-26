@@ -3081,3 +3081,41 @@ module Routes =
             StringRouteConstants.buildConstantMap [ ("Routes.fs", source) ] (set [ "/settings" ])
 
         test <@ Map.tryFind "Routes.settingsUrl" map = Some(set [ "/settings" ]) @>
+
+/// AUTOMATION-1964: a restarted daemon starts with an empty parse cache, so its first extension
+/// refresh parsed every file with a `"/` anywhere in it (909 files, 8.8 s, for the 75 that
+/// declare a URL constant).
+module ``StringRouteConstants parse only what can declare a constant`` =
+
+    let private constantsAndParses (source: string) =
+        let cache = StringRouteConstants.ParseCache()
+
+        let map =
+            StringRouteConstants.buildConstantMapFrom (cache.Sources [ "Routes.fs", source ]) (set [ "/settings" ])
+
+        Map.tryFind "Routes.url" map, cache.Parses
+
+    [<Theory>]
+    [<InlineData("let test () = get \"/settings\"")>]
+    [<InlineData("let test () =\n    client.Get(\"/settings\")")>]
+    [<InlineData("let urls = [ \"/settings\"; \"/settings/a\" ]")>]
+    let ``a file that only uses a URL literal is not parsed`` (body: string) =
+        test <@ constantsAndParses $"module Routes\n\n%s{body}\n" = (None, 0) @>
+
+    /// The positive control: every spelling the parser resolves is still parsed and resolved.
+    [<Theory>]
+    [<InlineData("let url = \"/settings\"")>]
+    [<InlineData("let url=\"/settings\"")>]
+    [<InlineData("let url: string = \"/settings\"")>]
+    [<InlineData("[<Literal>]\nlet url = @\"/settings\"")>]
+    [<InlineData("let url = \"\"\"/settings\"\"\"")>]
+    [<InlineData("let url =\n    \"/settings\"")>]
+    [<InlineData("let url =\r\n    \"/settings\"")>]
+    [<InlineData("let url = ( (\"/settings\": string) )")>]
+    [<InlineData("let url = begin \"/settings\" end")>]
+    [<InlineData("let url = (* where *) \"/settings\"")>]
+    [<InlineData("let url = // where\n    \"/settings\"")>]
+    [<InlineData("let url =\n    // where\n\n    (\"/settings\")")>]
+    [<InlineData("let url =\n#if NEVER\n    \"/other\"\n#else\n    \"/settings\"\n#endif")>]
+    let ``every spelling of a URL constant is parsed and resolved`` (body: string) =
+        test <@ constantsAndParses $"module Routes\n\n%s{body}\n" = (Some(set [ "/settings" ]), 1) @>

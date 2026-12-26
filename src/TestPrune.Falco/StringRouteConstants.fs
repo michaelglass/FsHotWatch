@@ -1,5 +1,6 @@
 namespace TestPrune.Falco
 
+open System
 open System.Text.RegularExpressions
 open FSharp.Compiler.CodeAnalysis
 open FSharp.Compiler.Syntax
@@ -90,21 +91,59 @@ module StringRouteConstants =
         private
             { Files: (string * Lazy<(string * string) list>) list }
 
-    /// The URL constants one file declares. A file with no `"/` in its text is never parsed:
-    /// a URL constant's value is a string literal starting with `/`, and every spelling of one
-    /// (`"/…"`, `@"/…"`, `"""/…"""`) puts a quote directly before that slash.
+    /// Whether the quote at `quote` can open a literal whose value starts with `/`: the slash
+    /// follows it, or a line continuation does, which drops the break and the next line's indent.
+    let private canOpenUrl (text: string) (quote: int) : bool =
+        let rest = text.AsSpan(quote + 1)
+        rest.StartsWith "/" || rest.StartsWith "\\\n" || rest.StartsWith "\\\r\n"
+
+    /// Whether the literal opened by the quote at `quote` can be a binding's value: what stands
+    /// before it, past blanks and parentheses, is the binding's `=`, or `begin`, a comment or a
+    /// compiler directive between the two.
+    let private canBeBound (text: string) (quote: int) : bool =
+        // `@"/…"` and `"""/…"""` open with more than the one quote.
+        let opening = text.AsSpan(0, quote).TrimEnd('"').TrimEnd('@')
+        let before = opening.TrimEnd(" \t\r\n(")
+        let lineStart = before.LastIndexOf '\n' + 1
+        let line = before.Slice lineStart
+        let endsItsLine = opening.Slice(before.Length).Contains '\n'
+
+        before.EndsWith "="
+        || before.EndsWith "begin"
+        || before.EndsWith "*)"
+        || (endsItsLine
+            && (line.Contains("//", StringComparison.Ordinal) || line.TrimStart().StartsWith "#"))
+
+    /// Whether `text` can declare a URL constant at all: false only when parsing it could find
+    /// none, so an unparsed file never loses a constant. Most files holding a `"/` only pass it
+    /// to a call, and parsing them all was most of a restarted daemon's first extension
+    /// refresh (AUTOMATION-1964).
+    let private mayDeclareConstant (text: string) : bool =
+        let rec from (start: int) =
+            match text.IndexOf('"', start) with
+            | -1 -> false
+            | quote -> (canOpenUrl text quote && canBeBound text quote) || from (quote + 1)
+
+        from 0
+
+    /// The URL constants one file declares; `[]` for a file that does not parse.
     let private constantsOf (path: string) (text: string) : (string * string) list =
-        if not (text.Contains "\"/") then
+        try
+            parseConstants path text
+        with _ ->
             []
-        else
-            try
-                parseConstants path text
-            with _ ->
-                []
 
     /// Wrap in-memory `(fileName, source)` pairs for `buildConstantMapFrom`.
     let constantSources (files: (string * string) list) : ConstantSources =
-        { Files = files |> List.map (fun (path, text) -> text, lazy (constantsOf path text)) }
+        { Files =
+            files
+            |> List.map (fun (path, text) ->
+                text,
+                lazy
+                    (if mayDeclareConstant text then
+                         constantsOf path text
+                     else
+                         [])) }
 
     /// Parsed constants kept between calls, keyed by a file's path AND full text, so a
     /// result read from it is exactly what parsing that text would give: an edited file
@@ -112,7 +151,12 @@ module StringRouteConstants =
     /// so the cache holds one tree, not the history of every tree it has seen.
     type ParseCache() =
         let gate = obj ()
+        let mutable parses = 0
         let mutable parsed = Map.empty<string * string, Lazy<(string * string) list>>
+
+        /// How many files this cache has handed to the F# parser: a restart's first refresh
+        /// pays for every one of them (AUTOMATION-1964).
+        member _.Parses: int = System.Threading.Volatile.Read(&parses)
 
         /// `constantSources`, reusing the parse of every file whose path and text are
         /// unchanged since the previous call.
@@ -125,7 +169,14 @@ module StringRouteConstants =
 
                         match Map.tryFind key parsed with
                         | Some constants -> key, constants
-                        | None -> key, lazy (constantsOf path text))
+                        | None ->
+                            key,
+                            lazy
+                                (if mayDeclareConstant text then
+                                     System.Threading.Interlocked.Increment(&parses) |> ignore
+                                     constantsOf path text
+                                 else
+                                     []))
 
                 parsed <- Map.ofList entries
 
