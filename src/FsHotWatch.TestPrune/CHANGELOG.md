@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: a full green run files its `test-baseline` record though a configured test project has no key, such as one outside
+  the discovery roots (FSHW-184). One such project refused the whole record, so a repository that has one never filed any.
+  The record now leaves the project out, and the log line names it and says why (`left-out=1 … — left out, so not vouched
+  for: …`). A checkout that restarts from the record runs that project whole. A keyed project that did not pass still
+  refuses the record.
 - fix: `test-rerun` answers with its totals and exit code when its tests have finished, though the symbol index is still
   folding or traces are still being stored (FSHW-155). Its run waited for them longer than `test-rerun` itself did,
   which then said "NOTHING RAN TO COMPLETION", exit 6. The run now stops waiting for traces 30 s before `--wait-sec` ends

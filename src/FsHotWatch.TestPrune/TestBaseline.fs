@@ -1,6 +1,7 @@
 /// The `test-baseline` record (AUTOMATION-1587, design §4.1): "every runnable project passed
-/// full-scope on tree T", filed box-wide in the ADR-059 outcome store under T's receipt
-/// identity, with what a neighbour tree would need to diff against T.
+/// full-scope on tree T" (naming apart those it cannot key, below), filed box-wide in the
+/// ADR-059 outcome store under T's receipt identity, with what a neighbour tree would need to
+/// diff against T.
 ///
 /// Step 2 wrote these records in shadow, to be counted and measured (records per land,
 /// bytes). Their one reader is `checkoutRecordFor` (steps 4-5): a restarted daemon whose
@@ -11,9 +12,11 @@
 /// A record is filed only when all of these hold at a run's completion:
 ///   * the completion EARNED the full-suite baseline (`earnsBaseline`: a full run that passed
 ///     every runnable project — never a red or stop-on-fail run, AUTOMATION-1581);
-///   * every runnable project's newest full-scope record at its CURRENT K_P is a pass, filed
-///     by this run or REPLAYED by it from another run: K_P names the project's inputs as
-///     they are now, so either says the same (AUTOMATION-1682, ADR-071);
+///   * every KEYED runnable project's newest full-scope record at its CURRENT K_P is a pass,
+///     filed by this run or REPLAYED by it from another run: K_P names the project's inputs as
+///     they are now, so either says the same (AUTOMATION-1682, ADR-071). A runnable project
+///     with no K_P is left out and named (`unkeyed`, FSHW-184): the run passed it, but nothing
+///     identifies its inputs, so the record vouches for nothing of it and it runs whole;
 ///   * the impact index is sealed at the receipt tree (`SealedTree` = T): the per-file
 ///     analysis identities read from it describe T's bytes, not an earlier tree's.
 ///
@@ -104,7 +107,8 @@ type Refusal =
     | NoReceiptTree
     /// The index was sealed at another tree, or never sealed.
     | NotSealed of sealedTree: string option * receiptTree: string
-    /// A runnable project's newest full-scope record at its current K_P is missing or a fail.
+    /// A keyed runnable project's newest full-scope record at its current K_P is missing or a
+    /// fail; or no runnable project has a K_P at all, so there is nothing to vouch for.
     | LacksFullPass of project: string * why: string
     /// Analysable files with no single analysis record in the store under any project that
     /// compiles them: none filed (or evicted), or a linked file whose projects' records hold
@@ -155,6 +159,8 @@ type Written =
         IndexBytes: int64
         /// The projects whose full pass this run replayed from another run, and whose.
         Replayed: Map<string, ReplayedFrom>
+        /// The runnable projects left out for want of a K_P, and why each has none (FSHW-184).
+        Unkeyed: Map<string, string>
     }
 
 /// Who files, and when.
@@ -234,6 +240,10 @@ type CheckoutRecord =
         /// Each runnable project at T and the full-run K_P key its pass rests on: what a box
         /// baseline re-checks per project at restart (AUTOMATION-1793 step 2b).
         FullKeys: Map<string, string>
+        /// Each runnable project the run at T passed without a K_P, and why it had none
+        /// (FSHW-184). T's pass executed it and vouches for nothing of it. Empty for a record
+        /// filed when such a project still refused the whole baseline.
+        Unkeyed: Map<string, string>
         /// The K_P inputs a test run depends on that T's manifest never holds
         /// (`TestEvidenceKey.EvidenceKnownInputs`), each with its digest at T: a box baseline
         /// accepts such an input of a project's content labels only while it is unchanged.
@@ -280,8 +290,8 @@ let private rowOf (r: JsonElement) : (string * string * RowAnalysis option) opti
         None
 
 /// The record's object `name` of string values as a map: `projects` (each project and the K_P
-/// key text its pass rests on) and `knownInputs`. A record without it names none, and a value
-/// that is not a string is no entry.
+/// key text its pass rests on), `unkeyed` and `knownInputs`. A record without the object names
+/// none, and a value that is not a string is no entry.
 let private stringsOf (o: JsonElement) (name: string) : Map<string, string> =
     match Json.tryProp o name with
     | Some named when named.ValueKind = JsonValueKind.Object ->
@@ -422,6 +432,7 @@ let private parseRecord
                         |> List.choose (fun (path, _, analysis) -> analysis |> Option.map (fun a -> path, a))
                         |> Map.ofList
                       FullKeys = stringsOf o "projects"
+                      Unkeyed = stringsOf o "unkeyed"
                       KnownInputs = stringsOf o "knownInputs"
                       FiledAt = filedAt
                       CompileModel = compileModelOf o
@@ -497,62 +508,98 @@ let appendIndex (store: OutcomeRecords.IOutcomeStore) (producer: Producer) (entr
     OutcomeStore.Through.supersede store (recordOf indexKey "index" None producer) (Some(indexOutputs entries pinned))
     |> Option.map (fun bytes -> entries.Length, bytes)
 
+/// What a completed run says of one runnable project.
+[<RequireQualifiedAccess>]
+type private Judged =
+    | Passed of FullPass
+    /// It has no K_P, so there is no record to look for.
+    | Unkeyed of why: string
+    /// It has a K_P whose newest full-scope record is no pass of a run.
+    | NotPassed of why: string
+
+/// The runnable projects of a run whose every keyed project passed.
+type private FullPasses =
+    { Passed: Map<string, FullPass>
+      Unkeyed: Map<string, string> }
+
 /// Each runnable project's full pass at its current K_P, or why it has none. The newest
 /// full-scope record at K_P decides, whichever run filed it. K_P names the project's inputs
 /// as they are now (its closure, packages, toolchain, loaded environment and scope), so a
 /// pass another run filed there says what a pass of this run would, and it is the very
 /// record this run's own green replayed (AUTOMATION-1682, ADR-071). A newer fail there
-/// refuses; a record at another K_P is no record.
+/// refuses; a record at another K_P is no record. A project with no K_P refuses nothing
+/// (FSHW-184), unless no project has one.
 let private fullPasses
     (store: OutcomeRecords.IOutcomeStore)
     (runId: string)
     (runnable: Set<string>)
     (fullKeys: Map<string, Result<string, string>>)
-    : Result<Map<string, FullPass>, Refusal list> =
+    : Result<FullPasses, Refusal list> =
+    let passAt (text: string) =
+        match ActionKey.KeyValue.tryParse text with
+        | None -> Judged.NotPassed $"%s{text} is not a key"
+        | Some key ->
+            match OutcomeStore.Through.lookup store key with
+            | None -> Judged.NotPassed "no full-scope record at its current K_P"
+            | Some r when r.Outcome = OutcomeStore.Outcome.Fail ->
+                Judged.NotPassed "its newest full-scope record is a fail"
+            | Some r ->
+                match r.Producer.RunId with
+                | None ->
+                    Judged.NotPassed
+                        $"its full-scope pass, filed in %s{r.Producer.Worktree}, names no run (every test run names itself)"
+                | Some earner when earner = runId -> Judged.Passed(FullPass.EarnedHere key.Text)
+                | Some earner ->
+                    Judged.Passed(
+                        FullPass.Replayed(
+                            key.Text,
+                            { RunId = earner
+                              Worktree = r.Producer.Worktree }
+                        )
+                    )
+
     let judged =
         [ for project in runnable ->
               project,
               match Map.tryFind project fullKeys with
               | None ->
-                  Error
+                  Judged.Unkeyed
                       "no K_P: the project model does not name it (not in the project model; a test project outside the daemon's discovery roots is never modelled)"
-              | Some(Error why) -> Error $"no K_P: %s{why}"
-              | Some(Ok text) ->
-                  match ActionKey.KeyValue.tryParse text with
-                  | None -> Error $"no K_P: %s{text} is not a key"
-                  | Some key ->
-                      match OutcomeStore.Through.lookup store key with
-                      | None -> Error "no full-scope record at its current K_P"
-                      | Some r when r.Outcome = OutcomeStore.Outcome.Fail ->
-                          Error "its newest full-scope record is a fail"
-                      | Some r ->
-                          match r.Producer.RunId with
-                          | None ->
-                              Error
-                                  $"its full-scope pass, filed in %s{r.Producer.Worktree}, names no run (every test run names itself)"
-                          | Some earner when earner = runId -> Ok(FullPass.EarnedHere key.Text)
-                          | Some earner ->
-                              Ok(
-                                  FullPass.Replayed(
-                                      key.Text,
-                                      { RunId = earner
-                                        Worktree = r.Producer.Worktree }
-                                  )
-                              ) ]
+              | Some(Error why) -> Judged.Unkeyed $"no K_P: %s{why}"
+              | Some(Ok text) -> passAt text ]
 
-    match
+    let pick (chooser: Judged -> 'a option) =
         judged
-        |> List.choose (fun (project, r) ->
-            match r with
-            | Error why -> Some(Refusal.LacksFullPass(project, why))
-            | Ok _ -> None)
-    with
-    | [] ->
-        judged
-        |> List.choose (fun (project, r) -> r |> Result.toOption |> Option.map (fun k -> project, k))
-        |> Map.ofList
-        |> Ok
-    | refusals -> Error refusals
+        |> List.choose (fun (project, j) -> chooser j |> Option.map (fun value -> project, value))
+
+    let passed =
+        pick (fun j ->
+            match j with
+            | Judged.Passed pass -> Some pass
+            | Judged.Unkeyed _
+            | Judged.NotPassed _ -> None)
+
+    let unkeyed =
+        pick (fun j ->
+            match j with
+            | Judged.Unkeyed why -> Some why
+            | Judged.Passed _
+            | Judged.NotPassed _ -> None)
+
+    let notPassed =
+        pick (fun j ->
+            match j with
+            | Judged.NotPassed why -> Some why
+            | Judged.Passed _
+            | Judged.Unkeyed _ -> None)
+
+    match passed, notPassed with
+    | _ :: _, [] ->
+        Ok
+            { Passed = Map.ofList passed
+              Unkeyed = Map.ofList unkeyed }
+    | _, _ :: _ -> Error(notPassed |> List.map Refusal.LacksFullPass)
+    | [], [] -> Error(unkeyed |> List.map Refusal.LacksFullPass)
 
 /// A manifest row as filing writes it.
 type private FiledRow =
@@ -607,7 +654,7 @@ let private baselineOutputs
     (facts: Facts)
     (tree: string)
     (rows: FiledRow list)
-    (projects: Map<string, FullPass>)
+    (passes: FullPasses)
     (knownInputs: (string * string) list)
     (runtimeCoverage: Map<string, RuntimeCoverageBaseline>)
     : string =
@@ -619,7 +666,7 @@ let private baselineOutputs
     let p = JsonObject()
     let replayed = JsonObject()
 
-    for KeyValue(project, pass) in projects do
+    for KeyValue(project, pass) in passes.Passed do
         p[project] <- FullPass.key pass
 
         match pass with
@@ -632,6 +679,12 @@ let private baselineOutputs
 
     o["projects"] <- p
     o["replayed"] <- replayed
+    let unkeyed = JsonObject()
+
+    for KeyValue(project, why) in passes.Unkeyed do
+        unkeyed[project] <- why
+
+    o["unkeyed"] <- unkeyed
     let known = JsonObject()
 
     for path, digest in knownInputs do
@@ -694,8 +747,8 @@ let internal knownInputsAt
 /// File T's baseline and name it in the index, or say which conditions refused it. The
 /// cheap conditions are judged first and all of them reported; the projects' K_P keys
 /// (`fullKeys`, which hashes the tree) and the index's file keys are read only once those
-/// hold. Every analysable file is pinned to its analysis record in `store`, read under
-/// `root` through each project `projectsOf` says compiles it (`pinRows`), or nothing is filed.
+/// hold. A project with no K_P is left out and named, as long as another has one. Every
+/// analysable file is pinned to its analysis record in `store`, read under `root` through each project `projectsOf` says compiles it (`pinRows`), or nothing is filed.
 /// The index's complete runtime coverage (`runtimeCoverage`) is filed for the projects T passed.
 /// Never throws for a store that cannot be written: that is `NotFiled`.
 let file
@@ -722,10 +775,10 @@ let file
     match cheap, store, facts.ReceiptTree with
     | [], Some store, Some(tree, entries) ->
         fullPasses store facts.RunId facts.RunnableProjects (fullKeys ())
-        |> Result.bind (fun projects ->
+        |> Result.bind (fun passes ->
             pinRows store root projectsOf entries (fileKeys ())
-            |> Result.map (fun rows -> projects, rows))
-        |> Result.bind (fun (projects, rows) ->
+            |> Result.map (fun rows -> passes, rows))
+        |> Result.bind (fun (passes, rows) ->
             let key = keyOf tree
 
             let outputs =
@@ -733,9 +786,10 @@ let file
                     facts
                     tree
                     rows
-                    projects
+                    passes
                     (knownInputsAt root entries (contentInputs ()))
-                    (runtimeCoverage () |> Map.filter (fun project _ -> projects.ContainsKey project))
+                    (runtimeCoverage ()
+                     |> Map.filter (fun project _ -> passes.Passed.ContainsKey project))
 
             match
                 OutcomeStore.Through.supersede store (recordOf key tree (Some facts.RunId) producer) (Some outputs)
@@ -754,7 +808,7 @@ let file
                 Ok
                     { Key = key.Value
                       Tree = tree
-                      Projects = projects.Count
+                      Projects = passes.Passed.Count
                       Files = entries.Length
                       Identified =
                         rows
@@ -766,8 +820,9 @@ let file
                       Bytes = bytes
                       IndexEntries = indexEntries
                       IndexBytes = indexBytes
+                      Unkeyed = passes.Unkeyed
                       Replayed =
-                        projects
+                        passes.Passed
                         |> Map.toList
                         |> List.choose (fun (project, pass) ->
                             match pass with
@@ -803,13 +858,26 @@ let private detail (refusal: Refusal) =
 
 /// The completion's one log line. Every line starts `test-baseline: written` or
 /// `test-baseline: not written`, carries `run=`, and a refusal names each failed condition
-/// as a `reason=` token, so a daemon log can be counted by grep.
+/// as a `reason=` token, so a daemon log can be counted by grep. A written line names each
+/// project the baseline leaves out, and why.
 let describe (runId: string) (elapsedMs: int64) (outcome: Result<Written, Refusal list>) : string =
     match outcome with
     | Ok w ->
+        let leftOut =
+            if Map.isEmpty w.Unkeyed then
+                ""
+            else
+                let named =
+                    w.Unkeyed
+                    |> Map.toList
+                    |> List.map (fun (project, why) -> $"%s{project} (%s{why})")
+                    |> String.concat "; "
+
+                $" — left out, so not vouched for: %s{named}"
+
         $"test-baseline: written run=%s{runId} tree=%s{w.Tree} projects=%d{w.Projects} files=%d{w.Files} "
         + $"identities=%d{w.Identified} bytes=%d{w.Bytes} index=%d{w.IndexEntries}/%d{IndexCapacity} "
-        + $"index-bytes=%d{w.IndexBytes} replayed=%d{w.Replayed.Count} ms=%d{elapsedMs}"
+        + $"index-bytes=%d{w.IndexBytes} replayed=%d{w.Replayed.Count} left-out=%d{w.Unkeyed.Count} ms=%d{elapsedMs}%s{leftOut}"
     | Error refusals ->
         let tokens = refusals |> List.map token |> List.distinct |> String.concat ","
         let details = refusals |> List.map detail |> String.concat "; "

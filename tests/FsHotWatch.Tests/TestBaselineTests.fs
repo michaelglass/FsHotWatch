@@ -319,64 +319,84 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 @>
         | Ok _ -> failwith "filed a baseline over a failed project"
 
-        // A project the model does not name has no entry at all; one whose key failed names why.
-        let noKey () =
-            Map.ofList [ "TA", Ok (fullKeyOf "TA").Value.Text ]
-
-        let keyFailed () =
-            Map.ofList
-                [ "TA", Ok (fullKeyOf "TA").Value.Text
-                  "TB", Error "project options unknown for tests/TB/TB.fsproj" ]
-
-        match
-            TestBaseline.file
-                (Some store)
-                root
-                projectsOf
-                keyFailed
-                noContentInputs
-                fileKeys
-                noCoverage
-                (producerAt t0)
-                facts
-        with
-        | Error refusals ->
-            test
-                <@
-                    refusals
-                    |> List.exists (function
-                        | TestBaseline.Refusal.LacksFullPass("TB", why) ->
-                            why.Contains "project options unknown for tests/TB/TB.fsproj"
-                        | _ -> false)
-                @>
-        | Ok _ -> failwith "filed a baseline over a project whose key failed"
-
-        match
-            TestBaseline.file
-                (Some store)
-                root
-                projectsOf
-                noKey
-                noContentInputs
-                fileKeys
-                noCoverage
-                (producerAt t0)
-                facts
-        with
-        | Error refusals ->
-            test
-                <@
-                    refusals
-                    |> List.exists (function
-                        | TestBaseline.Refusal.LacksFullPass("TB", why) -> why.Contains "not in the project model"
-                        | _ -> false)
-                @>
-        | Ok _ -> failwith "filed a baseline over an unkeyed project"
-
         test <@ store.Lookup(TestBaseline.keyOf (fst tree)) = None @>
         let line = TestBaseline.describe "run-1" 3L earlier
 
         test <@ line.Contains "reason=lacks-full-pass" && line.Contains "TB" @>)
+
+/// FSHW-184: TB has no K_P (`tbKey` is its entry, absent when the model does not name it) and
+/// TA is keyed. What filing answers, and the store it filed into.
+let private filedWithUnkeyedTB
+    (dir: string)
+    (taOutcome: OutcomeStore.Outcome)
+    (tbKey: (string * Result<string, string>) list)
+    =
+    let store = storeIn dir
+    fileFull store "run-1" taOutcome "TA"
+    fileAnalyses store
+
+    let keys () =
+        Map.ofList (("TA", Ok (fullKeyOf "TA").Value.Text) :: tbKey)
+
+    store, TestBaseline.file (Some store) root projectsOf keys noContentInputs fileKeys noCoverage (producerAt t0) facts
+
+let private keyFailed: (string * Result<string, string>) list =
+    [ "TB", Error "project options unknown for tests/TB/TB.fsproj" ]
+
+[<Theory>]
+[<InlineData(false, "not in the project model")>]
+[<InlineData(true, "project options unknown for tests/TB/TB.fsproj")>]
+[<Trait("Issue", "FSHW-184")>]
+let ``a project without a key is left out of the baseline, which vouches for the others and names it``
+    (failed: bool)
+    (why: string)
+    =
+    withTempDir "baseline" (fun dir ->
+        let store, written =
+            filedWithUnkeyedTB dir OutcomeStore.Outcome.Pass (if failed then keyFailed else [])
+
+        let line = TestBaseline.describe "run-1" 3L written
+        test <@ line.StartsWith "test-baseline: written run=run-1" @>
+        test <@ line.Contains "projects=1 " && line.Contains "left-out=1 " @>
+        test <@ line.Contains "TB (no K_P" && line.Contains why @>
+
+        let record = TestBaseline.checkoutRecordFor store (fst tree)
+        test <@ record |> Result.map _.FullKeys = Ok(Map.ofList [ "TA", (fullKeyOf "TA").Value.Text ]) @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-184")>]
+let ``negative control: a keyed project that failed refuses the baseline though another has no key`` () =
+    withTempDir "baseline" (fun dir ->
+        let store, refused = filedWithUnkeyedTB dir OutcomeStore.Outcome.Fail []
+
+        match refused with
+        | Error [ TestBaseline.Refusal.LacksFullPass("TA", why) ] -> test <@ why.Contains "fail" @>
+        | other -> failwith $"filed or refused wrongly over a failed keyed project: %A{other}"
+
+        test <@ store.Lookup(TestBaseline.keyOf (fst tree)) = None @>)
+
+[<Fact>]
+[<Trait("Issue", "FSHW-184")>]
+let ``negative control: a run no project of which has a key files nothing and names each`` () =
+    withTempDir "baseline" (fun dir ->
+        let store = storeIn dir
+
+        let refused =
+            TestBaseline.file
+                (Some store)
+                root
+                projectsOf
+                (fun () -> Map.empty)
+                noContentInputs
+                fileKeys
+                noCoverage
+                (producerAt t0)
+                facts
+
+        let line = TestBaseline.describe "run-1" 3L refused
+        test <@ line.Contains "reason=lacks-full-pass" @>
+        test <@ line.Contains "project TA" && line.Contains "project TB" @>
+        test <@ store.Lookup(TestBaseline.keyOf (fst tree)) = None @>)
 
 // ---------------------------------------------------------------------------
 // AUTOMATION-1682: a run that REPLAYS a project's full pass from another checkout's run
@@ -570,7 +590,8 @@ let ``a written baseline's log line carries its byte size and the index size, co
           Bytes = 612345L
           IndexEntries = 20
           IndexBytes = 4096L
-          Replayed = Map.empty }
+          Replayed = Map.empty
+          Unkeyed = Map.empty }
 
     let line = TestBaseline.describe "run-9" 42L (Ok written)
     test <@ line.StartsWith "test-baseline: written run=run-9 tree=sha256:t" @>
@@ -584,6 +605,7 @@ let ``a written baseline's log line carries its byte size and the index size, co
               "index=20/20"
               "index-bytes=4096"
               "replayed=0"
+              "left-out=0"
               "ms=42" ]
             |> List.forall line.Contains
         @>
