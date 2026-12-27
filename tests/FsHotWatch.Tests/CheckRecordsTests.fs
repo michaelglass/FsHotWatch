@@ -688,6 +688,91 @@ let ``checks held behind an unknown file are bounded by one per file and current
         test <@ pipeline.PendingRecordCount = 1 @>
         test <@ pipeline.ProvisionalAfterFiling = [ cut.Files[1], 1 ] @>)
 
+[<Fact(Timeout = 240000)>]
+let ``a check answered and not yet filed answers the same question again, until an input moves`` () =
+    // FSHW-208: behind a file with no record nothing is filed, and a cold daemon asked FCS the
+    // same question once per change batch and once more for its scan.
+    withTempDir "check-records-unfiled" (fun dir ->
+        let checker = FsHotWatch.Daemon.Daemon.createChecker ()
+        let tree = treeIn checker (Path.Combine(dir, "repo"))
+        let cut = projectC tree
+        let pipeline, counter = pipelineC tree (Some(storeIn dir)) cut
+        // C2 is never checked: C3, and D1 downstream, wait behind it.
+        let behind = [ cut.Files[2]; cut.D1 ]
+
+        let first =
+            [ for file in behind -> checkIn pipeline cut file |> Async.RunSynchronously ]
+
+        pipeline.PersistCheckRecords() |> ignore
+        test <@ counter.Started = 2 @>
+
+        let again =
+            [ for file in behind -> checkIn pipeline cut file |> Async.RunSynchronously ]
+
+        test <@ counter.Started = 2 @>
+
+        for (_, asked), (_, answered) in List.zip first again do
+            test <@ isReplayed answered && outputsOf tree answered = outputsOf tree asked @>
+
+        // A live check is still a live check.
+        let live =
+            pipeline.CheckFileLive(AbsFilePath.create cut.D1, cut.D)
+            |> Async.RunSynchronously
+
+        test <@ live |> Option.exists (isReplayed >> not) @>
+        test <@ counter.Started = 3 @>
+
+        // C1, before both of them, moves: neither answer describes the files on disk.
+        File.WriteAllLines(cut.Files[0], [| "module C1"; "let one () : int = 2" |])
+
+        for file in behind do
+            let _, result = checkIn pipeline cut file |> Async.RunSynchronously
+            test <@ not (isReplayed result) @>
+
+        test <@ counter.Started = 5 @>)
+
+[<Fact(Timeout = 240000)>]
+let ``a check that waited for a slot while another answered its question starts nothing`` () =
+    withTempDir "check-records-queued" (fun dir ->
+        let checker = FsHotWatch.Daemon.Daemon.createChecker ()
+        let tree = treeIn checker (Path.Combine(dir, "repo"))
+        let cut = projectC tree
+        let counter = CheckCounter()
+
+        let concurrency =
+            match WorkScheduler.CheckConcurrency.tryCreate 1 with
+            | Some one -> one
+            | None -> failwith "one check at a time is a valid bound"
+
+        let pipeline =
+            CheckPipeline(
+                checker,
+                activity = counter,
+                repoRoot = tree.Root,
+                maxConcurrentChecks = concurrency,
+                checkRecords = storeIn dir,
+                checkToolchain = toolchain
+            )
+
+        pipeline.RegisterProject(cut.C.ProjectFileName, cut.C)
+        let answering = new Threading.ManualResetEventSlim(false)
+
+        pipeline.AskThrough(fun checker path snapshot ->
+            async {
+                do! Async.AwaitWaitHandle answering.WaitHandle |> Async.Ignore
+                return! ProjectSnapshots.parseAndCheck checker path snapshot
+            })
+
+        let first = checkIn pipeline cut cut.Files[0] |> Async.StartAsTask
+        waitUntil (fun () -> counter.Started = 1) 60000
+        // The only slot is taken, so this one queues before it can see the running check.
+        let queued = checkIn pipeline cut cut.Files[0] |> Async.StartAsTask
+        waitUntil (fun () -> pipeline.Admission.Scheduler.Queued = 1) 60000
+        answering.Set()
+        test <@ not (isReplayed (snd first.Result)) @>
+        test <@ isReplayed (snd queued.Result) @>
+        test <@ counter.Started = 1 @>)
+
 /// Projects E and F, each compiling Shared.fs and then a file of its own that uses it.
 let private sharedProjects (tree: Tree) =
     let path name = Path.Combine(tree.Root, name)

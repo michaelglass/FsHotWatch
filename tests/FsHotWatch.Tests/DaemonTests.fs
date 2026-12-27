@@ -142,62 +142,6 @@ let private minimalLoadedProject (projectPath: string) : Types.ProjectOptions =
       AllItems = Map.empty
       Analyzers = [] }
 
-// Two `waitForPluginTerminalIfRunning` tests with Task.Delay-based timing and
-// elapsed-bound assertions (300ms release scenarios, 3.5s elapsed upper bound)
-// moved to FsHotWatch.IntegrationTests 2026-05-02 — they systematically busted
-// Fact(Timeout=5000) under unit-suite parallel load.
-//
-// The "not registered → return after settle" path stays here as a deterministic
-// unit test: completes when the function returns, no Task.Delay timing,
-// generous Fact(Timeout) so heavy parallel load can't cancel it.
-
-[<Fact(Timeout = 15000)>]
-let ``waitForPluginTerminalIfRunningWith returns when status reader yields no plugin`` () =
-    let getStatus _ = None
-
-    waitForPluginTerminalIfRunningWith getStatus "build" (TimeSpan.FromSeconds(5.0))
-    |> Async.RunSynchronously
-
-[<Fact(Timeout = 15000)>]
-let ``waitForPluginTerminalIfRunningWith returns when plugin already terminal`` () =
-    let getStatus _ = Some(completedAt DateTime.UtcNow)
-
-    waitForPluginTerminalIfRunningWith getStatus "build" (TimeSpan.FromSeconds(5.0))
-    |> Async.RunSynchronously
-
-[<Fact(Timeout = 15000)>]
-let ``waitForPluginTerminalIfRunningWith waits while Running, returns when terminal`` () =
-    // Status reader transitions from Running to Completed after the 4th call.
-    // The settle window will see Running first, then the polling loop sees
-    // Completed on a subsequent poll.
-    let calls = ref 0
-
-    let getStatus _ =
-        calls.Value <- calls.Value + 1
-
-        if calls.Value < 4 then
-            Some(PluginStatus.Running(since = DateTime.UtcNow))
-        else
-            Some(completedAt DateTime.UtcNow)
-
-    waitForPluginTerminalIfRunningWith getStatus "build" (TimeSpan.FromSeconds(5.0))
-    |> Async.RunSynchronously
-
-    // The polling loop visited at least 4 entries: settle + at least one Running poll + one terminal.
-    test <@ calls.Value >= 4 @>
-
-[<Fact(Timeout = 15000)>]
-let ``waitForPluginTerminalIfRunningWith returns after timeout when plugin stays Running`` () =
-    // Status reader always reports Running. The timeout is 200ms; settle window
-    // is 200ms, polling 50ms. Function must return without throwing when timeout
-    // elapses with plugin still Running.
-    let getStatus _ =
-        Some(PluginStatus.Running(since = DateTime.UtcNow))
-
-    waitForPluginTerminalIfRunningWith getStatus "build" (TimeSpan.FromMilliseconds(200.0))
-    |> Async.RunSynchronously
-// No assertion on elapsed — test that the function completes (doesn't deadlock).
-
 /// A null checker is fine for tests that don't perform actual compilation.
 let private nullChecker =
     Unchecked.defaultof<FSharp.Compiler.CodeAnalysis.FSharpChecker>

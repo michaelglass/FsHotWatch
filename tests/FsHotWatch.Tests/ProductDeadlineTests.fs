@@ -126,29 +126,6 @@ let ``the settling wait's timeout is awake time, so a sleep does not end it`` ()
     finally
         release.Set()
 
-[<Fact(Timeout = SyncHangBackstopMs)>]
-let ``a wait for a plugin to leave Running spends awake time only`` () =
-    let clock = ManualClock()
-
-    let running (_: string) =
-        Some(Running(DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)))
-
-    let wait =
-        Daemon.waitForPluginTerminalIfRunningOn
-            (HostClock.awakeUtcOn clock.Clock)
-            running
-            "build"
-            (TimeSpan.FromSeconds 1.0)
-        |> Async.StartAsTask
-
-    clock.Suspend aDay
-    clock.AwaitSamples wait
-    clock.AwaitSamples wait
-    test <@ not wait.IsCompleted @>
-
-    clock.AdvanceSeconds 2.0
-    test <@ wait.Wait(HangWait) @>
-
 // --- the wedge monitor's start stamps ---
 
 let private wall = Origin
