@@ -2,15 +2,18 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.65 - 2026-12-27
+
+- fix: a build that fails without one error line about its inputs (stopped by heavy-run with exit 124, for one) is no
+  longer stored and replayed, nor is one whose copy stayed unresolved after all retries (MSB3026). MSB4166, a build node
+  that died, does not count as such a line. A failure with a compiler or MSBuild error is still replayed (FSHW-187).
+
 ## 0.7.0-alpha.64 - 2026-12-26
 
 - fix: a build that ran out of its budget, was killed, or could not be run is no longer stored and replayed: the next
   check of the same tree builds again. A compile error is still replayed (FSHW-190).
 - fix: a build whose budget ended while it waited in heavy-run's queue says "never ran: queued for N s" instead of
   "overran its budget" (FSHW-190).
-- fix: a build that fails without one error line about its inputs (stopped by heavy-run with exit 124, for one) is no
-  longer stored and replayed, nor is one whose copy stayed unresolved after all retries (MSB3026). MSB4166, a build node
-  that died, does not count as such a line. A failure with a compiler or MSBuild error is still replayed (FSHW-187).
 - feat!: `BuildOutcome` has a new case, `BuildStopped`, for a build that reached no answer (FSHW-190).
 
 ## 0.7.0-alpha.63 - 2026-12-24

@@ -239,6 +239,7 @@
     <Compile Include="TestPruneFailedLineTests.fs" />
     <Compile Include="TestPruneDiscoveryWaitTests.fs" />
     <Compile Include="ColdDaemonDiscoveryTests.fs" />
+    <Compile Include="ColdStartChecksTests.fs" />
     <Compile Include="TestPruneOwnerStateTests.fs" />
     <Compile Include="TestPruneSettlingTests.fs" />
     <Compile Include="TestPruneModelChangeTests.fs" />

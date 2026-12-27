@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.137 - 2026-12-27
+
 - fix: a fresh checkout that restarts from the box's baselines (`tests.restartFromBoxBaseline`) takes the one that vouches
   for the most projects, and of those the nearest (FSHW-205). It chose among the newest 3, counting those another analyser
   build had filed, so one check ran 24,272 tests whole although a baseline that differed from its tree in no tracked file

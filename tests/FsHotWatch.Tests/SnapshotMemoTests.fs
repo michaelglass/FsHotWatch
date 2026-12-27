@@ -137,6 +137,17 @@ let ``an edited file rebuilds its project and the projects downstream of it only
     test <@ memo.Builds = 5 @>
 
 [<Fact>]
+let ``an edit in a referenced project gives the projects downstream another snapshot key`` () =
+    // FSHW-208: a check joins a running one whose key is its own, so the key must name everything
+    // the compiler reads. Until the reference's output is rebuilt, only its sources have moved.
+    let tree = tree 2
+    let file = List.head tree.BFiles
+    let before = buildFresh tree file
+    tree.Hashes[tree.A.SourceFiles[0]] <- "edited"
+    let after = buildFresh tree file
+    test <@ after.SnapshotKey <> before.SnapshotKey @>
+
+[<Fact>]
 let ``a project's new generation rebuilds it and the projects downstream of it`` () =
     let tree = tree 4
     let memo = SnapshotMemo()
