@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-27
+
 - perf!: `TraceSelect.select` takes the traces of its tests as `StoredTraces` (`Store.ReadByScope`) in place of a
   function that reads one test's trace, and judges each stored scope once instead of once per test (FSHW-181). It
   selects the same tests by the same rules and names the same first change.

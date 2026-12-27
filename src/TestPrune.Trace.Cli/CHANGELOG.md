@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.13.0 - 2026-12-27
+
+- perf!: trace selection reads and judges each stored scope once, not once per test (FSHW-181)
+- perf: judge stored scopes without a loop's unreachable dispose branch, and merge main (FSHW-181)
+
+
 ## 0.12.0 - 2026-12-26
 
 - fix(test-prune): the safe-walk rule runs on TestPrune's code, and its walks end on a symlink loop (FSHW-165)

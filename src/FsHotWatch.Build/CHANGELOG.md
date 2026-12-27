@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.65 - 2026-12-27
+
 - fix: a build that fails without one error line about its inputs (stopped by heavy-run with exit 124, for one) is no
   longer stored and replayed, nor is one whose copy stayed unresolved after all retries (MSB3026). MSB4166, a build node
   that died, does not count as such a line. A failure with a compiler or MSBuild error is still replayed (FSHW-187).
