@@ -290,6 +290,14 @@ type internal PendingRecord =
         Outputs: CheckOutputs
     }
 
+/// How `CheckPipeline.CheckFileCore` came by an answer.
+[<NoComparison; NoEquality>]
+type internal CoreAnswer =
+    /// FCS answered, this call's question or an identical one already running.
+    | Checked of FileCheckResult
+    /// A check that finished while this call waited for a slot had asked the same question.
+    | AnsweredMeanwhile of CheckOutputs
+
 /// An entry stored since the pipeline last settled, waiting for the upstreams it was typed
 /// against to be recorded under AUTOMATION-1816's alternative keys (measurement only).
 [<NoComparison; NoEquality>]
@@ -999,6 +1007,20 @@ type CheckPipeline
                 | _ -> AfterMiss.Check
             | _ -> AfterMiss.Check
 
+    /// `outputs`, answered for the bytes `openFile` holds without asking FCS.
+    let replayedResult (openFile: ProjectSnapshots.OpenFile) (options: FSharpProjectOptions) (outputs: CheckOutputs) =
+        Interlocked.Increment &recordReplays |> ignore
+
+        { File = AbsFilePath.create openFile.Path
+          Source = openFile.Text
+          CheckResults = Replayed outputs
+          ProjectOptions = options
+          Version = Interlocked.Increment(&nextVersion)
+          ModelGeneration = None
+          Frame = None
+          Placed = Map.empty
+          Upstream = None }
+
     /// What a filed `check` record answers for `absPath`, as a `Replayed` result; None
     /// without a store or a record, or when the bytes on disk are not the bytes it keys.
     let replayFrom (walk: ReplayWalk) (absPath: string) (options: FSharpProjectOptions) (contentHash: string) =
@@ -1008,20 +1030,33 @@ type CheckPipeline
 
             // The walk keyed these bytes; a file that moved since is a miss, not a replay.
             if openFile.Version = contentHash then
-                Interlocked.Increment &recordReplays |> ignore
-
-                Some
-                    { File = AbsFilePath.create absPath
-                      Source = openFile.Text
-                      CheckResults = Replayed outputs
-                      ProjectOptions = options
-                      Version = Interlocked.Increment(&nextVersion)
-                      ModelGeneration = None
-                      Frame = None
-                      Placed = Map.empty
-                      Upstream = None }
+                Some(replayedResult openFile options outputs)
             else
                 None
+        | _ -> None
+
+    /// What a check of this pipeline that is not filed yet answers for `absPath`, when
+    /// everything it read is still what the disk holds. Nothing is filed behind a file with
+    /// no record, and `walkForReplay` cannot name what is behind one either, so without this
+    /// each change batch, and the scan after them, asked FCS the same question again (FSHW-208).
+    let unfiledAnswer
+        (absPath: string)
+        (options: FSharpProjectOptions)
+        (contentHash: string)
+        (contentUpstream: string)
+        : CheckOutputs option =
+        match pendingRecords.TryGetValue(struct (absPath, options.ProjectFileName)) with
+        | true, pending when
+            pending.ContentHash = contentHash
+            && pending.ContentUpstream = contentUpstream
+            && pending.OptionsHash = getProjectOptionsHashRelativeTo repoRoot options
+            && hashFile absPath = contentHash
+            && pending.ProjectOutputs
+               |> List.forall (fun (output, hash) -> hashFile output = hash)
+            // Last: it reads every file upstream, where `contentUpstream` is this generation's.
+            && upstreamFingerprints.Fresh(absPath, options) = contentUpstream
+            ->
+            Some pending.Outputs
         | _ -> None
 
     /// Every check-record miss, by project and why (AUTOMATION-1607).
@@ -1828,9 +1863,20 @@ type CheckPipeline
     /// change batch overlapped, about half of all checks were cancelled and re-asked for the
     /// same snapshot. A running check of a DIFFERENT snapshot is superseded (cancelled)
     /// when this call is newer, and this call gives way when it is older.
+    ///
+    /// `answered` is asked once this call has its slot: the wait for one can outlast another
+    /// check of the same question. `keep` stores the answer, and for a check this call starts
+    /// it runs before that check stops counting as running, so whoever asks next finds the
+    /// running check or the kept answer, never neither.
     member private this.CheckFileCore
-        (openFile: ProjectSnapshots.OpenFile, options: FSharpProjectOptions, ct: CancellationToken, ticket: int64)
-        : Async<(FileCheckResult * (string * string) list) option> =
+        (
+            openFile: ProjectSnapshots.OpenFile,
+            options: FSharpProjectOptions,
+            ct: CancellationToken,
+            ticket: int64,
+            answered: unit -> CheckOutputs option,
+            keep: FileCheckResult * (string * string) list -> unit
+        ) : Async<CoreAnswer option> =
         async {
             let absPath = openFile.Path
 
@@ -1913,12 +1959,15 @@ type CheckPipeline
                             try
                                 match
                                     (try
-                                        Ok(framedNow ())
+                                        match answered () with
+                                        | Some outputs -> Ok(Choice1Of2 outputs)
+                                        | None -> Ok(Choice2Of2(framedNow ()))
                                      with ex ->
                                          Result.Error ex)
                                 with
                                 | Result.Error ex -> Result.Error ex
-                                | Ok(framed, origin) ->
+                                | Ok(Choice1Of2 outputs) -> Ok(Choice1Of2 outputs)
+                                | Ok(Choice2Of2(framed, origin)) ->
                                     let snapshotTime = sw.Elapsed
 
                                     lock gate (fun () ->
@@ -1937,8 +1986,8 @@ type CheckPipeline
                                         match alive with
                                         | Some r when r.Project = project && r.Origin = origin ->
                                             r.Leases.Value <- r.Leases.Value + 1
-                                            Ok(origin, Join r)
-                                        | _ when newerStarted -> Ok(origin, GiveWay)
+                                            Ok(Choice2Of2(origin, Join r))
+                                        | _ when newerStarted -> Ok(Choice2Of2(origin, GiveWay))
                                         | _ ->
                                             let cts = new CancellationTokenSource()
                                             let leases = ref 1
@@ -1951,7 +2000,7 @@ type CheckPipeline
                                                 Async.StartAsTask(
                                                     async {
                                                         try
-                                                            return!
+                                                            let! answer =
                                                                 this.RunCheck(
                                                                     openFile,
                                                                     options,
@@ -1963,6 +2012,9 @@ type CheckPipeline
                                                                     generationNow,
                                                                     cts
                                                                 )
+
+                                                            Option.iter keep answer
+                                                            return answer
                                                         finally
                                                             try
                                                                 retireCheck slot cts leases unwanted
@@ -1984,7 +2036,7 @@ type CheckPipeline
 
                                             lastStarted[slot] <- ticket
                                             running[slot] <- started
-                                            Ok(origin, Start(started, alive)))
+                                            Ok(Choice2Of2(origin, Start(started, alive))))
                             finally
                                 if not handedOff.Value then
                                     leaveSlot ()
@@ -1993,16 +2045,19 @@ type CheckPipeline
                         | Result.Error ex ->
                             Logging.error "check" $"Failed to check %s{absPath}: %s{ex.Message}"
                             return None
-                        | Ok(_, GiveWay) ->
+                        | Ok(Choice1Of2 outputs) -> return Some(CoreAnswer.AnsweredMeanwhile outputs)
+                        | Ok(Choice2Of2(_, GiveWay)) ->
                             logCancellation absPath CheckCancellation.GaveWay
                             return None
-                        | Ok(_, Join r) ->
+                        | Ok(Choice2Of2(_, Join r)) ->
                             let line = joinLine fileName r.Caller caller (originText projectName r.Origin)
 
                             activity.Log line
                             Logging.debug "check" line
-                            return! this.AwaitRunning(r, absPath, ct)
-                        | Ok(origin, Start(started, superseded)) ->
+                            let! answer = this.AwaitRunning(r, absPath, ct)
+                            Option.iter keep answer
+                            return answer |> Option.map (fst >> CoreAnswer.Checked)
+                        | Ok(Choice2Of2(origin, Start(started, superseded))) ->
                             match superseded with
                             | Some previous ->
                                 let sharers =
@@ -2024,7 +2079,8 @@ type CheckPipeline
                                 previous.Cts.Cancel()
                             | None -> ()
 
-                            return! this.AwaitRunning(started, absPath, ct)
+                            let! answer = this.AwaitRunning(started, absPath, ct)
+                            return answer |> Option.map (fst >> CoreAnswer.Checked)
                 finally
                     if Interlocked.Exchange(&uncounted.contents, 0) = 1 then
                         leaveMemory ()
@@ -2161,11 +2217,29 @@ type CheckPipeline
                 // Missed in memory: a filed `check` record for exactly these inputs answers
                 // without FCS (ADR-059 §17), unless the caller demands a live check or the
                 // record may hold an answer dropped as suspect (`DropAnswer`).
+                let mayReplay () =
+                    replay && not (suspectRecords.ContainsKey slot)
+
+                let unfiled () =
+                    if mayReplay () then
+                        unfiledAnswer absPath options contentHash contentUpstream
+                    else
+                        None
+
                 let! cached =
                     match cached with
-                    | None when replay && not (suspectRecords.ContainsKey slot) ->
-                        replayAwaiting absPath options contentHash ct
-                    | other -> async.Return other
+                    | None ->
+                        match unfiled () with
+                        | Some outputs ->
+                            let openFile = ProjectSnapshots.readOpenFile hashFile absPath
+
+                            if openFile.Version = contentHash then
+                                async.Return(Some(replayedResult openFile options outputs))
+                            else
+                                async.Return None
+                        | None when mayReplay () -> replayAwaiting absPath options contentHash ct
+                        | None -> async.Return None
+                    | some -> async.Return some
 
                 // A replay is not a miss: no FCS check runs for it (AUTOMATION-1520).
                 match cached, miss with
@@ -2180,21 +2254,22 @@ type CheckPipeline
                     | CacheMiss.OutputsMoved _ -> ()
                 | _ -> ()
 
-                match cached with
-                | Some cached ->
+                // Served for this lookup's upstream: the answer it keys (ADR-047).
+                let served (answer: FileCheckResult) =
                     Logging.debug "check" $"Cache hit: %s{Path.GetFileName(absPath)}"
-                    recordSignature absPath options contentHash cached
-                    // Served for this lookup's upstream: the answer it keys (ADR-047).
-                    return
-                        Some
-                            { cached with
-                                Upstream =
-                                    Some
-                                        { ReadAt = readAt
-                                          Fingerprint = Some snapshotUpstream } }
+                    recordSignature absPath options contentHash answer
+
+                    Some
+                        { answer with
+                            Upstream =
+                                Some
+                                    { ReadAt = readAt
+                                      Fingerprint = Some snapshotUpstream } }
+
+                match cached with
+                | Some cached -> return served cached
                 | None ->
                     let openFile = ProjectSnapshots.readOpenFile hashFile absPath
-                    let! result = this.CheckFileCore(openFile, options, ct, ticket)
 
                     // The check read the bytes `contentHash` names, against the upstream it
                     // was keyed by: nothing it depends on moved while it ran.
@@ -2206,8 +2281,8 @@ type CheckPipeline
 
                     let heldInputs = ref false
 
-                    match result with
-                    | Some(r, outputs) ->
+                    // Store what FCS answered under what it was asked (`CheckFileCore`'s `keep`).
+                    let keep (r: FileCheckResult, outputs: (string * string) list) =
                         let held = inputsHeld outputs
                         heldInputs.Value <- held
 
@@ -2282,18 +2357,22 @@ type CheckPipeline
                         | ParseOnly _ -> ()
                         // CheckFileCore asks FCS; a replay here would be a defect, not an answer.
                         | Replayed _ -> raise (ReplayedResultException("CheckPipeline (an FCS check)", absPath))
-                    | None -> ()
+
+                    let! answer = this.CheckFileCore(openFile, options, ct, ticket, unfiled, keep)
 
                     // The upstream the check was keyed by, when nothing it depends on moved
                     // while it ran; otherwise which upstream it read is unknown (ADR-047).
                     return
-                        result
-                        |> Option.map (fun (r, _) ->
-                            { r with
-                                Upstream =
-                                    Some
-                                        { ReadAt = readAt
-                                          Fingerprint = if heldInputs.Value then Some snapshotUpstream else None } })
+                        match answer with
+                        | Some(CoreAnswer.Checked r) ->
+                            Some
+                                { r with
+                                    Upstream =
+                                        Some
+                                            { ReadAt = readAt
+                                              Fingerprint = if heldInputs.Value then Some snapshotUpstream else None } }
+                        | Some(CoreAnswer.AnsweredMeanwhile outputs) -> served (replayedResult openFile options outputs)
+                        | None -> None
         }
 
     /// Check a single file using the warm checker. Returns FileCheckResult if successful.
