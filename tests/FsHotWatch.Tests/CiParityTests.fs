@@ -80,6 +80,18 @@ let ``ci runs the confirm CI runs, then the integration suite CI runs`` () =
 
     test <@ List.last (jobRuns yml "integration") = integrationCommand @>
 
+// FSHW-207. The factory names a suite by its report's file name.
+[<Fact>]
+let ``the integration half's report is named for the project it runs`` () =
+    let project =
+        integrationCommand.Split ' '
+        |> Array.find (fun word -> word.EndsWith(".fsproj", StringComparison.Ordinal))
+        |> Path.GetFileNameWithoutExtension
+
+    let script = File.ReadAllText(Path.Combine(repoRoot (), "scripts", "ci-halves.sh"))
+
+    test <@ script.Contains $" --report-xunit-ctrf-filename %s{project}%s{FsHotWatch.Ctrf.ReportSuffix} " @>
+
 // FSHW-22. The reusable workflow stops its Lint step at 15 minutes, and the full-suite confirm
 // took 10.5 to 14.5 minutes there on green runs before one hit the limit (run 49036671469). The
 // confirm runs in a job of its own, whose timeout this repository sets, and the Lint step keeps

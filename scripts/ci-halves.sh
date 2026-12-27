@@ -55,6 +55,11 @@
 #   ci: SIGHUP       relayed by pid M: <mise's command> — signalled alone, by a process the gate cannot see
 #   ci: SIGHUP       sender not recorded: no process group the gate watches was signalled
 #
+# With FACTORY_TEST_REPORTS set (FSHW-207), the integration command is given xUnit's switches for one
+# more report: <Project>.ctrf.json in the directory that variable names, as fshw names the reports
+# of the confirm half. A factory check reads its tests' times there. fshw's own reports are not
+# copied: the factory takes them from .fshw/test-runs. Unset, as in CI, the command runs as given.
+#
 # "Reused" is the rule `fshw` itself applies (AgentEnvelope.reusedBy): the verdict on disk was
 # produced before this confirm started. The confirm fast path leaves verdict.json byte-identical,
 # so a verdict stamped earlier is the earlier run's; one stamped at or after the start is this
@@ -111,6 +116,12 @@ integration_cmd=$2
 stop_cmd=$3
 verdict=.fshw/verdict.json
 pidfile=.fshw/daemon.pid
+
+# The half's own shell expands the directory, so a path with a space or a quote stays one argument.
+if [ -n "${FACTORY_TEST_REPORTS:-}" ]; then
+  # shellcheck disable=SC2016
+  integration_cmd+=' --report-xunit-ctrf --report-xunit-ctrf-filename FsHotWatch.IntegrationTests.ctrf.json --results-directory "$FACTORY_TEST_REPORTS"'
+fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ci-halves.XXXXXX")
 recorders=
