@@ -55,11 +55,17 @@ let private scriptIn (dir: string) (name: string) =
 
     Path.Combine(dir, name)
 
+/// The directory a factory check has its test reports left in (FSHW-207).
+[<Literal>]
+let private TestReportsVariable = "FACTORY_TEST_REPORTS"
+
 /// `bashThatCanHangUp`, in `dir` and with the script's scratch directory in it: `tee` names that one.
+/// Without the test reports directory of the check that runs these tests: a fake half is not its.
 let private bashIn (dir: string) (arguments: string list) =
     let start = bashThatCanHangUp arguments
     start.WorkingDirectory <- dir
     start.Environment["TMPDIR"] <- dir
+    start.Environment.Remove TestReportsVariable |> ignore
     start
 
 /// The live processes of the test in `dir`: `root`, those whose command names `dir`, and all their
@@ -322,6 +328,55 @@ let ``an integration half that reports no tests is NOT RUN, and the run is red``
 
         test
             <@ summaryOf "integration" output = [ "ci: integration  NOT RUN — no test summary in its output (exit 0)" ] @>)
+
+/// The arguments the script gives the integration command after its own, with `reports` as the
+/// check's test reports directory.
+let private argumentsAdded (dir: string) (reports: string option) =
+    File.WriteAllText(
+        Path.Combine(dir, "integration.sh"),
+        "printf '%s\\n' \"$@\" > arguments; printf '  total: 171\\n  failed: 0\\n'"
+    )
+
+    let start =
+        bashIn
+            dir
+            [ scriptIn dir "ci-halves.sh"
+              "true"
+              "bash integration.sh --no-build"
+              stopThatMarks ]
+
+    reports
+    |> Option.iter (fun reports -> start.Environment[TestReportsVariable] <- reports)
+
+    let (), ended = runToEnd withinLimit dir start ignore
+    test <@ summaryOf "integration" ended.Stdout = [ "ci: integration  ran 171 tests, 0 failed" ] @>
+
+    match File.ReadAllLines(Path.Combine(dir, "arguments")) |> Array.toList with
+    | "--no-build" :: added -> added
+    | other -> failwith $"the command lost its own argument: %A{other}"
+
+// FSHW-207. The confirm half's reports are fshw's own; this suite runs outside fshw, so a factory
+// check had no times for its tests.
+[<Fact>]
+let ``the integration half leaves its report, named for its project, in the check's reports directory`` () =
+    withTempDir "ci-halves-reports" (fun dir ->
+        // A space, so that a path the shell splits is seen.
+        let reports = Path.Combine(dir, "test reports")
+
+        test
+            <@
+                argumentsAdded dir (Some reports) = [ "--report-xunit-ctrf"
+                                                      "--report-xunit-ctrf-filename"
+                                                      "FsHotWatch.IntegrationTests.ctrf.json"
+                                                      "--results-directory"
+                                                      reports ]
+            @>)
+
+[<Fact>]
+let ``without a reports directory the integration command runs as given`` () =
+    withTempDir "ci-halves-no-reports" (fun dir ->
+        test <@ argumentsAdded dir None |> List.isEmpty @>
+        test <@ argumentsAdded dir (Some "") |> List.isEmpty @>)
 
 /// A real process standing in for a daemon: `.fshw/daemon.pid` in `dir` names it. Killed
 /// when the test ends, whatever the script did to it.
