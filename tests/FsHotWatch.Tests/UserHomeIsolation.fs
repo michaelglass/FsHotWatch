@@ -48,11 +48,15 @@ let cacheHome () = Path.Combine(root.Value, "cache")
 /// The repository state home every test resolves.
 let stateHome () = Path.Combine(root.Value, "state")
 
-/// Point both homes at this run's root. Called once, before any test.
+/// Point both homes at this run's root, and drop an idle window the shell that runs the tests
+/// set for its own workspace (`FSHW_IDLE_EXIT_MIN`): every daemon and CLI a test starts would
+/// inherit it, and `rerun` or `test-rerun` would then leave a daemon running past its test
+/// (FSHW-214). Called once, before any test.
 let install () =
     Directory.CreateDirectory root.Value |> ignore
     Environment.SetEnvironmentVariable(FsHwPaths.CacheHomeEnvVar, cacheHome ())
     Environment.SetEnvironmentVariable(FsHwPaths.StateHomeEnvVar, stateHome ())
+    Environment.SetEnvironmentVariable(IdleExit.OverrideEnvVar, null)
 
 /// Delete this run's root, homes and scratch directories alike. Best effort: a daemon
 /// still draining at shutdown may hold a file open, and leaking one temp directory beats

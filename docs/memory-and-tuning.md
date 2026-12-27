@@ -182,6 +182,13 @@ read from the host's environment.
 FSHW_IDLE_EXIT_MIN=0 fshw check
 ```
 
+A window set this way (a positive number of minutes) also keeps the daemon that `test-rerun`,
+`rerun` or `format` had to start: the verb leaves it running, so the next `check` starts warm,
+and the window ends it, or the pressure floor sooner on a machine short of memory. Without the
+variable, or with one that disables idle-exit, those verbs stop the daemon they started before
+they return, whatever `idleExitMin` says. `confirm` (without `--keep-daemon`) and
+`invalidate` always stop theirs, and a worktree attached to a repository host is always detached.
+
 The daemon log's `[idle-exit] enabled:` line names where its window came from
 (`AUTO`, `.fshw.json idleExitMin` or `FSHW_IDLE_EXIT_MIN`); an override that disables
 idle-exit logs `[idle-exit] disabled by FSHW_IDLE_EXIT_MIN`.

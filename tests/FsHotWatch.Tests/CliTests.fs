@@ -2347,7 +2347,19 @@ let ``test-rerun --allow-full-suite starts the daemon, still sends the filter, a
     test <@ o.RunTestsArgs |> Option.exists (fun a -> a.Contains("*CryptoTests*")) @>
     test <@ o.RunTestsArgs |> Option.exists (fun a -> not (a.Contains("allow"))) @>
     test <@ o.Stderr.Contains("FULL SUITE") @>
+    test <@ o.Stderr.Contains("the daemon is stopped once that pass finishes") @>
     test <@ o.Stderr.Contains("no valid full-suite baseline") @>
+
+/// The warm-up is waited for only so that stopping the daemon does not discard it.
+[<Fact(Timeout = 60000)>]
+let ``test-rerun --allow-full-suite with an idle window leaves the daemon to finish its warm-up, and says so`` () =
+    withEnv FsHotWatch.IdleExit.OverrideEnvVar (Some "480") (fun () ->
+        let o = runRerun false noBaseline [ FilterClass "*CryptoTests*"; AllowFullSuite ]
+
+        test <@ o.DaemonCalls = [ "launch"; "run-tests" ] @>
+        test <@ o.DaemonLeftRunning @>
+        test <@ o.Stderr.Contains("the daemon is left running for its idle window (FSHW_IDLE_EXIT_MIN=480)") @>
+        test <@ not (o.Stderr.Contains "is stopped once") @>)
 
 [<Fact(Timeout = 60000)>]
 let ``test-rerun against a running daemon with no baseline runs the filter and says no verdict can be earned`` () =

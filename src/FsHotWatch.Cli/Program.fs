@@ -42,7 +42,7 @@ type RerunFlag =
     | [<CmdFlag(Description = "Seconds to wait for an in-flight background test run to release the slot before reporting busy (default 600). Raise it above a long tests.beforeRun chain so an explicit rerun isn't defeated.")>] WaitSec of
         int
     | [<CmdFlag(Description =
-                    "Start the daemon for a filtered rerun even though this workspace has no valid full-suite baseline. Without one, the daemon's warm-up test pass runs EVERY configured test project; the rerun waits for that pass, then stops the daemon it started. Without this flag a filtered rerun starts no daemon and runs only its slice in-process, as a partial run.",
+                    "Start the daemon for a filtered rerun even though this workspace has no valid full-suite baseline. Without one, the daemon's warm-up test pass runs EVERY configured test project; the rerun waits for that pass, then stops the daemon it started, unless FSHW_IDLE_EXIT_MIN sets an idle window: the daemon is then left running for it. Without this flag a filtered rerun starts no daemon and runs only its slice in-process, as a partial run.",
                 Name = "allow-full-suite",
                 Short = "F")>] AllowFullSuite
 
@@ -180,7 +180,14 @@ module RerunBaseline =
         |> List.map (fun (flag, value) -> $"%s{flag} %s{quote value}")
         |> String.concat " "
 
-    let decide (flags: RerunFlag list) (daemonRunning: bool) (invalid: string option) : Decision =
+    /// `window` is the idle window the environment gives a daemon this rerun starts, which
+    /// then outlives the rerun (`releasesDaemon`).
+    let decide
+        (flags: RerunFlag list)
+        (daemonRunning: bool)
+        (window: FsHotWatch.IdleExit.PositiveMinutes option)
+        (invalid: string option)
+        : Decision =
         let pairs = narrowing flags
 
         match invalid with
@@ -204,11 +211,17 @@ module RerunBaseline =
                         daemon widens its own impact runs to the FULL SUITE, and this rerun may queue behind one."
                       noVerdict ]
             elif List.contains AllowFullSuite flags then
+                let afterwards =
+                    match window with
+                    | None -> "is stopped once that pass finishes"
+                    | Some minutes ->
+                        $"is left running for its idle window (%s{FsHotWatch.IdleExit.OverrideEnvVar}=%d{FsHotWatch.IdleExit.PositiveMinutes.value minutes})"
+
                 Decision.ProceedWithNotice
                     [ header
                       $"  --allow-full-suite: starting the daemon anyway. Its warm-up test pass runs the FULL SUITE \
                         (every configured test project); your rerun (%s{asked}) runs alongside it, and the daemon \
-                        is stopped once that pass finishes."
+                        %s{afterwards}."
                       noVerdict ]
             else
                 Decision.RunRequestedOnly
@@ -722,12 +735,20 @@ module EnsureOutcome =
 /// re-tests the workspace whenever files change after the command returned
 /// (AUTOMATION-1198). A daemon that was already running is someone's warm daemon, `check`
 /// is the warm inner loop, and `start`/`scan` exist to bring one up.
-let internal releasesDaemon (command: Command) (outcome: EnsureOutcome) : bool =
+///
+/// `window` is the idle window the environment gave the daemon (`DaemonLink.EnvironmentWindow`).
+/// With one, `test-rerun`, `format` and `rerun` leave the daemon to it: whoever set it asked
+/// for a warm daemon between commands, and it or the pressure floor ends the daemon (FSHW-214).
+let internal releasesDaemon
+    (window: FsHotWatch.IdleExit.PositiveMinutes option)
+    (command: Command)
+    (outcome: EnsureOutcome)
+    : bool =
     match command, outcome with
     | Confirm flags, EnsureOutcome.Started -> not (List.contains ConfirmFlag.KeepDaemon flags)
     | TestRerun _, EnsureOutcome.Started
     | Format _, EnsureOutcome.Started
-    | Rerun _, EnsureOutcome.Started
+    | Rerun _, EnsureOutcome.Started -> window.IsNone
     | Invalidate, EnsureOutcome.Started -> true
     | _ -> false
 
@@ -3913,6 +3934,10 @@ type DaemonLink =
         /// End what this command started: stop the per-worktree daemon and wait until its
         /// pipe is gone, or detach the host session. The host itself stays up.
         Release: unit -> ReleaseOutcome
+        /// The idle window `FSHW_IDLE_EXIT_MIN` gives a daemon this command starts. None for a
+        /// host session: the host reads the variable from its own environment, so this
+        /// command's says nothing about when the session would end.
+        EnvironmentWindow: unit -> FsHotWatch.IdleExit.PositiveMinutes option
         /// Say so when the serving daemon was built from different code. A host
         /// session's binary was already checked by the attach handshake.
         WarnIfStale: unit -> unit
@@ -3986,6 +4011,7 @@ let internal ownDaemonLink
             startFreshDaemon ipc repoRoot pipeName opts.DaemonExtraArgs config.LogDir startupTimeoutSeconds
             |> EnsureOutcome.ofStart
       Release = release
+      EnvironmentWindow = fun () -> FsHotWatch.IdleExit.overrideWindow Environment.GetEnvironmentVariable
       WarnIfStale = fun () -> staleness () |> Option.iter (staleIdentityStatusWarning >> eprintfn "%s")
       RestartIfStale = fun () -> staleness () |> Option.iter (fun _ -> ensure () |> ignore)
       Start = fun startHere -> startHere ()
@@ -4009,6 +4035,7 @@ let internal hostSessionLink (host: HostLink) (attachedHere: bool) : DaemonLink 
         fun () ->
             ipc.Shutdown "" |> Async.RunSynchronously |> ignore
             ReleaseOutcome.Released
+      EnvironmentWindow = fun () -> None
       WarnIfStale = ignore
       RestartIfStale = ignore
       Start =
@@ -4225,7 +4252,7 @@ let private executeCommandRendered
             try
                 withD action
             finally
-                if releasesDaemon command cameBy.Value then
+                if releasesDaemon (link.EnvironmentWindow()) command cameBy.Value then
                     releaseUnlessShared repoRoot link.Release
 
         match command with
@@ -4576,6 +4603,7 @@ let private executeCommandRendered
                 RerunBaseline.decide
                     flags
                     (ipc.IsRunning pipeName)
+                    (link.EnvironmentWindow())
                     (RerunBaseline.invalidReason restartFrom repoRoot runnable)
 
             let runArgsJson =
@@ -4589,11 +4617,12 @@ let private executeCommandRendered
                            waitSec = waitSec
                            projects = ps |}
 
-            // A daemon this rerun started is stopped before it returns. `--allow-full-suite`
+            // A daemon this rerun started is stopped before it returns, unless it has an idle
+            // window to end it (`releasesDaemon`). `--allow-full-suite`
             // started it for its full-suite warm-up, so that run is waited for first:
             // stopping mid-run would discard the run the flag paid for.
             let releaseStarted () =
-                if releasesDaemon command cameBy.Value then
+                if releasesDaemon (link.EnvironmentWindow()) command cameBy.Value then
                     try
                         if List.contains AllowFullSuite flags then
                             eprintfn "  Waiting for the daemon's full-suite warm-up before stopping it..."
@@ -4853,7 +4882,7 @@ let private executeCommandRendered
                                         (fun () ->
                                             queryPluginIn invocation CheckVerdict.Confirmation freshness mode ""))
                         finally
-                            if releasesDaemon command cameBy.Value then
+                            if releasesDaemon (link.EnvironmentWindow()) command cameBy.Value then
                                 releaseUnlessShared repoRoot link.Release
 
                     warnUnrecordedTraces repoRoot config startedAt

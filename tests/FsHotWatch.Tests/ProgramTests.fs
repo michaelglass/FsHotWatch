@@ -2020,8 +2020,10 @@ type private FakeDaemon(initiallyRunning: bool) =
 
 /// Run `command` in a temp repo with one project, against `daemon`. `prepare` is called
 /// with the repo root before the command runs; `whileRunning` is called with it once the
-/// command has its daemon, as another client would act while the command runs.
-let private runAgainstPrepared
+/// command has its daemon, as another client would act while the command runs. `idleExitMin`
+/// is what `FSHW_IDLE_EXIT_MIN` holds meanwhile.
+let private runAgainstIn
+    (idleExitMin: string option)
     (prepare: string -> unit)
     (whileRunning: string -> unit)
     (daemon: FakeDaemon)
@@ -2048,17 +2050,22 @@ let private runAgainstPrepared
                         daemon.Ipc.LaunchDaemon root args logDir
                         whileRunning tmpDir }
 
-        executeCommand
-            ""
-            (fun _ -> Unchecked.defaultof<_>)
-            ipc
-            tmpDir
-            "pipe"
-            command
-            defaultGlobalOptions
-            fakeConfig
-            5.0
-        |> ignore)
+        withEnv FsHotWatch.IdleExit.OverrideEnvVar idleExitMin (fun () ->
+            executeCommand
+                ""
+                (fun _ -> Unchecked.defaultof<_>)
+                ipc
+                tmpDir
+                "pipe"
+                command
+                defaultGlobalOptions
+                fakeConfig
+                5.0
+            |> ignore))
+
+/// `runAgainstIn` with no `FSHW_IDLE_EXIT_MIN`.
+let private runAgainstPrepared prepare whileRunning daemon command =
+    runAgainstIn None prepare whileRunning daemon command
 
 let private runAgainstWhile whileRunning daemon command =
     runAgainstPrepared ignore whileRunning daemon command
@@ -2202,6 +2209,44 @@ let ``rerun of a plugin leaves the daemon it started when another client attache
     test <@ daemon.Shutdowns = 0 @>
     test <@ daemon.Running @>
 
+// --- FSHW_IDLE_EXIT_MIN keeps the daemon `test-rerun`, `rerun` or `format` started (FSHW-214) ---
+//
+// The variable says how long this workspace's daemon may stay idle, and the daemon these
+// verbs start inherits it: its window or its pressure floor ends it, so the next `check`
+// starts warm.
+
+/// The verbs that leave a daemon to its idle window.
+let private keepingVerbs: Command list =
+    [ TestRerun []; TestRerun [ AllowFullSuite ]; Rerun "lint"; Format [] ]
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``with an FSHW_IDLE_EXIT_MIN window test-rerun, rerun and format leave the daemon they started`` () =
+    for command in keepingVerbs do
+        let daemon = FakeDaemon(false)
+        runAgainstIn (Some "480") ignore ignore daemon command
+
+        test <@ (command, daemon.Launches, daemon.Shutdowns, daemon.Running) = (command, 1, 0, true) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``without an FSHW_IDLE_EXIT_MIN window test-rerun, rerun and format stop the daemon they started`` () =
+    // Unset, blank, unreadable, and the values that turn idle exit off.
+    for value in [ None; Some " "; Some "soon"; Some "0"; Some "false" ] do
+        for command in keepingVerbs do
+            let daemon = FakeDaemon(false)
+            runAgainstIn value ignore ignore daemon command
+
+            test
+                <@ (value, command, daemon.Launches, daemon.Shutdowns, daemon.Running) = (value, command, 1, 1, false) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``confirm stops the daemon it started whatever FSHW_IDLE_EXIT_MIN says`` () =
+    let daemon = FakeDaemon(false)
+    runAgainstIn (Some "480") ignore ignore daemon (Confirm [])
+
+    test <@ daemon.Launches = 1 @>
+    test <@ daemon.Shutdowns = 1 @>
+    test <@ not daemon.Running @>
+
 /// With no daemon, `invalidate` clears the persisted stores in-process and starts none.
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``invalidate with no daemon starts none`` () =
@@ -2245,13 +2290,19 @@ let ``the flags of confirm name one freshness, and --fresh with --from-records n
 
 /// The whole policy: the one-shot verbs `confirm`, `test-rerun`, `format`, `rerun <plugin>`
 /// and `invalidate` release only a daemon they started, and `confirm` not when told to keep
-/// it. `check` is the warm inner loop and `start`/`scan` exist to bring a daemon up.
+/// it. A window from the environment keeps the daemon of `test-rerun`, `format` and `rerun`.
+/// `check` is the warm inner loop and `start`/`scan` exist to bring a daemon up.
 [<Fact>]
 let ``only one-shot verbs release, and only a daemon they started`` () =
     let outcomes = [ EnsureOutcome.Reused; EnsureOutcome.Started; EnsureOutcome.Failed ]
 
-    let releasing command =
-        outcomes |> List.filter (releasesDaemon command)
+    let releasingWith window command =
+        outcomes |> List.filter (releasesDaemon window command)
+
+    let releasing = releasingWith None
+
+    let releasingInWindow =
+        releasingWith (FsHotWatch.IdleExit.PositiveMinutes.tryCreate 480)
 
     test <@ releasing (Confirm []) = [ EnsureOutcome.Started ] @>
     test <@ releasing (Confirm [ ConfirmFlag.Fresh ]) = [ EnsureOutcome.Started ] @>
@@ -2264,6 +2315,30 @@ let ``only one-shot verbs release, and only a daemon they started`` () =
     test <@ releasing Invalidate = [ EnsureOutcome.Started ] @>
     test <@ releasing (TestRerun []) = [ EnsureOutcome.Started ] @>
     test <@ releasing (TestRerun [ AllowFullSuite ]) = [ EnsureOutcome.Started ] @>
+
+    for command in keepingVerbs do
+        test <@ List.isEmpty (releasingInWindow command) @>
+
+    test <@ releasingInWindow (Confirm []) = [ EnsureOutcome.Started ] @>
+    test <@ releasingInWindow Invalidate = [ EnsureOutcome.Started ] @>
+
+/// The host reads the variable from its own environment, so this command's gives a session no
+/// window; the worktree's own daemon inherits it.
+[<Fact>]
+let ``FSHW_IDLE_EXIT_MIN gives a window to the worktree's own daemon and none to a host session`` () =
+    let own =
+        ownDaemonLink (fakeIpc ()) "/nowhere" "pipe" defaultGlobalOptions fakeConfig 5.0
+
+    let hosted =
+        hostSessionLink
+            { Endpoint = ""
+              Session = fun () -> failwith "the window does not read the session"
+              Reattach = fun () -> true }
+            true
+
+    withEnv FsHotWatch.IdleExit.OverrideEnvVar (Some "480") (fun () ->
+        test <@ own.EnvironmentWindow() = FsHotWatch.IdleExit.PositiveMinutes.tryCreate 480 @>
+        test <@ hosted.EnvironmentWindow() = None @>)
 
 /// A host session this command attached is one it started; one the worktree already had
 /// is reused; a failed attach serves nothing.

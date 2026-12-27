@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: with an idle window set by `FSHW_IDLE_EXIT_MIN`, `test-rerun`, `rerun` and `format` leave the daemon they started
+  running, so the next `check` starts warm. The window ends that daemon, or the pressure floor sooner when memory is
+  short. Without the variable, or with `0` or `false`, they stop it as before (FSHW-214).
 - feat: `confirm --from-records` takes each test project whose green full run is on record at its current inputs from
   that record, runs every other project whole, and names the run behind each project it took (FSHW-204). A record counts
   only when every verdict that graded its run was green, given by the same fshw build under the same `.fshw.json`, with
