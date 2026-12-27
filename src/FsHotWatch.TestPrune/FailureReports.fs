@@ -238,6 +238,48 @@ let internal failedTestLineShape =
 let internal isFailedTestLine (line: string) : bool =
     failedTestLineShape.IsMatch((ConsoleText.stripAnsi line).Trim())
 
+/// How many failed tests a failure report quotes the message of. A run that reddens
+/// hundreds of tests repeats a few causes, and the CTRF report holds the rest.
+[<Literal>]
+let internal QuotedMessages = 20
+
+/// How much of one failed test's message a failure report quotes. More than the one line
+/// a finding carries (`TestReports.ReportMessageMaxChars`): the log is where an assertion
+/// is read in full.
+[<Literal>]
+let internal QuotedMessageMaxChars = 4000
+
+/// The failure messages the run's CTRF report holds, one block per failed test, as the
+/// test printed them with the colour removed. The runner's console line names the test
+/// and not the reason, and on a CI machine the report itself is gone with the job.
+let private messageLines (rows: Flakiness.FailedRow list) : string list =
+    let quoted (row: Flakiness.FailedRow) =
+        let text =
+            row.Message
+            |> Option.map (fun m -> (ConsoleText.stripAnsi m).Trim())
+            |> Option.defaultValue ""
+
+        if text = "" then
+            [ $"  %s{row.Name}: its CTRF row holds no message" ]
+        else
+            let kept =
+                if text.Length <= QuotedMessageMaxChars then
+                    text
+                else
+                    $"%s{text.Substring(0, QuotedMessageMaxChars)}… (+%d{text.Length - QuotedMessageMaxChars} more characters)"
+
+            $"  %s{row.Name}:"
+            :: (ConsoleText.lines kept |> Array.map (fun l -> $"    | %s{l}") |> Array.toList)
+
+    match rows with
+    | [] -> []
+    | _ ->
+        [ yield "  Failure messages, from the run's CTRF report:"
+          yield! rows |> List.truncate QuotedMessages |> List.collect quoted
+          if rows.Length > QuotedMessages then
+              yield
+                  $"  … and %d{rows.Length - QuotedMessages} more failed test(s), whose messages the CTRF report holds" ]
+
 /// Build the human-readable error lines for a FAILED test project run, parsed
 /// from the runner's captured `output`. The header line plus the per-test
 /// `failed ...` lines plus the MTP summary lines (`total:`/`failed:`/
@@ -274,10 +316,11 @@ let internal isFailedTestLine (line: string) : bool =
 ///
 /// `ending` says how the run ended: a host killed at its timeout is never called
 /// complete, whatever summary it printed first. `ctrfFailedRows` are the failed rows of
-/// the run's CTRF report; the report is said to name the tests only when it does.
+/// the run's CTRF report; the report is said to name the tests only when it does, and its
+/// messages are quoted after the names (FSHW-197).
 let internal formatFailureReport
     (ending: RedRunEnding)
-    (ctrfFailedRows: string list)
+    (ctrfFailedRows: Flakiness.FailedRow list)
     (projectName: string)
     (runLog: RunLog.Ref)
     (output: string)
@@ -310,6 +353,7 @@ let internal formatFailureReport
           $"%s{projectName}: %s{RedRunEnding.describe ending}; %d{failedTests.Length} test(s) printed 'failed' before the kill:"
       yield! failedTests |> List.map (fun l -> $"  %s{l.TrimEnd()}")
       yield! summaryLines |> List.map (fun l -> $"  %s{l.TrimEnd()}")
+      yield! messageLines ctrfFailedRows
       if
           List.isEmpty failedTests
           && ending = RedRunEnding.Exited

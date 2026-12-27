@@ -2749,6 +2749,59 @@ let ``formatFailureReport surfaces a timed-out (canceled) test — the daemon-lo
     test <@ report.Contains("(canceled)") @>
     test <@ report.Contains("1 test(s) failed") @>
 
+/// The report of a run whose console names its failed tests and whose CTRF rows are `rows`.
+let private reportOfRows (rows: (string * string option) list) =
+    let output =
+        (rows |> List.map (fun (name, _) -> $"failed %s{name} (7s 585ms)"))
+        @ [ "Test run summary: Failed!"; "  total: 9"; $"  failed: %d{rows.Length}" ]
+        |> String.concat "\n"
+
+    let failedRows: FsHotWatch.TestPrune.Flakiness.FailedRow list =
+        rows
+        |> List.map (fun (name, message) ->
+            { Name = name
+              Message = message
+              DurationMs = Some 7585L })
+
+    formatFailureReport RedRunEnding.Exited failedRows "P" savedLog output
+
+[<Fact(Timeout = 15000)>]
+let ``formatFailureReport quotes the assertion message of a test the console names (FSHW-197)`` () =
+    // A red on GitHub named T6 alone: the console line was recognised, so the message its
+    // CTRF row held was never printed, and the report was gone with the runner.
+    let report =
+        reportOfRows
+            [ "A.moved", Some "\u001b[31mmoved = []\u001b[0m\r\n[\"heartbeat\"] = []\r\nfalse\n"
+              "A.silent", None ]
+
+    let expected =
+        [ "  Failure messages, from the run's CTRF report:"
+          "  A.moved:"
+          "    | moved = []"
+          "    | [\"heartbeat\"] = []"
+          "    | false"
+          "  A.silent: its CTRF row holds no message" ]
+
+    test <@ report |> List.filter (fun line -> List.contains line expected) = expected @>
+
+[<Fact(Timeout = 15000)>]
+let ``formatFailureReport bounds what it quotes and says what it left out (FSHW-197)`` () =
+    let long = String('a', QuotedMessageMaxChars)
+    let report = reportOfRows [ "A.long", Some(long + "bcd") ]
+    test <@ report |> List.contains $"    | %s{long}… (+3 more characters)" @>
+
+    let many =
+        reportOfRows [ for i in 1 .. QuotedMessages + 2 -> $"A.t%d{i}", Some $"boom %d{i}" ]
+
+    test <@ many |> List.contains $"    | boom %d{QuotedMessages}" @>
+    test <@ not (many |> List.contains $"    | boom %d{QuotedMessages + 1}") @>
+
+    test
+        <@
+            many
+            |> List.contains "  … and 2 more failed test(s), whose messages the CTRF report holds"
+        @>
+
 [<Fact(Timeout = 15000)>]
 let ``formatFailureReport matches a failed line with leading whitespace`` () =
     // The CI gap exactly: some MTP/capture paths indent the failed line, and an untrimmed
@@ -3254,7 +3307,7 @@ let ``formatFailureReport: a completed run says the CTRF report names the tests 
     let output = "Test run summary: Failed!\n  total: 3\n  failed: 1\n  succeeded: 2"
 
     let named =
-        formatFailureReport RedRunEnding.Exited [ "A.b" ] "P" savedLog output
+        formatFailureReport RedRunEnding.Exited [ reportedRow "A.b" ] "P" savedLog output
         |> String.concat "\n"
 
     let unnamed =
