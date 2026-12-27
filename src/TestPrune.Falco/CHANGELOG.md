@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- perf: a restart's first refresh parses only the files that can declare a URL constant (AUTOMATION-1964, FSHW-206). It
+  parsed every file with a `"/` anywhere in it: on a 3,955-file repository 909 files, of which 75 declare one. A file is
+  now parsed only when a literal that can start with `/` follows a binding's `=`.
+  `StringRouteConstants.ParseCache.Parses` counts the files parsed.
+- fix: a URL constant whose literal opens with a line continuation (`"\` and the URL on the next line) is resolved. Its
+  file has no `"/`, so it was never parsed, and a test reaching the route through that constant got no edge (FSHW-206).
+
 ## 4.0.8 - 2026-12-25
 
 - build: restore, build and test on our own FCS 43.14.200-mg.4, which disposes the MD5 it creates for each hash
