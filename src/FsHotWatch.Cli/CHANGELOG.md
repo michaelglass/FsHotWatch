@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.176 - 2026-12-27
+
+- chore: rebuild to bundle updated dependencies
+
+
 ## 0.14.0-alpha.175 - 2026-12-26
 
 - fix: `fshw stop` says that output may be incomplete only when it stopped a running plugin (FSHW-172).

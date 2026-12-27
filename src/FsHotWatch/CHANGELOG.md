@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.139 - 2026-12-27
+
 - fix: a scan starts no type check while the build runs. It waited 10 minutes at most and could miss a build that had
   just begun, so a cold start with a long build checked files against outputs the build then replaced. A change batch
   still does not wait (FSHW-208).
