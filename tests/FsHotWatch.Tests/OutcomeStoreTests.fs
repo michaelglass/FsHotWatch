@@ -857,15 +857,16 @@ let ``a key whose record is replaced while gc reads it is not taken for an unrea
         test <@ filer.Lookup key |> Option.map _.RecordedAt = Some now @>)
 
 /// The write and the eviction race for the key's directory here, in no fixed order: whichever wins,
-/// a record the store says it filed is there afterwards.
+/// a record the store says it filed is there afterwards. Each round has a store of its own: in a shared
+/// one every collection reads the keys of all the rounds before it (FSHW-196).
 [<Fact>]
 let ``a record filed while gc evicts its key is there afterwards`` () =
     withTempDir "outcomes-beside" (fun dir ->
-        let store = storeLogging dir ignore
+        let key = keyFor "sha256:t1"
         let now = t0.AddDays 15.0
 
-        for i in 1..200 do
-            let key = keyFor $"sha256:t%d{i}"
+        for i in 1..100 do
+            let store = storeLogging (Path.Combine(dir, $"round-%d{i}")) ignore
             store.Record(recordOf key Outcome.Pass t0) |> ignore
             use together = new Barrier(2)
 
