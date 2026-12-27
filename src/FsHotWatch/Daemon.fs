@@ -1886,6 +1886,78 @@ let internal runDaemonStep (label: string) (work: Async<'T>) : Async<Result<'T, 
             return Result.Error ex
     }
 
+/// How one change batch waits for the build (`ScanBuildGate.ForBatch`), decided as the batch
+/// starts checking: a scan that ends meanwhile does not send the rest of the batch's checks
+/// beside the build.
+[<RequireQualifiedAccess>]
+type internal BatchBuildWait =
+    /// No scan runs: an edit's diagnostics do not wait for the build of that edit.
+    | CheckAtOnce
+    | WaitForBuild
+
+/// Keeps type checks from running beside the build a scan sets off (FSHW-208). A build
+/// rewrites the outputs the checks read, so a check beside it answers for inputs the finished
+/// build has replaced: it is asked again, and its record is filed under a key nobody looks up.
+/// A worker's cold scan and its change batches started 4,390 checks beside a 32-minute build.
+///
+/// `buildBusy` answers for the build plugin's work: an event it was sent and has not finished
+/// with, or a build. The wait has no bound of its own: a check started because a wait ran out
+/// (the scan's did, after 10 minutes) is void all the same. The build's `timeoutSec` and the
+/// scan's own deadline end it.
+type internal ScanBuildGate(buildBusy: unit -> bool) =
+    let mutable scanning = false
+
+    /// Returns once the build plugin has nothing left to do.
+    let buildAtRest (ct: CancellationToken) : Async<unit> =
+        async {
+            while buildBusy () do
+                do! Task.Delay(50, ct) |> Async.AwaitTask
+        }
+
+    /// `buildAtRest` for every check of a scan or a batch, said once.
+    let announced (who: string) (ct: CancellationToken) : Async<unit> =
+        async {
+            if buildBusy () then
+                let waited = System.Diagnostics.Stopwatch.StartNew()
+                Logging.info "check" $"%s{who} is waiting for the build before it checks"
+                do! buildAtRest ct
+                Logging.info "check" $"%s{who} waited %.1f{waited.Elapsed.TotalSeconds}s for the build"
+        }
+
+    /// A scan has begun. Scans run one at a time.
+    member _.ScanBegan() = Volatile.Write(&scanning, true)
+
+    /// The scan ended, however it ended.
+    member _.ScanEnded() = Volatile.Write(&scanning, false)
+
+    /// Once a scan has handed its sources to the plugins: returns when the build that set off
+    /// has ended.
+    member _.BeforeScanCohort(ct: CancellationToken) : Async<unit> = announced "the scan" ct
+
+    /// Before each check of a scan: an edit during the scan sets off another build.
+    member _.BeforeScanCheck(ct: CancellationToken) : Async<unit> = buildAtRest ct
+
+    /// How a change batch that starts checking now waits. Beside a scan it waits for a build
+    /// that has begun. It does not wait for the scan to set one off: the scan may itself be
+    /// waiting for what the batch does.
+    member _.ForBatch() : BatchBuildWait =
+        if Volatile.Read &scanning then
+            BatchBuildWait.WaitForBuild
+        else
+            BatchBuildWait.CheckAtOnce
+
+    /// Before a batch keys a cohort of checks.
+    member _.BeforeBatchCohort(wait: BatchBuildWait, ct: CancellationToken) : Async<unit> =
+        match wait with
+        | BatchBuildWait.CheckAtOnce -> async.Return()
+        | BatchBuildWait.WaitForBuild -> announced "a change batch" ct
+
+    /// Before each check of a batch.
+    member _.BeforeBatchCheck(wait: BatchBuildWait, ct: CancellationToken) : Async<unit> =
+        match wait with
+        | BatchBuildWait.CheckAtOnce -> async.Return()
+        | BatchBuildWait.WaitForBuild -> buildAtRest ct
+
 /// Dependencies for processBatch, bundled to avoid a long closure capture list.
 [<NoComparison; NoEquality>]
 type internal BatchContext =
@@ -1941,6 +2013,8 @@ type internal BatchContext =
         /// Test seam (ADR-047): called with each answer a scan is about to publish, after the
         /// pipeline read its inputs and before its publication. `ignore` outside tests.
         BeforeScanPublication: (FileCheckResult -> unit) ref
+        /// Keeps a scan's checks, and those of a batch beside it, from running beside the build.
+        ScanBuild: ScanBuildGate
         /// What this daemon does differently as a session of a repository host.
         Seams: DaemonHosting.HostingSeams
         /// Why this daemon started, named on its cold scan's run record (FSHW-1). `NoDaemon`
@@ -2745,6 +2819,8 @@ let private processBatchAttempt
             // A file a preprocessor rewrote is what the build must now see, whether or not
             // the batch held it: a generated source joins the batch it was produced for.
             allSourceFiles <- (allSourceFiles @ modifiedByPreprocessors) |> List.distinct
+            let buildWait = ctx.ScanBuild.ForBatch()
+            do! ctx.ScanBuild.BeforeBatchCohort(buildWait, ctx.DaemonCt.Value)
             // After the preprocessors' rewrites, before any check. See `BeginGeneration`.
             ctx.Pipeline.BeginGeneration()
 
@@ -2827,10 +2903,15 @@ let private processBatchAttempt
                                     Files = files } ]
 
                     let check (proj: AbsProjectPath) (file: AbsFilePath) =
-                        match options[proj] with
-                        | Some projectOptions ->
-                            ctx.Pipeline.CheckFileWithOptions(file, projectOptions, ctx.DaemonCt.Value)
-                        | None -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value)
+                        async {
+                            do! ctx.ScanBuild.BeforeBatchCheck(buildWait, ctx.DaemonCt.Value)
+
+                            return!
+                                match options[proj] with
+                                | Some projectOptions ->
+                                    ctx.Pipeline.CheckFileWithOptions(file, projectOptions, ctx.DaemonCt.Value)
+                                | None -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value)
+                        }
 
                     let emit =
                         match publish with
@@ -2954,6 +3035,8 @@ let private processBatchAttempt
             do! emitResults [| for result in changedResults -> Some result |]
 
             if not cascade.IsEmpty then
+                // The build of this batch's own changes, set off just above.
+                do! ctx.ScanBuild.BeforeBatchCohort(buildWait, ctx.DaemonCt.Value)
                 // A new generation, so the cascade is keyed by the signatures just recorded.
                 ctx.Pipeline.BeginGeneration()
                 // Published as each check returns (ADR-055), so concurrently: every write in
@@ -3751,97 +3834,6 @@ let internal waitForEvidenceCore
 
 let internal waitForVerdict (host: PluginHost) (bound: Ipc.WaitBound) (ct: CancellationToken) : Task<unit> =
     waitForEvidenceCore HostClock.awakeUtc host bound waitForAllTerminalBusyStallThreshold verdictEvidenceGrace ct
-
-/// Wait for a single named plugin to leave Running. Returns immediately if the
-/// plugin is not registered or is already terminal. Polling-based; bounded by
-/// `timeout`. Used by `performScan` to serialize "BuildPlugin completes"
-/// before "FCS tier checks begin" on cold scans.
-///
-/// Why this exists: cold scans emit `FileChanged(SourceChanged files)` to all
-/// subscribers, which kicks BuildPlugin into running `dotnet build`. MSBuild
-/// then rewrites `obj/Debug/.../ref/*.dll`. If FCS tier checks run in parallel,
-/// they read those same `-r:` paths mid-write, producing spurious
-/// "type 'X' does not match type 'X'" CCU-mismatch diagnostics. Awaiting the
-/// build's terminal status before FCS reads stabilizes the obj/ tree.
-///
-/// On a warm cache this costs milliseconds: BuildPlugin's task-cache replay emits
-/// `BuildCompleted` synchronously inside the captured-events handler.
-///
-/// Parameterised on a status-reader so unit tests can drive deterministic state
-/// sequences without Task.Delay; the PluginHost adapter below is the production
-/// caller.
-let internal waitForPluginTerminalIfRunningOn
-    (now: unit -> System.DateTime)
-    (getStatus: string -> PluginStatus option)
-    (pluginName: string)
-    (timeout: System.TimeSpan)
-    : Async<unit> =
-    async {
-        let deadline =
-            if timeout = System.TimeSpan.MaxValue then
-                System.DateTime.MaxValue
-            else
-                now () + timeout
-
-        // A status read is a snapshot read (`PluginHost.GetStatus`): it cannot time
-        // out or wait on another thread, so there is no "unknown" answer to handle.
-        let running () =
-            match getStatus pluginName with
-            | Some(Running _) -> true
-            | _ -> false
-
-        let before (limit: System.DateTime) = now () < limit
-
-        // EmitFileChanged dispatches to mailboxes synchronously but plugins
-        // transition to Running asynchronously when their handler runs. Give
-        // the dispatch a brief settle window so we don't observe the plugin
-        // as "Idle" right before it enters Running.
-        let settleDeadline = now () + System.TimeSpan.FromMilliseconds(200.0)
-
-        let mutable last = running ()
-
-        while not last && before settleDeadline do
-            do! Async.Sleep 25
-            last <- running ()
-
-        // If the plugin never entered Running (not registered, or finished
-        // before we polled), there's nothing to wait for.
-        last <- running ()
-
-        if last then
-            let mutable lastLogTime = now ()
-
-            while last && (timeout = System.TimeSpan.MaxValue || before deadline) do
-                let at = now ()
-
-                if (at - lastLogTime).TotalSeconds >= 10.0 then
-                    lastLogTime <- at
-                    Logging.info "scan" $"Waiting for plugin '%s{pluginName}' to leave Running..."
-
-                do! Async.Sleep 50
-                last <- running ()
-
-            if last then
-                Logging.warn
-                    "scan"
-                    $"waitForPluginTerminalIfRunning: '%s{pluginName}' still Running after %O{timeout}; proceeding anyway"
-    }
-
-/// `waitForPluginTerminalIfRunningOn` on the awake clock (`HostClock.awakeUtc`): a sleep of
-/// the box spends none of `timeout` (AUTOMATION-1488).
-let internal waitForPluginTerminalIfRunningWith
-    (getStatus: string -> PluginStatus option)
-    (pluginName: string)
-    (timeout: System.TimeSpan)
-    : Async<unit> =
-    waitForPluginTerminalIfRunningOn HostClock.awakeUtc getStatus pluginName timeout
-
-let internal waitForPluginTerminalIfRunning
-    (host: PluginHost)
-    (pluginName: string)
-    (timeout: System.TimeSpan)
-    : Async<unit> =
-    waitForPluginTerminalIfRunningWith host.GetStatus pluginName timeout
 
 /// The scan state a progress update publishes: the new counts, and the start of the scan
 /// `prior` describes. A scan that is already running keeps its start, so the elapsed time
@@ -5255,10 +5247,6 @@ let private performScan
                 if modified.Length > 0 then
                     Logging.info "scan" $"Preprocessors modified %d{modified.Length} files (watcher may re-trigger)"
 
-                // After the preprocessors' rewrites, before any check: one upstream
-                // fingerprint table per project for the whole scan.
-                pipeline.BeginGeneration()
-
                 // Before the build subscribers see the sources: a shutdown that killed a
                 // build may have left an output newer than its sources, and a timestamp
                 // up-to-date check would trust it (`Interruption`).
@@ -5272,10 +5260,12 @@ let private performScan
 
                 publishCurrent (fun () -> host.EmitFileChangedFor(consumers, SourceChanged files))
 
-                // Serialize: BuildPlugin must leave Running BEFORE the FCS check tiers
-                // read the obj/ refs it rewrites. See
-                // `waitForPluginTerminalIfRunningWith` for the race this closes.
-                do! waitForPluginTerminalIfRunning host "build" (System.TimeSpan.FromMinutes(10.0))
+                // The build this set off rewrites the outputs the checks read (`ScanBuildGate`).
+                do! ctx.ScanBuild.BeforeScanCohort ct
+
+                // After the preprocessors' rewrites and the build, before any check: one
+                // upstream fingerprint table per project for the whole scan.
+                pipeline.BeginGeneration()
 
                 // After the build settled, before any check: the reference bytes the
                 // checks below type against.
@@ -5327,6 +5317,12 @@ let private performScan
                 // compiling it checks it for its own record only.
                 let thunks =
                     System.Collections.Generic.Dictionary<AbsProjectPath * AbsFilePath, Async<ScanCheck option>>()
+
+                let afterBuild (check: Async<FileCheckResult option>) =
+                    async {
+                        do! ctx.ScanBuild.BeforeScanCheck ct
+                        return! check
+                    }
 
                 let published (check: Async<FileCheckResult option>) =
                     async {
@@ -5382,8 +5378,11 @@ let private performScan
                                           match projectOptions with
                                           | Some options ->
                                               expected.Add((absFile, options.ProjectFileName))
-                                              published (pipeline.CheckFileWithOptions(absFile, options, ct))
-                                          | None -> published (pipeline.CheckFile(absFile, ct))
+
+                                              pipeline.CheckFileWithOptions(absFile, options, ct)
+                                              |> afterBuild
+                                              |> published
+                                          | None -> pipeline.CheckFile(absFile, ct) |> afterBuild |> published
 
                                   // A file another project claimed, checked here for this
                                   // project's record only: never published, retried or
@@ -5395,7 +5394,9 @@ let private performScan
 
                                           thunks[(proj, absFile)] <-
                                               async {
-                                                  let! _ = pipeline.CheckFileWithOptions(absFile, options, ct)
+                                                  let! _ =
+                                                      pipeline.CheckFileWithOptions(absFile, options, ct) |> afterBuild
+
                                                   return Some ScanCheck.RecordOnly
                                               }
                                   | None -> ()
@@ -5705,14 +5706,18 @@ let private performScan
 
     let scanBody =
         async {
+            ctx.ScanBuild.ScanBegan()
             checkStartsAtScanStart.Value <- ctx.Pipeline.CheckStarts
             cacheTallyAtScanStart.Value <- ctx.Pipeline.CacheTally
             recordMissesAtScanStart.Value <- ctx.Pipeline.RecordMisses
 
             try
-                return! completeCurrent 1
-            with :? ModelSupersededException ->
-                return raise (ModelKeptChangingDuringScanException scanAttemptLimit)
+                try
+                    return! completeCurrent 1
+                with :? ModelSupersededException ->
+                    return raise (ModelKeptChangingDuringScanException scanAttemptLimit)
+            finally
+                ctx.ScanBuild.ScanEnded()
         }
 
     // Hold an activity lease for the WHOLE scan, released by
@@ -6416,6 +6421,7 @@ module Daemon =
                   Seams = seams
                   Snapshots = snapshots
                   BeforeScanPublication = beforeScanPublication
+                  ScanBuild = ScanBuildGate(fun () -> host.WorkSnapshot.IsPluginBusy "build")
                   StartCause = startCause
                   DepsGate =
                     if isNull (box checker) then

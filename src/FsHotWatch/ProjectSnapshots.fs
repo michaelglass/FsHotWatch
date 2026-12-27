@@ -189,22 +189,37 @@ type internal Built =
     }
 
 /// A short name for what `snapshot` asks FCS to type-check: its project, its source
-/// versions and its references' stamps — the parts an edit or a new generation
-/// changes. For the log: two checks naming the same key ask FCS for the same
-/// project type-check, which it may compute once and hand to both.
+/// versions and its references' stamps, and the same of every project it references,
+/// directly or not — the parts an edit or a new generation changes. Two checks naming the
+/// same key ask FCS for the same project type-check, so one may take the other's answer
+/// (`CheckPipeline.CheckFileCore`). The referenced projects belong in it: FCS types against
+/// their sources while their output is older than those, so an edit there moves the question
+/// before any output on disk does (FSHW-208).
 let snapshotKey (snapshot: FSharpProjectSnapshot) : string =
-    let parts =
+    // A project reached along two paths is one snapshot, named once.
+    let named = HashSet<FSharpProjectSnapshot>(HashIdentity.Reference)
+
+    let rec parts (snapshot: FSharpProjectSnapshot) =
         seq {
-            yield snapshot.ProjectFileName
+            if named.Add snapshot then
+                yield snapshot.ProjectFileName
 
-            for file in snapshot.SourceFiles do
-                yield $"%s{file.FileName}@%s{file.Version}"
+                for file in snapshot.SourceFiles do
+                    yield $"%s{file.FileName}@%s{file.Version}"
 
-            for reference in snapshot.ReferencesOnDisk do
-                yield $"%s{reference.Path}@%d{reference.LastModified.Ticks}"
+                for reference in snapshot.ReferencesOnDisk do
+                    yield $"%s{reference.Path}@%d{reference.LastModified.Ticks}"
+
+                for referenced in snapshot.ReferencedProjects do
+                    match referenced with
+                    | FSharpReferencedProjectSnapshot.FSharpReference(_, upstream) -> yield! parts upstream
+                    // Not F#: its output is among the references on disk.
+                    | _ -> ()
         }
 
-    let digest = SHA256.HashData(Encoding.UTF8.GetBytes(String.Join("\n", parts)))
+    let digest =
+        SHA256.HashData(Encoding.UTF8.GetBytes(String.Join("\n", parts snapshot)))
+
     Convert.ToHexString(digest, 0, 6).ToLowerInvariant()
 
 /// Everything a project's `Built` is derived from besides its options, which key the

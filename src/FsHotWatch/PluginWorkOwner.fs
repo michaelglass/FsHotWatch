@@ -226,6 +226,11 @@ type HostSnapshot =
         |> List.filter (fun (_, operation) -> operation.Bounded && operation.Failure.IsSome)
         |> List.map (fun (_, operation) -> operation.Name, operation.StartedAt, operation.Deadline)
 
+    /// Whether the plugin `name` owns work: an event admitted and not yet committed, or a run.
+    /// True from the moment the event is emitted, before the plugin has reported `Running`.
+    member this.IsPluginBusy(name: string) : bool =
+        this.Rows |> Map.exists (fun _ row -> row.Name = name && row.Status.Busy)
+
     /// Events admitted to the rows named `name` and not yet committed.
     member this.PendingEventsOf(name: string) : int =
         this.Rows
