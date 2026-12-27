@@ -454,7 +454,7 @@ module private TestPrune =
 
     let scopeReplies =
         [ S.ScopeSet "full"
-          S.ScopeRefused "unknown scope 'x' (expected 'full', 'impact' or 'owed')" ]
+          S.ScopeRefused "unknown scope 'x' (expected 'full', 'records', 'impact' or 'owed')" ]
 
 [<Fact(Timeout = 15000)>]
 let ``a run reply is written as the JSON it always was, and read back as itself`` () =

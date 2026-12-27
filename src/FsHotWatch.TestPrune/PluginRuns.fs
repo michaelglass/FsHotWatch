@@ -75,8 +75,9 @@ open FsHotWatch.TestPrune.PluginFold
 let internal commandForceRunWith
     (env: RunEnv)
     (ctx: PluginCtx<TestPruneMsg>)
-    // The mode the force run launches under: it decides whether it records traces.
-    (mode: TestMode)
+    // What the state held when the run took the "tests" key. Its mode decides whether the run
+    // records traces, and whether it may take projects from records.
+    (inputs: TestRunInputs)
     (configs: TestConfig list)
     (filter: string option)
     (traceWait: TraceWait)
@@ -98,6 +99,24 @@ let internal commandForceRunWith
     let observeModelGeneration = env.Launch.ObserveModelGeneration
     let observeTestInputs = env.Launch.ObserveTestInputs
     let tracesFor = env.Launch.TracesFor
+    let mode = inputs.Mode
+
+    // `confirm --from-records` forces its run this way on a warm daemon that had nothing to
+    // launch. That run takes a project from its graded green as any launch in its mode does;
+    // what is owed is unknown under an unreadable ledger, so there it takes none. Every other
+    // force run is an explicit request to run: it neither reuses nor publishes evidence.
+    let evidencePlan, fullSuiteCause =
+        match filter, TestMode.evidenceTaken mode with
+        | None, EvidenceTaken.GradedGreen ->
+            let taken =
+                if inputs.Debt.RecoveryOutstanding then
+                    EvidenceTaken.Nothing
+                else
+                    EvidenceTaken.GradedGreen
+
+            Some(fun () -> env.Launch.EvidencePlanFor ctx configs (fun _ -> true) taken inputs.OutstandingFailures),
+            FullSuiteCause.RecordsRequested
+        | _ -> None, FullSuiteCause.ForceRun
 
     // A force-run launches exactly `configs`, each with NO class selection (it
     // passes `Map.empty` to `executeTests`), so each runs IN FULL — a plain
@@ -132,7 +151,7 @@ let internal commandForceRunWith
           Reused = Map.empty
           Seeds = []
           ZeroSelection = ZeroSelection.NotAZero
-          FullSuiteCause = FullSuiteCause.ForceRun
+          FullSuiteCause = fullSuiteCause
           SeedFanout = SeedFanoutReading.NoSelection
           Price = None
           TraceShadow = None
@@ -169,7 +188,7 @@ let internal commandForceRunWith
 
         try
             try
-                let! results, started, completed, settlement, testHostStartedAt, _ =
+                let! results, started, completed, settlement, testHostStartedAt, evidenceHeld =
                     executeTests
                         db
                         None
@@ -192,9 +211,7 @@ let internal commandForceRunWith
                         Map.empty
                         Map.empty
                         filter
-                        // A `run-tests` force run is an explicit request to run: it
-                        // neither reuses nor publishes evidence.
-                        None
+                        evidencePlan
 
                 // The counts come from the CTRF reports THIS RUN wrote, located by
                 // the run id the daemon just handed back — declared membership, never
@@ -221,7 +238,8 @@ let internal commandForceRunWith
                         { commandLaunch with
                             InputTree = Settlement.bound settlement
                             BeforeRun = Settlement.witness settlement
-                            TestHostStartedAt = Some testHostStartedAt },
+                            TestHostStartedAt = Some testHostStartedAt
+                            Reused = evidenceHeld },
                         reply,
                         fun revoked -> formatStandingResultsJson revoked filter runReports results
                     )

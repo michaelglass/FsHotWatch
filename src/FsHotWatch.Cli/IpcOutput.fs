@@ -1478,6 +1478,31 @@ let internal describeReceiptReads (run: TestRunReport) (evidence: IpcParsing.Dae
 
     $"test-scope graded %s{graded} (evidence in that reply: %s{gradedEvidence}); diagnostics receipt ledger: %s{ledger}"
 
+/// Put on record what `v` says of the run it grades (`GradedRun`, FSHW-204), for each project
+/// whose key the daemon computed for this verdict. Nothing is filed for a verdict that grades no
+/// run, or whose reading held no keys: without a record, `confirm --from-records` runs the
+/// project.
+let private fileGrading (repoRoot: string) (runReport: TestRunReport) (v: Verdict.Verdict) : unit =
+    match runReport.RunId, runReport.OutcomeKeys with
+    | Some runId, Some fullKeys ->
+        let said =
+            match v.Outcome with
+            | Verdict.Green _ -> FsHotWatch.OutcomeStore.Outcome.Pass
+            | Verdict.Red
+            | Verdict.Incomplete _
+            | Verdict.ModelUnavailable _ -> FsHotWatch.OutcomeStore.Outcome.Fail
+
+        FsHotWatch.TestPrune.GradedRun.file
+            (FsHotWatch.OutcomeStore.openFor repoRoot (FsHotWatch.Logging.debug "verdict"))
+            { RunId = runId.ToString("N")
+              Binary = FsHotWatch.ContentHash.ofText FsHotWatch.CheckCache.producerIdentity }
+            (System.IO.Path.GetFullPath repoRoot)
+            DateTimeOffset.UtcNow
+            said
+            fullKeys
+    | None, _
+    | _, None -> ()
+
 /// Publish the run's verdict as `.fshw/verdict.json` and — when a MACHINE is reading
 /// (stdout not a TTY) — print the steering block that names it. The file and the exit
 /// code are two renderings of ONE `CheckOutcome`, never a second computation.
@@ -1865,7 +1890,9 @@ let internal publishVerdictWithReason
 
         match preservedPrior with
         | Some _ -> invocation.KeptPriorVerdict <- true
-        | None -> Verdict.write repoRoot v
+        | None ->
+            Verdict.write repoRoot v
+            fileGrading repoRoot runReport v
 
         // ADR-059 shadow mode: what the outcome store would answer for this tree, logged
         // beside what this build answered. Never throws, never touches the exit code or
@@ -2022,8 +2049,9 @@ let pollAndRenderForInvocation
     (invocation: Verdict.Invocation)
     (mode: ProgressRenderer.RenderMode)
     (checkMode: CheckVerdict.CheckMode)
-    // `confirm --fresh` grades only a run this invocation launched; everything else
-    // passes `MayReuse`. See `CheckVerdict.Freshness`.
+    // `confirm --fresh` grades only a run this invocation launched, `confirm --from-records`
+    // only one it launched to answer from records; everything else passes `MayReuse`. See
+    // `CheckVerdict.Freshness`.
     (freshness: CheckVerdict.Freshness)
     (repoRoot: string)
     (excludePatterns: string list)
@@ -2134,6 +2162,10 @@ let pollAndRenderForInvocation
         match baselineRuns, run.RunId with
         | Some known, Some id -> not (known.Contains id)
         | _ -> false
+
+    // Is the run a reading names one this freshness lets the check grade?
+    let answered (run: TestRunReport) : bool =
+        CheckVerdict.answers freshness (launchedHere run) run.Scope
 
     // Where a cause that carries no message of its own sends the reader. Resolved once,
     // from THIS repo's configuration, so the sentence names the directory its daemon
@@ -2252,7 +2284,7 @@ let pollAndRenderForInvocation
         let initialRead =
             if
                 needsFullScope
-                || CheckVerdict.confirmNeedsNewRun checkMode freshness (launchedHere firstRun)
+                || CheckVerdict.confirmNeedsNewRun checkMode freshness (answered firstRun)
             then
                 if needsFullScope then
                     // Captured BEFORE the forced run, from state that already
@@ -2265,7 +2297,7 @@ let pollAndRenderForInvocation
                 else
                     // Already a full-suite reading, so it is no impact-scoped sample for
                     // the check-vs-confirm comparison: nothing is recorded for it.
-                    eprintfn "%s" (Verdict.CheckProse.forcingNewRun firstRun.RunId)
+                    eprintfn "%s" (Verdict.CheckProse.forcingNewRun freshness firstRun.RunId)
 
                 withProgress "Running the full suite (confirm)" "Running the full suite (confirm)..." (fun () ->
                     forceFullRun ())
@@ -2284,7 +2316,7 @@ let pollAndRenderForInvocation
             CheckVerdict.verdict checkMode initialRead
             |> CheckVerdict.requireNewRun
                 freshness
-                (launchedHere finalRun.Value)
+                (answered finalRun.Value)
                 (Verdict.CheckProse.describeRun finalRun.Value.RunId)
 
         // The sample this run can offer. An escalation produced an

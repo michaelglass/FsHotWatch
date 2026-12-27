@@ -26,7 +26,9 @@ let private codeOf (line: string) =
 
 /// Naming a mode case, or comparing or matching on a `.Mode`.
 let private modeBranch =
-    Regex(@"\b(PassThrough|ImpactSelection|RequestedOnly)\b|\.Mode\s*(=|<>)(?!=)|\bmatch\b.*\.Mode\s+with\b")
+    Regex(
+        @"\b(PassThrough|RecordedOrWhole|ImpactSelection|RequestedOnly)\b|\.Mode\s*(=|<>)(?!=)|\bmatch\b.*\.Mode\s+with\b"
+    )
 
 /// Every line outside the seam that branches on the mode, as `file:line: code`.
 let private strayBranches (root: string) =
@@ -52,6 +54,7 @@ let ``the seam exists and names every mode case`` () =
     test
         <@
             source.Contains "| PassThrough"
+            && source.Contains "| RecordedOrWhole"
             && source.Contains "| ImpactSelection"
             && source.Contains "| RequestedOnly"
         @>

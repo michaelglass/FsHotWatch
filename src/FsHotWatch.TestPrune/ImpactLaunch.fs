@@ -80,12 +80,12 @@ type internal RunDebt =
       BaselineInvalidReason: VerificationDebt -> string option }
 
 /// The test-evidence plan of a run about to launch `configs` (`evidencePlanFor`): the projects
-/// `launching` admits, whether lookups are allowed, and the outstanding failures.
+/// `launching` admits, the greens on record it may take, and the outstanding failures.
 type internal EvidencePlanner =
     PluginCtx<TestPruneMsg>
         -> TestConfig list
         -> (string -> bool)
-        -> bool
+        -> EvidenceTaken
         -> OutstandingFailure list
         -> TestEvidenceRun.Plan option
 
@@ -164,7 +164,9 @@ let internal undischargedFanout
     then
         fanout
     else
-        match env.Launch.EvidencePlanFor ctx configs fanout.Contains true inputs.OutstandingFailures with
+        match
+            env.Launch.EvidencePlanFor ctx configs fanout.Contains EvidenceTaken.AnyGreen inputs.OutstandingFailures
+        with
         | None -> fanout
         | Some plan ->
             let held = fanout |> Set.filter plan.Reused.ContainsKey
@@ -256,7 +258,7 @@ let internal widenLaunch
 
     let fullSuiteCause =
         fullSuiteCauseOf
-            scopeIsFullSuite
+            (TestMode.fullSuiteRequest inputs.Mode)
             ledgerUnreadable
             (Option.isSome baselineInvalid)
             (not (Set.isEmpty coarseGaps))
@@ -836,20 +838,25 @@ let internal assembleLaunch
     // generating setup step is not an edit made mid-run (AUTOMATION-1510).
     // Every run keys (so its greens can be published); only a run that owes
     // nothing a reuse cannot pay looks anything up. `confirm` owes a run of
-    // everything. An unreadable ledger is owed a full suite that passed. A run
-    // owed a full-suite baseline looks up too: a project whose inputs are
+    // everything, and `confirm --from-records` a run of everything no graded
+    // green answers for (`TestMode.evidenceTaken`). An unreadable ledger is
+    // owed a full suite that passed. A run owed a full-suite baseline looks up too: a project whose inputs are
     // byte-identical to another checkout's green had every test run at exactly
     // these inputs, and a run whose every project ran or held such a reuse earns
     // the baseline (`CompletionStages`). So a fresh checkout of an already-tested
     // tree launches only what misses (AUTOMATION-1508).
-    let evidenceLookups = not scopeIsFullSuite && not ledgerUnreadable
+    let evidenceTaken =
+        if ledgerUnreadable then
+            EvidenceTaken.Nothing
+        else
+            TestMode.evidenceTaken inputs.Mode
 
     let evidencePlan () =
         evidencePlanFor
             ctx
             configs
             (fun project -> Map.isEmpty affectedByProject || Map.containsKey project affectedByProject)
-            evidenceLookups
+            evidenceTaken
             inputs.OutstandingFailures
 
     /// The run's SCOPE, in the same shape `executeTests`

@@ -255,6 +255,11 @@
         "reason": "new file (declared starvation policy, load sampler, rerun-alone decision and its record). Floor = the measured value rounded down. Measured 2026-10-22 on macOS by StarvationTests + TestPruneStarvationRerunTests with coverage: line 95.4% (210/220), branch 88% (110/125). Uncovered: the sampler timer callback (a test cannot wait out the 5 s interval without becoming a timing test; the start and stop samples it shares `take` with are covered), the non-string-value arm of `field`, the IOException/UnauthorizedAccessException arms of `setAside` and `write` (a failed move or write is logged and skipped), and compiler-generated edges of the parse match. Platform-neutral, so no platform tag."
       }
     ],
+    "GradedRun.fs": {
+      "line": 100,
+      "branch": 100,
+      "reason": "new file (FSHW-204: what the verdict that graded a test run said). Explicit so that a report which drops this file fails coverage-check. Measured 2026-12-27 on macOS by RecordsConfirmTests with coverage: every line and every branch. No platform branch and no IO of its own; Linux is not measured."
+    },
     "GroupSchedule.fs": [
       {
         "line": 100,

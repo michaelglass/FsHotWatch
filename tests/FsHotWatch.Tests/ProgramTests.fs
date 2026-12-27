@@ -2236,6 +2236,13 @@ let ``invalidate stops the daemon it had to start`` () =
     test <@ daemon.Shutdowns = 1 @>
     test <@ not daemon.Running @>
 
+[<Fact>]
+let ``the flags of confirm name one freshness, and --fresh with --from-records names none`` () =
+    test <@ freshnessOf [] = Ok FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse @>
+    test <@ freshnessOf [ ConfirmFlag.Fresh ] = Ok FsHotWatch.Cli.CheckVerdict.Freshness.RequireNewRun @>
+    test <@ freshnessOf [ ConfirmFlag.FromRecords ] = Ok FsHotWatch.Cli.CheckVerdict.Freshness.RecordedOrNewRun @>
+    test <@ Result.isError (freshnessOf [ ConfirmFlag.FromRecords; ConfirmFlag.Fresh ]) @>
+
 /// The whole policy: the one-shot verbs `confirm`, `test-rerun`, `format`, `rerun <plugin>`
 /// and `invalidate` release only a daemon they started, and `confirm` not when told to keep
 /// it. `check` is the warm inner loop and `start`/`scan` exist to bring a daemon up.

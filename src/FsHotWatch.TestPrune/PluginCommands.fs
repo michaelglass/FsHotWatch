@@ -740,6 +740,7 @@ let internal pluginCommands (env: CommandEnv) =
                             return
                                 TestPruneReplies.ScopeReply.serialize (TestPruneReplies.ScopeReply.ScopeSet requested)
                         | "full"
+                        | "records"
                         | "impact" ->
                             // Its own intent key: a scope change queued behind a running
                             // suite would hold `confirm` for that suite's whole length.
@@ -753,7 +754,7 @@ let internal pluginCommands (env: CommandEnv) =
                             return
                                 TestPruneReplies.ScopeReply.serialize (
                                     TestPruneReplies.ScopeReply.ScopeRefused
-                                        $"unknown scope '%s{other}' (expected 'full', 'impact' or 'owed')"
+                                        $"unknown scope '%s{other}' (expected 'full', 'records', 'impact' or 'owed')"
                                 )
                     })
                 |> PluginCommand.typed TestPruneReplies.SetScopeSchema

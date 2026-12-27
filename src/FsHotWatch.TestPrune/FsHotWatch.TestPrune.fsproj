@@ -66,6 +66,7 @@
     <Compile Include="Insights.fs" />
     <Compile Include="SelectionPrice.fs" />
     <Compile Include="CheckSkip.fs" />
+    <Compile Include="GradedRun.fs" />
     <Compile Include="TestEvidenceRun.fs" />
     <Compile Include="GroupSchedule.fs" />
     <Compile Include="CoverageArtifacts.fs" />
