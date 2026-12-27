@@ -1193,6 +1193,7 @@ let private runOnceWithUnfinishedSuite
             settleForcedRun
             (fun _ -> "")
             checkMode
+            FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse
             false
             createDaemon
             repoRoot
@@ -1286,6 +1287,7 @@ let private runOnceWithFaultingScope (checkMode: FsHotWatch.Cli.CheckVerdict.Che
         (FsHotWatch.Cli.Verdict.Invocation.startAs runOnceInvocationId)
         (fun _ -> "")
         checkMode
+        FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse
         false
         createDaemon
         repoRoot
@@ -1629,7 +1631,7 @@ let ``confirm refuses every scope it did not positively establish — fault or n
     test <@ confirmExit (scopeReadFrom threw) = 3 @>
 
 [<Fact(Timeout = 15000)>]
-let ``requestFullSuiteScope sends set-scope full to the host`` () =
+let ``requestConfirmScope sends set-scope full to the host`` () =
     // `confirm` must address the COMMAND (`set-scope`), not the plugin
     // (`test-prune`). It once passed the plugin name in the command slot, so the host
     // resolved nothing and `confirm` could never establish a full-suite scope on any repo.
@@ -1643,18 +1645,38 @@ let ``requestFullSuiteScope sends set-scope full to the host`` () =
                   received <- List.ofArray args
                   """{"scope":"full"}""" ]
 
-    FsHotWatch.Cli.RunOnceCheck.requestFullSuiteScope host
+    FsHotWatch.Cli.RunOnceCheck.requestConfirmScope FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse host
 
     test <@ received = [ FsHotWatch.Cli.IpcParsing.FullSuiteScopeArgs ] @>
 
-[<Fact(Timeout = 15000)>]
-let ``requestFullSuiteScope survives a host that has no set-scope command`` () =
-    // A repo with no test projects has no such command. Not a crash — `readTestRun` refuses
-    // it on the evidence instead.
-    FsHotWatch.Cli.RunOnceCheck.requestFullSuiteScope (hostWith [])
+[<Fact>]
+let ``confirm --from-records asks for the records scope, and again before the run it forces`` () =
+    let mutable sent = []
+
+    let send: FsHotWatch.Cli.ScopeCommands.Send =
+        fun name args ->
+            sent <- sent @ [ name, args ]
+            Some "{}"
+
+    let records = FsHotWatch.Cli.CheckVerdict.Freshness.RecordedOrNewRun
+    FsHotWatch.Cli.ScopeCommands.requestConfirmScope records send
+    FsHotWatch.Cli.ScopeCommands.requestConfirmRun records send
+
+    test
+        <@
+            sent = [ "set-scope", """{"scope":"records"}"""
+                     "set-scope", """{"scope":"records"}"""
+                     "run-tests", "{}" ]
+        @>
 
 [<Fact(Timeout = 15000)>]
-let ``requestFullRun asks the host to run EVERY project — no filter, no selection`` () =
+let ``requestConfirmScope survives a host that has no set-scope command`` () =
+    // A repo with no test projects has no such command. Not a crash — `readTestRun` refuses
+    // it on the evidence instead.
+    FsHotWatch.Cli.RunOnceCheck.requestConfirmScope FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse (hostWith [])
+
+[<Fact(Timeout = 15000)>]
+let ``requestConfirmRun asks the host to run EVERY project — no filter, no selection`` () =
     // `run-tests` with an empty payload means "all configured projects, unfiltered" — a
     // filter or project list here would be `confirm` narrowing what it exists to widen.
     let mutable received: string list = []
@@ -1666,23 +1688,23 @@ let ``requestFullRun asks the host to run EVERY project — no filter, no select
                   received <- List.ofArray args
                   """{"status":"ok"}""" ]
 
-    FsHotWatch.Cli.RunOnceCheck.requestFullRun host
+    FsHotWatch.Cli.RunOnceCheck.requestConfirmRun FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse host
 
     test <@ received = [ "{}" ] @>
 
 [<Fact(Timeout = 15000)>]
-let ``requestFullRun survives a host with no run-tests command`` () =
+let ``requestConfirmRun survives a host with no run-tests command`` () =
     // Nothing to force. Not a crash — `readTestRun` refuses it on the evidence instead.
-    FsHotWatch.Cli.RunOnceCheck.requestFullRun (hostWith [])
+    FsHotWatch.Cli.RunOnceCheck.requestConfirmRun FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse (hostWith [])
 
 [<Fact(Timeout = 15000)>]
-let ``requestFullRun survives a THROWING run-tests command`` () =
+let ``requestConfirmRun survives a THROWING run-tests command`` () =
     // A forced run that blows up has produced no evidence. `confirm` must still reach its
     // verdict and refuse, not die with a stack trace on the way there.
     let host =
         hostWith [ FsHotWatch.Cli.IpcParsing.RunTestsCommand, fun _ -> failwith "runner exploded" ]
 
-    FsHotWatch.Cli.RunOnceCheck.requestFullRun host
+    FsHotWatch.Cli.RunOnceCheck.requestConfirmRun FsHotWatch.Cli.CheckVerdict.Freshness.MayReuse host
 
 // ---------------------------------------------------------------------------
 // the SECOND transport, over the same defect.

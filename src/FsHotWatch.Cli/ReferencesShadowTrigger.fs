@@ -63,7 +63,8 @@ type Graded =
 /// A `--fresh` confirm (`freshness`) that kept no prior verdict and graded the run `runId`.
 let graded (freshness: CheckVerdict.Freshness) (keptPriorVerdict: bool) (runId: Guid option) : Graded =
     match freshness, keptPriorVerdict, runId with
-    | CheckVerdict.Freshness.MayReuse, _, _ -> Graded.Skip "not a --fresh confirm"
+    | (CheckVerdict.Freshness.MayReuse | CheckVerdict.Freshness.RecordedOrNewRun), _, _ ->
+        Graded.Skip "not a --fresh confirm"
     | CheckVerdict.Freshness.RequireNewRun, true, _ -> Graded.Skip "the prior verdict was kept"
     | CheckVerdict.Freshness.RequireNewRun, false, None -> Graded.Skip "no run was graded"
     | CheckVerdict.Freshness.RequireNewRun, false, Some runId -> Graded.Compare runId

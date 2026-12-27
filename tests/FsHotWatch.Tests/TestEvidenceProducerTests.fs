@@ -244,7 +244,13 @@ let ``a plan over no candidates walks nothing and looks nothing up`` () =
         let store = tempStore dir
 
         let plan =
-            TestEvidenceRun.plan (wiring store (lazy "t")) dir (fun _ -> Some "o") [] (fun _ -> true)
+            TestEvidenceRun.plan
+                (wiring store (lazy "t"))
+                dir
+                (fun _ -> Some "o")
+                []
+                (fun _ -> true)
+                EvidenceTaken.AnyGreen
 
         test <@ plan.Lookups = 0 && plan.BytesHashed = 0L && Map.isEmpty plan.LaunchKeys @>
         test <@ store.Lookups = 0 @>)
@@ -267,6 +273,7 @@ let ``a plan whose walk fails keys nobody and launches everybody`` () =
                 (fun _ -> Some "o")
                 [ candidate ]
                 (fun _ -> true)
+                EvidenceTaken.AnyGreen
 
         test <@ Map.isEmpty plan.Reused @>
         test <@ plan.Lookups = 0 @>

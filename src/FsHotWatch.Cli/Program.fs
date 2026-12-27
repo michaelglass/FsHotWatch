@@ -16,12 +16,15 @@ open FsHotWatch.Ipc
 
 type RunFlag = | [<CmdFlag(Short = "r", Description = "Run once without daemon")>] RunOnce
 
-/// Flags for `fshw confirm`: `check`'s `--run-once`, plus `--fresh`, which only a
-/// full-suite confirmation can honour.
+/// Flags for `fshw confirm`: `check`'s `--run-once`, plus `--fresh` and `--from-records`,
+/// which only a full-suite confirmation can honour.
 [<RequireQualifiedAccess>]
 type ConfirmFlag =
     | [<CmdFlag(Short = "r", Description = "Run once without daemon")>] RunOnce
     | [<CmdFlag(Description = "Launch a new full-suite run even when the tree is unchanged: never answer from .fshw/verdict.json or the daemon's retained full-suite receipt, and refuse a green (exit 3) unless the run graded is one this confirm launched")>] Fresh
+    | [<CmdFlag(Name = "from-records",
+                Description =
+                    "Take each test project whose full green is on record at its current inputs, from a run that this fshw build and this .fshw.json graded green, and run every other project whole. The verdict names the run behind each project taken. Never answers from .fshw/verdict.json, and cannot be combined with --fresh")>] FromRecords
     | [<CmdFlag(Description = "Leave running a daemon this confirm had to start. By default confirm stops it before returning, so it cannot rebuild the workspace when files change after the verdict; a daemon that was already running is never stopped")>] KeepDaemon
 
 /// Flags for `fshw test-rerun`. Forward-progress `fshw test` deliberately
@@ -348,7 +351,10 @@ type Command =
     /// `--fresh` launches a new full-suite run on a tree that has not moved, where a
     /// plain `confirm` answers from the evidence an earlier run earned. See
     /// `CheckVerdict.Freshness`.
-    | [<CmdExample("", "--run-once", "--fresh");
+    ///
+    /// `--from-records` takes each project with a graded full green at its current key from
+    /// that record, and runs every other project whole (FSHW-204).
+    | [<CmdExample("", "--run-once", "--fresh", "--from-records");
         Cmd("Run the FULL suite and confirm `check` told the truth.\n"
             + "Any disagreement is a BUG:\n"
             + "  failed here, not selected by check  → the selector MISSED a test\n"
@@ -356,7 +362,8 @@ type Command =
             + "                                        test that only passes with company\n"
             + "Refuses a green verdict from anything less than the full suite (exit 3).\n"
             + "An unchanged tree is answered from the evidence already earned: nothing runs,\n"
-            + "and the output says `reused` with the run that earned it. --fresh runs it again.")>] Confirm of
+            + "and the output says `reused` with the run that earned it. --fresh runs it again. --from-records\n"
+            + "takes each project with a green full run on record at its inputs and runs the rest.")>] Confirm of
         ConfirmFlag list
     /// Read `.fshw/verdict.json` and report whether it still applies to the tree on
     /// disk. Touches NO socket, starts no daemon, triggers no run, so reading cannot
@@ -655,11 +662,14 @@ let private isRunOnce = List.contains RunOnce
 
 let private confirmsRunOnce = List.contains ConfirmFlag.RunOnce
 
-let private freshnessOf (flags: ConfirmFlag list) : CheckVerdict.Freshness =
-    if List.contains ConfirmFlag.Fresh flags then
-        CheckVerdict.Freshness.RequireNewRun
-    else
-        CheckVerdict.Freshness.MayReuse
+/// Which run a `confirm` with these flags may grade, or why they name none.
+let internal freshnessOf (flags: ConfirmFlag list) : Result<CheckVerdict.Freshness, string> =
+    match List.contains ConfirmFlag.Fresh flags, List.contains ConfirmFlag.FromRecords flags with
+    | true, true ->
+        Error "--fresh runs every project and --from-records takes projects from their records: give one of them"
+    | true, false -> Ok CheckVerdict.Freshness.RequireNewRun
+    | false, true -> Ok CheckVerdict.Freshness.RecordedOrNewRun
+    | false, false -> Ok CheckVerdict.Freshness.MayReuse
 
 /// `confirm`'s last word on traces: warn when the verdict this invocation wrote (since
 /// `since`) was graded by a run that recorded no traces although `tests.traces` asks for
@@ -671,7 +681,17 @@ let private warnUnrecordedTraces (repoRoot: string) (config: DaemonConfiguration
     | Some tests when File.Exists verdictPath && File.GetLastWriteTimeUtc verdictPath >= since ->
         match Verdict.read repoRoot with
         | Verdict.Reading.Found verdict when verdict.Command = Verdict.Command.Confirm ->
-            let participating = tests.Projects |> List.filter _.Traces |> List.map _.Project
+            // A project taken from another run's record launched no test here to trace.
+            let reused =
+                verdict.Suites
+                |> List.filter (fun suite -> Option.isSome suite.ReusedFrom)
+                |> List.map _.Project
+                |> Set.ofList
+
+            let participating =
+                tests.Projects
+                |> List.filter (fun p -> p.Traces && not (reused.Contains p.Project))
+                |> List.map _.Project
 
             ConfirmTraces.check repoRoot tests.Traces participating verdict.RunId
             |> Option.iter UI.warn
@@ -1382,9 +1402,9 @@ let internal readCheckReach
     : IpcParsing.CheckReachReading =
     ScopeCommands.readCheckReach (scopeSend ipc pipeName) gradedRun
 
-/// `ScopeCommands.requestFullSuiteScope` over the daemon.
-let internal requestFullSuiteScope (ipc: IpcOps) (pipeName: string) : unit =
-    ScopeCommands.requestFullSuiteScope (scopeSend ipc pipeName)
+/// `ScopeCommands.requestConfirmScope` over the daemon.
+let internal requestConfirmScope (freshness: CheckVerdict.Freshness) (ipc: IpcOps) (pipeName: string) : unit =
+    ScopeCommands.requestConfirmScope freshness (scopeSend ipc pipeName)
 
 /// `ScopeCommands.requestOwedRun` over the daemon, on behalf of `invocationId`. The
 /// request replies once the owed run is queued, and the connection closes with the
@@ -1398,7 +1418,7 @@ let internal requestOwedRun (ipc: IpcOps) (pipeName: string) (invocationId: stri
 
 /// Tell the build plugin the next build must be REAL, not a cache replay (see
 /// `IpcParsing.ForceRebuildCommand`). Best-effort and non-fatal by design, exactly like
-/// `forceFullSuiteRun`: a daemon without the command (no build plugin configured) must
+/// `forceConfirmRun`: a daemon without the command (no build plugin configured) must
 /// not turn a verdict into an error. The verdict still refuses anything less than a
 /// full, complete run on its own evidence, so a missed force degrades to the previous
 /// behaviour rather than to a false green.
@@ -1421,10 +1441,10 @@ let internal forceRealBuild (ipc: IpcOps) (pipeName: string) : unit =
     with ex ->
         FsHotWatch.Logging.warn "cli-confirm" $"the forced rebuild request failed: %s{ex.Message}"
 
-/// `ScopeCommands.requestFullRun` over the daemon — how `fshw confirm` FORCES the run it
+/// `ScopeCommands.requestConfirmRun` over the daemon — how `fshw confirm` FORCES the run it
 /// demands. The caller's `settle` is the authoritative bound.
-let internal forceFullSuiteRun (ipc: IpcOps) (pipeName: string) : unit =
-    ScopeCommands.requestFullRun (scopeSend ipc pipeName)
+let internal forceConfirmRun (freshness: CheckVerdict.Freshness) (ipc: IpcOps) (pipeName: string) : unit =
+    ScopeCommands.requestConfirmRun freshness (scopeSend ipc pipeName)
 
 /// Force a fresh from-disk scan, then ride the daemon's next scan completion.
 ///
@@ -1509,7 +1529,7 @@ let private ensureAndQueryErrors
             // the test run, and that run must already be unfiltered — asking afterwards
             // would only learn that it wasn't.
             if checkMode = CheckVerdict.Confirmation then
-                requestFullSuiteScope ipc pipeName
+                requestConfirmScope freshness ipc pipeName
                 // Ordered BEFORE the forced scan below: the scan is what triggers the
                 // build, so the flag has to be set by the time the build plugin computes
                 // its cache key. A forced scan alone does not help — it re-reads the same
@@ -1560,7 +1580,7 @@ let private ensureAndQueryErrors
                     // confirm did not have to escalate. Read at publish time, not here.
                     (readCheckReach ipc pipeName)
                     // `confirm`'s teeth — see `CheckVerdict.confirmNeedsFullRun`.
-                    (fun () -> forceFullSuiteRun ipc pipeName))
+                    (fun () -> forceConfirmRun freshness ipc pipeName))
 
 /// The identity of one `.fshw.json` text (`""` for no file): what `.fshw/config.hash`
 /// records. A daemon publishes it for the text it PARSED; a CLI compares it with the
@@ -4168,12 +4188,17 @@ let private executeCommandRendered
         /// analyzers guard) raises `ConfigErrorException`. Report it cleanly with a RED exit code
         /// — same contract as the config-load handler — rather than crashing with an
         /// unhandled-exception stack trace.
-        let runOnceIn (invocation: Verdict.Invocation) (checkMode: CheckVerdict.CheckMode) : int =
+        let runOnceIn
+            (invocation: Verdict.Invocation)
+            (checkMode: CheckVerdict.CheckMode)
+            (freshness: CheckVerdict.Freshness)
+            : int =
             try
                 RunOnceCheck.runOnceAndVerdictForInvocation
                     invocation
                     (renderBlock mode (not noWarnFail))
                     checkMode
+                    freshness
                     noWarnFail
                     createDaemon
                     repoRoot
@@ -4701,7 +4726,7 @@ let private executeCommandRendered
         // leaves the inner loop completely unwrapped.
         | Check flags when isRunOnce flags ->
             withRunHooksForInvocation RunHookCommand.Check repoRoot config (fun invocation ->
-                runOnceIn invocation CheckVerdict.InnerLoop)
+                runOnceIn invocation CheckVerdict.InnerLoop CheckVerdict.Freshness.MayReuse)
         | Check _ ->
             withRunHooksForInvocation RunHookCommand.Check repoRoot config (fun invocation ->
                 queryPluginIn invocation CheckVerdict.InnerLoop CheckVerdict.Freshness.MayReuse mode "")
@@ -4716,115 +4741,123 @@ let private executeCommandRendered
             // green in fshw allowed to cross a process boundary.
             //
             // `--fresh` skips the look: it asks for a new run, not for the answer, so the
-            // file cannot discharge it.
-            let freshness = freshnessOf flags
+            // file cannot discharge it. `--from-records` skips it too: the file may name a
+            // green that rests on a run no verdict graded green.
+            match freshnessOf flags with
+            | Error why ->
+                eprintfn $"fshw confirm: %s{why}"
+                2
+            | Ok freshness ->
+                let prior =
+                    match freshness with
+                    | CheckVerdict.Freshness.RequireNewRun
+                    | CheckVerdict.Freshness.RecordedOrNewRun -> Verdict.PriorConfirmation.MustEarn
+                    | CheckVerdict.Freshness.MayReuse -> Verdict.priorConfirmation repoRoot config.Exclude
 
-            let prior =
-                match freshness with
-                | CheckVerdict.Freshness.RequireNewRun -> Verdict.PriorConfirmation.MustEarn
-                | CheckVerdict.Freshness.MayReuse -> Verdict.priorConfirmation repoRoot config.Exclude
-
-            match prior with
-            | Verdict.PriorConfirmation.StillApplies _ ->
-                // HOOKS YES, CLAIM NO — the two halves of the run-level bracket are
-                // separated here, because this fast path needs exactly one of them.
-                //
-                // NOT the bracketing half: it starts no daemon, sets no scope and runs no
-                // test, so it takes no in-flight claim, publishes no verdict of its own
-                // and leaves `.fshw/verdict.json` byte-identical. A claim held around a
-                // read-only re-check would tell every concurrent reader — `fshw verdict`
-                // answers exit 6 on one — that a run is verifying this tree right now,
-                // when nothing is.
-                //
-                // YES the checking half: `beforeRun` is where a consumer checks what the
-                // tree hash deliberately does NOT cover — an index, a doc set, any file
-                // excluded from the verdict's inputs so that editing it does not
-                // invalidate a green. Certifying a stored verdict without running it would
-                // certify a claim nobody checked, and precisely for the files that were
-                // excluded from the hash BECAUSE a hook covers them. Hence
-                // `withRunHooksUnclaimedFor` and not `withRunHooksForInvocation`; only the
-                // `MustEarn` arm below, which actually runs the suite, takes the full
-                // bracket.
-                withRunHooksUnclaimedFor RunHookCommand.Confirm repoRoot config (fun () ->
-                    // ASK AGAIN, now that the hooks have run. The answer above describes the
-                    // tree as it was hashed BEFORE `beforeRun`, and a preflight worth running
-                    // takes seconds — a write landing inside that window would otherwise be
-                    // certified by a hash taken before it. The slow path closes a window of
-                    // exactly this shape by hashing twice around the work it did
-                    // (`IpcOutput.SettledTree` and `atWrite`), and refusing the pair when
-                    // they differ; this is the same rule at the fast path's scale.
+                match prior with
+                | Verdict.PriorConfirmation.StillApplies _ ->
+                    // HOOKS YES, CLAIM NO — the two halves of the run-level bracket are
+                    // separated here, because this fast path needs exactly one of them.
                     //
-                    // The second hash is what makes this affordable: it re-reads files the
-                    // first hash read seconds ago, so it is always the warm case. Measured
-                    // 17ms over this repo (246 files) and 156ms over 1,884 files / 11MB —
-                    // low single-digit percent of any hook worth running.
-                    match Verdict.priorConfirmation repoRoot config.Exclude with
-                    | Verdict.PriorConfirmation.StillApplies(confirmed, covered) ->
-                        UI.success $"confirm — %s{Verdict.describeStillApplies confirmed covered}"
-                        eprintfn $"    %s{Verdict.describeReuse confirmed}"
-                        eprintfn ""
-
-                        eprintfn
-                            "  AGENTS: READ the above — just don't SCREEN-SCRAPE it. The same facts, machine-readable:"
-
-                        eprintfn
-                            $"    verdict  %s{Verdict.RelativePath}   (this verdict, re-checked against the tree on disk)"
-
-                        0
-                    | Verdict.PriorConfirmation.MustEarn ->
-                        // Exit 2 — "could not complete, retry" — and NOT a fall-through to the
-                        // suite: the heavy path is wrapped in its own hook bracket, so falling
-                        // through would run `beforeRun` a second time with no `afterRun`
-                        // between, which for the gate-lock this feature exists to serve is a
-                        // deadlock against itself.
+                    // NOT the bracketing half: it starts no daemon, sets no scope and runs no
+                    // test, so it takes no in-flight claim, publishes no verdict of its own
+                    // and leaves `.fshw/verdict.json` byte-identical. A claim held around a
+                    // read-only re-check would tell every concurrent reader — `fshw verdict`
+                    // answers exit 6 on one — that a run is verifying this tree right now,
+                    // when nothing is.
+                    //
+                    // YES the checking half: `beforeRun` is where a consumer checks what the
+                    // tree hash deliberately does NOT cover — an index, a doc set, any file
+                    // excluded from the verdict's inputs so that editing it does not
+                    // invalidate a green. Certifying a stored verdict without running it would
+                    // certify a claim nobody checked, and precisely for the files that were
+                    // excluded from the hash BECAUSE a hook covers them. Hence
+                    // `withRunHooksUnclaimedFor` and not `withRunHooksForInvocation`; only the
+                    // `MustEarn` arm below, which actually runs the suite, takes the full
+                    // bracket.
+                    withRunHooksUnclaimedFor RunHookCommand.Confirm repoRoot config (fun () ->
+                        // ASK AGAIN, now that the hooks have run. The answer above describes the
+                        // tree as it was hashed BEFORE `beforeRun`, and a preflight worth running
+                        // takes seconds — a write landing inside that window would otherwise be
+                        // certified by a hash taken before it. The slow path closes a window of
+                        // exactly this shape by hashing twice around the work it did
+                        // (`IpcOutput.SettledTree` and `atWrite`), and refusing the pair when
+                        // they differ; this is the same rule at the fast path's scale.
                         //
-                        // Nothing is written. The stored verdict now addresses a tree that is
-                        // no longer on disk, so `fshw verdict` already reports it stale (exit
-                        // 4) and it cannot be read as this tree's answer; overwriting it would
-                        // destroy evidence that is still valid for the tree that earned it.
-                        UI.fail "the working tree changed while the run-level hooks ran — nothing is claimed about it"
+                        // The second hash is what makes this affordable: it re-reads files the
+                        // first hash read seconds ago, so it is always the warm case. Measured
+                        // 17ms over this repo (246 files) and 156ms over 1,884 files / 11MB —
+                        // low single-digit percent of any hook worth running.
+                        match Verdict.priorConfirmation repoRoot config.Exclude with
+                        | Verdict.PriorConfirmation.StillApplies(confirmed, covered) ->
+                            UI.success $"confirm — %s{Verdict.describeStillApplies confirmed covered}"
+                            eprintfn $"    %s{Verdict.describeReuse confirmed}"
+                            eprintfn ""
 
-                        eprintfn
-                            "  The verdict on disk was earned over the PREVIOUS tree. Re-run `fshw confirm` for this one."
+                            eprintfn
+                                "  AGENTS: READ the above — just don't SCREEN-SCRAPE it. The same facts, machine-readable:"
 
-                        2)
-            | Verdict.PriorConfirmation.MustEarn ->
-                // Same pipeline as `check`, but full-suite scope is set FIRST (so the test
-                // run the scan provokes is unfiltered), the suite is FORCED if the scan
-                // did not produce one, and the verdict is computed in `Confirmation` mode,
-                // which has no path to a green that skips a full-suite run.
-                //
-                // `--run-once` needs no daemon, which is the only reason CI can invoke
-                // `confirm` at all. This arm does the heavy work, so it is the one the
-                // gate-lock must guard.
-                //
-                // `--run-once` needs no `freshness`: its host is created for this
-                // invocation, so every run it can grade is one this invocation launched.
-                let startedAt = DateTime.UtcNow
+                            eprintfn
+                                $"    verdict  %s{Verdict.RelativePath}   (this verdict, re-checked against the tree on disk)"
 
-                let exitCode =
-                    try
-                        withRunHooksForInvocation RunHookCommand.Confirm repoRoot config (fun invocation ->
-                            if confirmsRunOnce flags then
-                                runOnceIn invocation CheckVerdict.Confirmation
-                            else
-                                // AUTOMATION-1816 step 2b: with `cache.nightlyShadow` on, a fresh
-                                // confirm also files the output-level shadow report after its
-                                // verdict. It never changes the exit code.
-                                ReferencesShadowTrigger.aroundConfirm
-                                    repoRoot
-                                    (DaemonConfig.nightlyShadowOf config.Cache)
-                                    Environment.MachineName
-                                    freshness
-                                    (scopeSend ipc pipeName)
-                                    (fun () -> invocation.KeptPriorVerdict)
-                                    (fun () -> queryPluginIn invocation CheckVerdict.Confirmation freshness mode ""))
-                    finally
-                        if releasesDaemon command cameBy.Value then
-                            releaseUnlessShared repoRoot link.Release
+                            0
+                        | Verdict.PriorConfirmation.MustEarn ->
+                            // Exit 2 — "could not complete, retry" — and NOT a fall-through to the
+                            // suite: the heavy path is wrapped in its own hook bracket, so falling
+                            // through would run `beforeRun` a second time with no `afterRun`
+                            // between, which for the gate-lock this feature exists to serve is a
+                            // deadlock against itself.
+                            //
+                            // Nothing is written. The stored verdict now addresses a tree that is
+                            // no longer on disk, so `fshw verdict` already reports it stale (exit
+                            // 4) and it cannot be read as this tree's answer; overwriting it would
+                            // destroy evidence that is still valid for the tree that earned it.
+                            UI.fail
+                                "the working tree changed while the run-level hooks ran — nothing is claimed about it"
 
-                warnUnrecordedTraces repoRoot config startedAt
-                exitCode
+                            eprintfn
+                                "  The verdict on disk was earned over the PREVIOUS tree. Re-run `fshw confirm` for this one."
+
+                            2)
+                | Verdict.PriorConfirmation.MustEarn ->
+                    // Same pipeline as `check`, but full-suite scope is set FIRST (so the test
+                    // run the scan provokes is unfiltered), the suite is FORCED if the scan
+                    // did not produce one, and the verdict is computed in `Confirmation` mode,
+                    // which has no path to a green that skips a full-suite run.
+                    //
+                    // `--run-once` needs no daemon, which is the only reason CI can invoke
+                    // `confirm` at all. This arm does the heavy work, so it is the one the
+                    // gate-lock must guard.
+                    //
+                    // `--run-once` creates its host for this invocation, so every run it can grade
+                    // is one this invocation launched; `freshness` still says whether that run may
+                    // take projects from records.
+                    let startedAt = DateTime.UtcNow
+
+                    let exitCode =
+                        try
+                            withRunHooksForInvocation RunHookCommand.Confirm repoRoot config (fun invocation ->
+                                if confirmsRunOnce flags then
+                                    runOnceIn invocation CheckVerdict.Confirmation freshness
+                                else
+                                    // AUTOMATION-1816 step 2b: with `cache.nightlyShadow` on, a fresh
+                                    // confirm also files the output-level shadow report after its
+                                    // verdict. It never changes the exit code.
+                                    ReferencesShadowTrigger.aroundConfirm
+                                        repoRoot
+                                        (DaemonConfig.nightlyShadowOf config.Cache)
+                                        Environment.MachineName
+                                        freshness
+                                        (scopeSend ipc pipeName)
+                                        (fun () -> invocation.KeptPriorVerdict)
+                                        (fun () ->
+                                            queryPluginIn invocation CheckVerdict.Confirmation freshness mode ""))
+                        finally
+                            if releasesDaemon command cameBy.Value then
+                                releaseUnlessShared repoRoot link.Release
+
+                    warnUnrecordedTraces repoRoot config startedAt
+                    exitCode
         | Verdict ->
             // Pure read: no daemon, no IPC, no run, so it costs nothing to call in a loop.
             let report, covered, currentTree = Verdict.reportWithTree repoRoot config.Exclude

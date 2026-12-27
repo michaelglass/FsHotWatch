@@ -114,9 +114,18 @@ let readCheckReach (send: Send) (gradedRun: System.Guid option) : CheckReachRead
 /// value. It trusts `readTestRun`, which reports what actually ran; if the scope could
 /// not be set, the run comes back impact-filtered and the verdict is `UnearnedScope`.
 /// The request is not the evidence.
-let requestFullSuiteScope (send: Send) : unit =
+///
+/// `--from-records` asks for every project whole, or taken from its graded green on record;
+/// every other confirm for a run of every project.
+let requestConfirmScope (freshness: CheckVerdict.Freshness) (send: Send) : unit =
+    let scopeArgs =
+        match freshness with
+        | CheckVerdict.Freshness.RecordedOrNewRun -> RecordsScopeArgs
+        | CheckVerdict.Freshness.MayReuse
+        | CheckVerdict.Freshness.RequireNewRun -> FullSuiteScopeArgs
+
     try
-        match send SetScopeCommand FullSuiteScopeArgs with
+        match send SetScopeCommand scopeArgs with
         | None ->
             eprintfn
                 $"fshw confirm: there is no `%s{SetScopeCommand}` command (no test projects configured). \
@@ -128,7 +137,7 @@ let requestFullSuiteScope (send: Send) : unit =
                The tests will run impact-filtered, and the verdict will be refused."
 
 /// Ask for the run the daemon owes, BEFORE the scan: `check`'s counterpart to
-/// `requestFullSuiteScope`. A daemon under `tests.runOn: "request"` launches the run it
+/// `requestConfirmScope`. A daemon under `tests.runOn: "request"` launches the run it
 /// held, or the one the scan's build leaves owed; any other daemon is unchanged, and one
 /// that predates the request answers with an unknown-scope error.
 ///
@@ -151,7 +160,16 @@ let requestOwedRun (send: Send) : unit =
 /// second one here). An expired budget does NOT cancel the run — it was already
 /// launched; only the wait gave up — so this REQUESTS the run and the caller's settle is
 /// the authoritative bound.
-let requestFullRun (send: Send) : unit =
+///
+/// The plugin takes projects from records only in a run launched under the records scope, and
+/// the run this confirm's scan provoked may have spent that scope, so `--from-records` sets it
+/// again first.
+let requestConfirmRun (freshness: CheckVerdict.Freshness) (send: Send) : unit =
+    match freshness with
+    | CheckVerdict.Freshness.RecordedOrNewRun -> requestConfirmScope freshness send
+    | CheckVerdict.Freshness.MayReuse
+    | CheckVerdict.Freshness.RequireNewRun -> ()
+
     try
         match send RunTestsCommand "{}" with
         | None ->

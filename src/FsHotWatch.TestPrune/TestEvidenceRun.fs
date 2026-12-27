@@ -221,6 +221,21 @@ let reuseRefusal
                 |> Option.map (fun r ->
                     $"an impact fail at its K_P, filed by %s{filedBy r}, is newer than the full green there")
 
+/// Why no verdict vouches for `entry`, the green filed under K_P `key`, or `None` when one does
+/// (`GradedRun`): the run that earned it was made by this fshw build and graded green by a
+/// verdict that found the project still at `key`.
+let gradingRefusal (wiring: Wiring) (key: TestEvidenceKey.Key) (entry: TestEvidenceStore.Entry) : string option =
+    match wiring.Outcomes with
+    | None -> Some "no outcome store is wired, so nothing says how the run that earned its green was graded"
+    | Some _ when entry.Producer.ProducerHash <> wiring.ProducerHash ->
+        Some $"its green on record was earned by another fshw build, in run %s{entry.Producer.RunId}"
+    | Some outcomes ->
+        GradedRun.refusal
+            outcomes.Store
+            { RunId = entry.Producer.RunId
+              Binary = wiring.ProducerHash }
+            (testActionKey key "full").Value
+
 /// The launch-time half of a run: every key it computed, and the projects it reuses.
 [<NoComparison; NoEquality>]
 type Plan =
@@ -245,12 +260,15 @@ type Plan =
 /// launch, with no outstanding failure, in a run that may consult evidence at all. A hit
 /// is reused only when `reuseRefusal` finds no newer fail at its K_P in the outcome store:
 /// this checkout's outstanding failures say nothing of a fail another checkout filed.
+/// `taken` says which hits may be reused at all; under `GradedGreen` a hit stands only when a
+/// verdict vouches for the run that earned it as well (`gradingRefusal`).
 let plan
     (wiring: Wiring)
     (repoRoot: string)
     (optionsHash: string -> string option)
     (candidates: Candidate list)
     (eligible: string -> bool)
+    (taken: EvidenceTaken)
     : Plan =
     let keys, bytes = keysOf wiring repoRoot optionsHash candidates
     let root = Path.GetFullPath repoRoot
@@ -259,7 +277,7 @@ let plan
     // `keysOf` answers for every candidate it is given.
     let lookups =
         candidates
-        |> List.filter (fun c -> eligible c.Project)
+        |> List.filter (fun c -> taken <> EvidenceTaken.Nothing && eligible c.Project)
         |> List.map (fun c ->
             let relative = Path.GetRelativePath(root, c.ProjectFile).Replace('\\', '/')
 
@@ -275,7 +293,15 @@ let plan
             project,
             match lookup with
             | Ok(key, TestEvidenceStore.Lookup.Hit entry) ->
-                match reuseRefusal (wiring.Outcomes |> Option.map _.Store) key entry.Producer.EarnedAt with
+                let refused =
+                    reuseRefusal (wiring.Outcomes |> Option.map _.Store) key entry.Producer.EarnedAt
+                    |> Option.orElseWith (fun () ->
+                        match taken with
+                        | EvidenceTaken.GradedGreen -> gradingRefusal wiring key entry
+                        | EvidenceTaken.AnyGreen
+                        | EvidenceTaken.Nothing -> None)
+
+                match refused with
                 | None -> Ok entry
                 | Some why -> Error why
             | Ok(_, TestEvidenceStore.Lookup.Miss miss) -> Error(TestEvidenceStore.describeMiss miss)

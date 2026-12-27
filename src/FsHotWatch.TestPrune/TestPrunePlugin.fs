@@ -555,8 +555,8 @@ let internal createWithShadow
                 ReferencesShadowSelection.selections atRun db dbPath copyDir request.Changed reused
             )
 
-    let commandForceRun ctx mode configs filter traceWait reply =
-        commandForceRunWith runEnv ctx mode configs filter traceWait reply
+    let commandForceRun ctx inputs configs filter traceWait reply =
+        commandForceRunWith runEnv ctx inputs configs filter traceWait reply
 
     let allCommands =
         pluginCommands

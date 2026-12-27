@@ -214,22 +214,24 @@ let internal fullSuiteProjects (configs: TestConfig list) : Set<string> =
 /// Why a launch will cover every configured project, if it does: the first widening, in
 /// `FullSuiteCause` precedence order, that applies to it.
 ///
+/// `requested` is the cause the mode gives (`TestMode.fullSuiteRequest`).
 /// `coarseGaps` and `evidenceGapIsWhole` are the two widenings that run every project only
 /// when they apply: a coarse gap always widens to every project
 /// (`coarseFallbackProjects`), while the evidence gap widens to the projects it names.
 let internal fullSuiteCauseOf
-    (requested: bool)
+    (requested: FullSuiteCause option)
     (ledgerUnreadable: bool)
     (baselineInvalid: bool)
     (coarseGaps: bool)
     (evidenceGapIsWhole: bool)
     : FullSuiteCause =
-    if requested then FullSuiteCause.Requested
-    elif ledgerUnreadable then FullSuiteCause.LedgerUnreadable
-    elif baselineInvalid then FullSuiteCause.NoFullSuiteBaseline
-    elif coarseGaps then FullSuiteCause.CoarseFallback
-    elif evidenceGapIsWhole then FullSuiteCause.EvidenceGap
-    else FullSuiteCause.SelectionReachedEveryProject
+    match requested with
+    | Some cause -> cause
+    | None when ledgerUnreadable -> FullSuiteCause.LedgerUnreadable
+    | None when baselineInvalid -> FullSuiteCause.NoFullSuiteBaseline
+    | None when coarseGaps -> FullSuiteCause.CoarseFallback
+    | None when evidenceGapIsWhole -> FullSuiteCause.EvidenceGap
+    | None -> FullSuiteCause.SelectionReachedEveryProject
 
 /// The coarse fallback for files the symbol analyser could not read.
 ///

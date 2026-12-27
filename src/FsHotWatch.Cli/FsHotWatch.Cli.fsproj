@@ -63,8 +63,8 @@
         <Compile Include="InitConfig.fs" />
         <Compile Include="RunOnceOutput.fs" />
         <Compile Include="IpcParsing.fs" />
-        <Compile Include="ScopeCommands.fs" />
         <Compile Include="CheckVerdict.fs" />
+        <Compile Include="ScopeCommands.fs" />
         <Compile Include="Verdict.fs" />
         <Compile Include="ShadowVerdict.fs" />
         <Compile Include="RunRecordOf.fs" />

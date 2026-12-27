@@ -82,7 +82,7 @@ names are `sql` and `sql-hydra`; any other name or shape fails configuration.
 | Command | Description |
 |---------|-------------|
 | `check [--run-once]` | **The inner loop.** Run every plugin (build + lint + analyze + test + format-check), wait for genuine completion, and report every error. Tests are impact-filtered — a latency optimization, and the output says so. Exits 0 (clean), 1 (failures), or 2 (completeness unconfirmed). `--run-once` uses an ephemeral daemon (for CI). |
-| `confirm [--run-once] [--fresh]` | **Run the full suite and confirm `check` told the truth.** Same checks as `check`, but the tests run UNFILTERED — and a green is refused unless they actually did. Exits 0/1/2 as `check`, plus **3** (`unearned scope`: nothing failed, but the run did not produce the evidence a merge verdict is made of). On an unchanged tree it answers from the evidence already earned; `--fresh` runs the suite again — see [Running the suite again](#running-the-suite-again). See [Disagreement is a bug](#disagreement-is-a-bug). |
+| `confirm [--run-once] [--fresh] [--from-records]` | **Run the full suite and confirm `check` told the truth.** Same checks as `check`, but the tests run UNFILTERED — and a green is refused unless they actually did. Exits 0/1/2 as `check`, plus **3** (`unearned scope`: nothing failed, but the run did not produce the evidence a merge verdict is made of). On an unchanged tree it answers from the evidence already earned; `--fresh` runs the suite again — see [Running the suite again](#running-the-suite-again). `--from-records` runs only the projects without a green full run on record at their inputs — see [Confirming from records](#confirming-from-records). See [Disagreement is a bug](#disagreement-is-a-bug). |
 | `verdict` | **Read the last verdict** from `.fshw/verdict.json` and report whether it still applies to the tree on disk. Contacts no daemon, triggers no run — reading cannot perturb. Exits 0/1/2/3 as the verdict itself, plus **4** (STALE: the verdict describes a different tree) and **5** (no usable verdict). |
 | `status [plugin]` | **The observer.** Show the daemon's current plugin statuses and accumulated errors WITHOUT triggering a run. Optionally filter to one plugin. |
 | `findings [--json] [--wait] [--timeout-sec N]` | **The analyzer findings of the warm daemon, as an answer about the tree on disk or not at all.** Never starts a daemon, never triggers a run. Each finding carries its analyzer code. Exits 0 (clean), 1 (failing findings), 2 (incomplete: an expected file has no complete analysis), 4 (STALE: some analysis is about other bytes than the disk's, or the daemon is still working), 5 (no daemon), 6 (refused). See [`fshw findings`](#fshw-findings--the-warm-daemons-analyzer-findings-tied-to-the-tree). |
@@ -165,6 +165,35 @@ run id as any other `confirm`. A green is refused (exit **3**) unless the run it
 is one this `confirm --fresh` launched: if the forced run is refused or never reports
 back, an earlier run's evidence cannot stand in for it. With `--run-once` every run is
 new by construction, and `--fresh` only skips the stored verdict.
+
+### Confirming from records
+
+`confirm --from-records` answers for every test project without running again what a run
+already proved for the same inputs:
+
+```bash
+fshw confirm --from-records   # each project: its green full run on record, or a full run now
+```
+
+A project is taken from its record only when all of this holds:
+
+- its latest green on record is a whole, unfiltered run of the project at the key it has now;
+- no newer full run at that key failed, and the project has no outstanding failure here;
+- a `check` or `confirm` graded the run that earned the green, and each verdict it was given
+  was green. A refused, incomplete or red one disqualifies the run;
+- that verdict was given by this fshw build, under this `.fshw.json`, and the project's key,
+  computed again for the verdict, was still the one the green was filed under. So a run that a
+  cold daemon launched before its scan had settled counts when the scan moved nothing the
+  project depends on, and does not count when it did.
+
+Every other project runs whole. The verdict has full scope with the cause
+`records-requested`, and names the run behind each project it took (`suites[].reusedFrom`).
+
+It never answers from `.fshw/verdict.json`. A green is refused (exit **3**) unless the run it
+graded is one this command launched to answer from records, because an ordinary `check` takes
+greens on looser terms. `--fresh` never takes a project from a record, and the two flags
+cannot be combined (exit **2**). A record is looked for in the box-wide stores, so another
+checkout's run counts.
 
 ### A run that executed nothing is not a pass
 
@@ -531,7 +560,7 @@ field.
 | `projectModel.status` | `available` · `rediscovering` · `unavailable` (with `reasonCode`) · `unobserved` · `not-reported` (with `reason`, no `schema`) |
 | `outcome.baseline.kind` | `full-suite-run` (with `runId` / `earnedAt` / `projects`) · `no-test-suite` |
 | `scope.kind` | `full` · `filtered` · `none` · `unknown` (with `ranProjects` / `totalProjects`) |
-| `scope.cause` (on `full`) | why the run took every project: `requested` · `force-run` · `unreadable-ledger` · `no-full-suite-baseline` · `coarse-fallback` · `evidence-gap` · `selection-reached-every-project` · `null` (the reading does not say) |
+| `scope.cause` (on `full`) | why the run took every project: `requested` · `records-requested` · `force-run` · `unreadable-ledger` · `no-full-suite-baseline` · `coarse-fallback` · `evidence-gap` · `selection-reached-every-project` · `null` (the reading does not say) |
 | `scope.notSelected` | changed files whose changes selected no tests, as `{file, reason}`; `reason` is `fcs-errors` (FCS reported errors for the file, so its symbols may be partial) · `[]` (none) · `null` (the reading does not say) |
 | `scope.selectedBy` | which cause selected each test project of the run, as `{project, causes, namedClasses?, ran?, skippedClasses?}`, causes widest first. `namedClasses` maps each cause that selected named classes (rather than the whole project) to those classes; a cause absent from it selected the project whole. `ran` is `in-full` or `filtered`. Causes: `full-suite` · `force-run` · `coarse-fallback` · `evidence-gap` · `dependency-fanout` · `runtime-coverage` · `outstanding-failure` · `composition-root-restored` (a seed's barrier emptied the project, so the fail-safe restored it) · `changed-symbols` · `symbol-free-edit` · `declared-file-edit` · `always-classes` · `empty-selection` (an empty selection that still launched runs every project) · `null` (the reading does not say) |
 | `scope.testsByCause` | how many of the graded run's tests each cause selected, as `{cause, tests, only, projects, byProject}`, widest cause first. A project several causes selected is counted under EACH of them, so the counts overlap and do not sum to the tests the run executed. Each `byProject` entry is `{project, tests, only, selected, classes, alsoSelectedBy, ran}`: `tests` is what this cause selected there (the tests of the classes it named, or every executed test when it took the project whole: `selected` is `classes` with `classes` = how many it named, or `in-full`), `alsoSelectedBy` names the other causes `tests` overlaps, `only` counts the tests no other cause of the project selected, and `ran` is the project's run mode (`null` where the reading did not say). A suite reused from another run's evidence counts 0. `null` where `selectedBy` is `null` or the verdict names no graded run |

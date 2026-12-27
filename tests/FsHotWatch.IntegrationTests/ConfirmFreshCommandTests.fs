@@ -80,3 +80,38 @@ let ``confirm replays an unchanged tree and confirm --fresh runs the full suite 
             let _, _, fourth = again
             Assert.NotEqual<string>(runId third, runId fourth)
             Assert.True(File.Exists marker, "a second confirm --fresh did not execute the test")))
+
+[<Fact(Timeout = 900000)>]
+let ``confirm --from-records takes a project from the cold confirm that ran it, and runs it once its inputs move`` () =
+    let clock = budget ()
+
+    withTempDir "fshw-confirm-records" (fun root ->
+        prepare clock root
+        let marker = markerPath root "ColdProbe"
+
+        withDaemon clock root (fun cli ->
+            // The daemon's first run, launched while its scan was still checking files.
+            let earned = confirm clock root cli []
+            assertGreen earned
+            let _, _, first = earned
+            Assert.True(File.Exists marker, "the first confirm did not execute the test")
+
+            File.Delete marker
+            let recorded = confirm clock root cli [ "--from-records" ]
+            assertGreen recorded
+            let _, _, second = recorded
+            assertScope "full" 1 1 second
+            Assert.False(File.Exists marker, "confirm --from-records re-ran a project with a graded green on record")
+            Assert.NotEqual<string>(runId first, runId second)
+
+            let citedRun =
+                second.GetProperty("suites").EnumerateArray()
+                |> Seq.map (fun suite -> suite.GetProperty("reusedFrom").GetProperty("runId").GetString())
+                |> List.ofSeq
+
+            Assert.Equal<string list>([ runId first ], citedRun)
+
+            writeValue (Path.Combine(root, "tests", "ColdProbe")) "ColdProbe" "1 + 1"
+            let moved = confirm clock root cli [ "--from-records" ]
+            assertGreen moved
+            Assert.True(File.Exists marker, "confirm --from-records did not run a project whose inputs moved")))

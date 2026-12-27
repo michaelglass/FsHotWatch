@@ -17,6 +17,10 @@ namespace FsHotWatch.TestPrune
 type FullSuiteCause =
     /// `set-scope full` turned impact filtering off (`confirm`).
     | Requested
+    /// `set-scope records` asked for every project whole, or its full green on record
+    /// (`confirm --from-records`): each project ran in full, or its report names the run its
+    /// green was taken from.
+    | RecordsRequested
     /// A `run-tests` force run with no filter launched every configured project.
     | ForceRun
     /// What is owed is unknown — a ledger could not be read, a debt record did not finish
@@ -39,6 +43,7 @@ module FullSuiteCause =
     /// Every cause, in precedence order.
     let all: FullSuiteCause list =
         [ FullSuiteCause.Requested
+          FullSuiteCause.RecordsRequested
           FullSuiteCause.ForceRun
           FullSuiteCause.LedgerUnreadable
           FullSuiteCause.NoFullSuiteBaseline
@@ -50,6 +55,7 @@ module FullSuiteCause =
     let token (cause: FullSuiteCause) : string =
         match cause with
         | FullSuiteCause.Requested -> "requested"
+        | FullSuiteCause.RecordsRequested -> "records-requested"
         | FullSuiteCause.ForceRun -> "force-run"
         | FullSuiteCause.LedgerUnreadable -> "unreadable-ledger"
         | FullSuiteCause.NoFullSuiteBaseline -> "no-full-suite-baseline"
@@ -65,6 +71,7 @@ module FullSuiteCause =
     let describe (cause: FullSuiteCause) : string =
         match cause with
         | FullSuiteCause.Requested -> "impact filtering was turned off"
+        | FullSuiteCause.RecordsRequested -> "every project was to run whole, or be taken from its full green on record"
         | FullSuiteCause.ForceRun -> "a force run launched every project"
         | FullSuiteCause.LedgerUnreadable -> "what was owed was unknown (a ledger or debt record could not be trusted)"
         | FullSuiteCause.NoFullSuiteBaseline -> "there was no valid full-suite baseline"

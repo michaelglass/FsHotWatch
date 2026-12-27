@@ -1139,11 +1139,17 @@ module CheckProse =
         | Some id -> "run " + id.ToString("N")
         | None -> "no recorded run"
 
-    /// `confirm --fresh` over a reading that is already full-suite, from a run this
-    /// invocation did not launch.
-    let forcingNewRun (runId: System.Guid option) : string =
-        $"  Confirm --fresh: the full-suite evidence on hand is %s{describeRun runId}, which this confirm did not \
-           launch — running the FULL suite again..."
+    /// `confirm --fresh` or `--from-records` over a reading that is already full-suite, from
+    /// a run that does not answer it (`CheckVerdict.answers`).
+    let forcingNewRun (freshness: CheckVerdict.Freshness) (runId: System.Guid option) : string =
+        match freshness with
+        | CheckVerdict.Freshness.RecordedOrNewRun ->
+            $"  Confirm --from-records: the full-suite evidence on hand is %s{describeRun runId}, which this confirm \
+               did not launch — taking each project from its record, and running the others in full..."
+        | CheckVerdict.Freshness.MayReuse
+        | CheckVerdict.Freshness.RequireNewRun ->
+            $"  Confirm --fresh: the full-suite evidence on hand is %s{describeRun runId}, which this confirm did not \
+               launch — running the FULL suite again..."
 
     /// What happened. Never a red: nothing failed, and nothing was verified either.
     let waitingOnBuildCause =
@@ -1251,9 +1257,9 @@ module CheckProse =
     /// `confirm --fresh` graded a run it did not launch. The words name the flag, because
     /// the remedy is its opposite: a plain `confirm` would have accepted this evidence.
     let noNewRun (daemonLog: string) (reason: string) =
-        $"NO VERDICT — `confirm --fresh` must grade a full-suite run it launched, and %s{reason}.\nThe forced \
+        $"NO VERDICT — this confirm must grade a full-suite run it launched, and %s{reason}.\nThe forced \
            run was refused, faulted or never reported back. Nothing is reported broken and nothing is reported \
-           sound; see %s{daemonLog} for why the run did not start, then re-run `fshw confirm --fresh`."
+           sound; see %s{daemonLog} for why the run did not start, then run the same command again."
 
     /// A reading taken without an available project model, in its own
     /// words — the cause and the remedy both come from the reading, because a model

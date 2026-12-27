@@ -18,6 +18,10 @@ type TestMode =
     | ImpactSelection
     /// `confirm`: every launch runs every configured project in full.
     | PassThrough
+    /// `confirm --from-records`: `PassThrough`, except that a project whose full green is on
+    /// record at its current key, from a run a verdict graded green, is taken from that record
+    /// instead of launched (FSHW-204).
+    | RecordedOrWhole
     /// `test-rerun` with no daemon and no valid full-suite baseline: only the runs a
     /// command requests launch. What a build leaves owed stays owed and is not launched,
     /// so a narrowed rerun is not widened into the full suite the missing baseline would
@@ -25,8 +29,18 @@ type TestMode =
     /// and this mode backs no verdict. Set only at construction, never by `set-scope`.
     | RequestedOnly
 
-/// Work `PassThrough` removes from the shared lifecycle, because a run that executes
-/// every project in full has no use for it.
+/// Which greens on record a launch may take in place of running a project.
+[<RequireQualifiedAccess>]
+type EvidenceTaken =
+    /// None: every project the launch selects runs.
+    | Nothing
+    /// Any green in the test-evidence store that no newer fail refuses.
+    | AnyGreen
+    /// Only a green whose run a verdict graded green (`GradedRun`).
+    | GradedGreen
+
+/// Work `PassThrough` and `RecordedOrWhole` remove from the shared lifecycle, because
+/// a run that owes every project in full has no use for it.
 ///
 /// Never a cache READ or WRITE, and never evidence: the symbol index, file freshness,
 /// sidecars, pending-verification state, task-cache entries, coverage and flakiness
@@ -51,16 +65,21 @@ module TestMode =
     /// A daemon session starts in `check`'s mode.
     let initial = ImpactSelection
 
-    /// The mode a `set-scope` scope argument asks for: `"full"` is `confirm`'s.
+    /// The mode a `set-scope` scope argument asks for: `"full"` is `confirm`'s, `"records"`
+    /// is `confirm --from-records`'s.
     let ofScope (scope: string) =
-        if scope = "full" then PassThrough else ImpactSelection
+        match scope with
+        | "full" -> PassThrough
+        | "records" -> RecordedOrWhole
+        | _ -> ImpactSelection
 
     /// Every skip, in one place.
     let skipped (mode: TestMode) : Set<PassThroughSkip> =
         match mode with
         | ImpactSelection
         | RequestedOnly -> Set.empty
-        | PassThrough -> Set.ofList [ FlushSelection; LaunchCoveringCapture; SeedAgeing; RerunIntents ]
+        | PassThrough
+        | RecordedOrWhole -> Set.ofList [ FlushSelection; LaunchCoveringCapture; SeedAgeing; RerunIntents ]
 
     /// Whether `mode` removes `work` from the lifecycle.
     let skips (work: PassThroughSkip) (mode: TestMode) = Set.contains work (skipped mode)
@@ -79,12 +98,15 @@ module TestMode =
     /// request (`armOwedRun`, or `set-scope full`), and a run that executed something has
     /// answered it, so the session holds again. A run that executed nothing leaves the
     /// request standing, as it leaves confirm's scope. A scope set while the run was in
-    /// flight is not spent by it.
+    /// flight is not spent by it. Nor is a `PassThrough` scope by a run that took projects
+    /// from records: that run is not the one a plain `confirm` asked for.
     let afterRunIn (home: TestMode) (launchedUnder: TestMode) (executedAny: bool) (current: TestMode) =
         match launchedUnder, current with
         | PassThrough, _ when executedAny -> home
+        | RecordedOrWhole, RecordedOrWhole when executedAny -> home
         | ImpactSelection, ImpactSelection when executedAny -> home
         | PassThrough, _
+        | RecordedOrWhole, _
         | ImpactSelection, _
         | RequestedOnly, _ -> current
 
@@ -101,21 +123,36 @@ module TestMode =
         match current with
         | RequestedOnly -> ImpactSelection
         | ImpactSelection
-        | PassThrough -> current
+        | PassThrough
+        | RecordedOrWhole -> current
 
-    /// Whether every launch runs every configured project in full, unfiltered.
-    let requestsFullSuite (mode: TestMode) =
+    /// Why every launch under `mode` covers every configured project in full, or `None` when
+    /// the mode does not ask for that.
+    let fullSuiteRequest (mode: TestMode) : FullSuiteCause option =
         match mode with
-        | PassThrough -> true
+        | PassThrough -> Some FullSuiteCause.Requested
+        | RecordedOrWhole -> Some FullSuiteCause.RecordsRequested
         | ImpactSelection
-        | RequestedOnly -> false
+        | RequestedOnly -> None
+
+    /// Whether every launch covers every configured project in full, unfiltered.
+    let requestsFullSuite (mode: TestMode) = Option.isSome (fullSuiteRequest mode)
+
+    /// The greens on record a launch under `mode` may take in place of running a project.
+    let evidenceTaken (mode: TestMode) : EvidenceTaken =
+        match mode with
+        | PassThrough -> EvidenceTaken.Nothing
+        | RecordedOrWhole -> EvidenceTaken.GradedGreen
+        | ImpactSelection
+        | RequestedOnly -> EvidenceTaken.AnyGreen
 
     /// Whether the plugin launches the runs a build or an edit leaves owed. `false` only
     /// under `RequestedOnly`, where a command's request is the only thing that launches.
     let launchesOwedRuns (mode: TestMode) =
         match mode with
         | ImpactSelection
-        | PassThrough -> true
+        | PassThrough
+        | RecordedOrWhole -> true
         | RequestedOnly -> false
 
     /// The mode a session starts in: `initial` when it launches the runs a build leaves

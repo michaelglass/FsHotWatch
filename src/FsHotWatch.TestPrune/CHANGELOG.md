@@ -10,6 +10,8 @@
   was in the store. It now chooses among the newest 10 it can read, and their analyses are kept as long. Files git ignores
   no longer count in `differing=`. A baseline whose analyses are gone is passed over for the next. A new line,
   `box-baseline: chose tree …`, names each one passed over and why.
+- feat: `set-scope` takes `records`: the next run covers every configured project, and takes a project from the
+  test-evidence store only when a verdict graded the run that earned its green, and graded it green (FSHW-204).
 - perf: the trace shadow (`tests.traces.select: "shadow"`) reads and judges each stored scope once instead of once per
   test, which took 5 to 6 minutes of CPU per run of a large suite (FSHW-181).
 - fix: a full green run files its `test-baseline` record though a configured test project has no key, such as one outside

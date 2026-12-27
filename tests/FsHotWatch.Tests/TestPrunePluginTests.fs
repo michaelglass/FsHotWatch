@@ -6223,7 +6223,12 @@ let ``a launch names the first widening that applies as its full-suite cause``
         expected: string
     ) =
     let cause =
-        fullSuiteCauseOf requested ledgerUnreadable baselineInvalid coarseGaps evidenceGap
+        fullSuiteCauseOf
+            (if requested then Some FullSuiteCause.Requested else None)
+            ledgerUnreadable
+            baselineInvalid
+            coarseGaps
+            evidenceGap
 
     test <@ FsHotWatch.TestPrune.FullSuiteCause.token cause = expected @>
 
