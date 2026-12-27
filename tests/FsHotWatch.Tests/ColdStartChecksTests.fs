@@ -240,7 +240,7 @@ let private signal () =
 
 [<WallClock("negative window: asserts that no check starts while it waits; load only delays checks, so it can hide a defect on a slow box but cannot fail a correct one (docs/wall-clock-bounds.md rule 3)")>]
 [<Fact(Timeout = 180000)>]
-let ``a cold start beside a running build checks nothing until it ends, then each file once, and files every record``
+let ``a cold scan beside a running build checks nothing until it ends, then each file once, and files every record``
     ()
     =
     withCold "cold-start-build" (fun cold ->
@@ -250,8 +250,6 @@ let ``a cold start beside a running build checks nothing until it ends, then eac
 
         try
             test <@ started.Task.Wait(TimeSpan.FromSeconds 60.0) @>
-            // A file saved while the build runs: its batch must not check beside the build either.
-            cold.Save cold.Two "module Two\nlet two () : int = One.one () + 2\nlet more = 3\n"
             Task.Delay(2500).Wait()
             test <@ cold.Asked.IsEmpty @>
         finally
@@ -316,36 +314,3 @@ let ``files saved while a cold scan runs restart only the checks that read them,
         // The scan reached App only now. Its question about Use.fs was answered already.
         test <@ counts cold.Asked = [ "Extra.fs", 2; "One.fs", 1; "Other.fs", 1; "Two.fs", 2; "Use.fs", 1 ] @>
         test <@ cold.Daemon.Pipeline.PendingRecordCount = 0 @>)
-
-let private go (work: Async<unit>) = Async.StartAsTask work
-
-let private noToken = Threading.CancellationToken.None
-
-[<Fact(Timeout = SyncHangBackstopMs)>]
-let ``a batch with no scan running checks at once, whatever the build is doing`` () =
-    let gate = ScanBuildGate(fun () -> true)
-    let batch = gate.ForBatch()
-    gate.BeforeBatchCohort(batch, noToken) |> Async.RunSynchronously
-    gate.BeforeBatchCheck(batch, noToken) |> Async.RunSynchronously
-
-[<Fact(Timeout = SyncHangBackstopMs)>]
-let ``a batch beside a scan waits for the build, though the scan ends first`` () =
-    let building = ref true
-    let gate = ScanBuildGate(fun () -> Threading.Volatile.Read &building.contents)
-    gate.ScanBegan()
-    let batch = gate.ForBatch()
-    let cohort = go (gate.BeforeBatchCohort(batch, noToken))
-    gate.ScanEnded()
-    let check = go (gate.BeforeBatchCheck(batch, noToken))
-    test <@ not cohort.IsCompleted && not check.IsCompleted @>
-
-    Threading.Volatile.Write(&building.contents, false)
-    Task.WaitAll(cohort, check)
-
-[<Fact(Timeout = SyncHangBackstopMs)>]
-let ``a batch beside a scan that has set off no build yet does not wait for it to`` () =
-    let gate = ScanBuildGate(fun () -> false)
-    gate.ScanBegan()
-    let batch = gate.ForBatch()
-    gate.BeforeBatchCohort(batch, noToken) |> Async.RunSynchronously
-    gate.BeforeBatchCheck(batch, noToken) |> Async.RunSynchronously

@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- fix: a scan, and a change batch beside one, starts no type check while the build runs. The scan waited 10 minutes at
-  most and could miss a build that had just begun, and a batch did not wait, so a cold start with a long build checked
-  files against outputs the build then replaced (FSHW-208).
+- fix: a scan starts no type check while the build runs. It waited 10 minutes at most and could miss a build that had
+  just begun, so a cold start with a long build checked files against outputs the build then replaced. A change batch
+  still does not wait (FSHW-208).
 - fix: a file already checked with the same inputs is not checked again because its record could not be filed yet. In a
   cold daemon each change batch, and then the scan, asked the compiler the same question again (FSHW-208).
 - fix: `ProjectSnapshots.snapshotKey` names the sources of the referenced projects too. A check could join a running one
