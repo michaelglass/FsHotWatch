@@ -108,10 +108,13 @@ module RerunFilter =
 /// A daemon's startup scan ends in an impact run, and with no valid baseline the
 /// test-prune plugin widens that run to EVERY configured test project — correctly, for
 /// the verdict it serves. The rerun's own filter is still honoured, but a user who asked
-/// for one class would also be buying the full suite. So with no daemon running, the
-/// rerun starts none: it builds and runs only what was asked in-process, under
-/// `TestMode.startingWith false` (`RequestedOnly`), which launches no owed run. That run is filtered, so it
-/// cannot earn the baseline, and no verdict is written. Every path says so out loud.
+/// for one class would also be buying the full suite. So a daemon this rerun starts holds
+/// that run until `check` or `confirm` asks (`daemonExtraArgsFor`). One is started only when
+/// an idle window leaves it to the next command. A daemon that would be stopped as soon as it
+/// had answered is not started at all: the rerun builds and runs only what was asked
+/// in-process, under `TestMode.startingWith false`, which launches no owed run. Either run is
+/// filtered, so it cannot earn the baseline, and no verdict is written. Every path says so
+/// out loud.
 module RerunBaseline =
     open FsHotWatch.TestPrune
 
@@ -207,8 +210,10 @@ module RerunBaseline =
             if daemonRunning then
                 Decision.ProceedWithNotice
                     [ header
-                      $"  This rerun runs only what you asked for (%s{asked}), but until a baseline is earned the \
-                        daemon widens its own impact runs to the FULL SUITE, and this rerun may queue behind one."
+                      $"  This rerun runs only what you asked for (%s{asked}). A daemon that `fshw test-rerun` started \
+                        holds the FULL SUITE it owes until `fshw check` or `fshw confirm` asks for it. Any other widens \
+                        its own impact runs to the FULL SUITE until a baseline is earned, and this rerun may queue \
+                        behind one."
                       noVerdict ]
             elif List.contains AllowFullSuite flags then
                 let afterwards =
@@ -224,14 +229,23 @@ module RerunBaseline =
                         %s{afterwards}."
                       noVerdict ]
             else
-                Decision.RunRequestedOnly
-                    [ header
-                      $"  No daemon is running here, and starting one would widen its warm-up test pass to the FULL \
-                        SUITE. So none is started: this rerun builds and runs only what you asked for (%s{asked}) \
-                        in-process."
-                      "  It is a PARTIAL run: it cannot earn or satisfy the full-suite baseline, and it writes no \
-                       verdict. To earn the baseline (runs the full suite):  fshw confirm"
-                      $"  To start the daemon instead (its warm-up runs the full suite):  fshw test-rerun %s{render shellQuote pairs} --allow-full-suite" ]
+                match window with
+                | Some minutes ->
+                    Decision.ProceedWithNotice
+                        [ header
+                          $"  Starting a daemon that runs only what you asked for (%s{asked}). The FULL SUITE it owes \
+                            waits until `fshw check` or `fshw confirm` asks for it, and the daemon is left running for \
+                            its idle window (%s{FsHotWatch.IdleExit.OverrideEnvVar}=%d{FsHotWatch.IdleExit.PositiveMinutes.value minutes})."
+                          noVerdict ]
+                | None ->
+                    Decision.RunRequestedOnly
+                        [ header
+                          $"  No daemon is running here, and with no idle window (%s{FsHotWatch.IdleExit.OverrideEnvVar}) one \
+                            would be stopped as soon as it had answered. So none is started: this rerun builds and runs \
+                            only what you asked for (%s{asked}) in-process."
+                          "  It is a PARTIAL run: it cannot earn or satisfy the full-suite baseline, and it writes no \
+                           verdict. To earn the baseline (runs the full suite):  fshw confirm"
+                          $"  To start the daemon instead (its warm-up runs the full suite):  fshw test-rerun %s{render shellQuote pairs} --allow-full-suite" ]
 
 type ConfigCommand = | [<Cmd("Validate .fshw.json without starting the daemon")>] Check
 
@@ -436,6 +450,7 @@ type GlobalFlag =
     | [<CmdFlag(Short = "v", Description = "Enable debug-level logging")>] Verbose
     | [<CmdFlag(Description = "Set log level: error|warning|info|debug")>] LogLevel of string
     | [<CmdFlag(Description = "Disable on-disk task result cache")>] NoCache
+    | [<CmdFlag(Description = "A daemon this command starts launches no test run it owes until check or confirm asks for one (test-rerun always starts its daemon so)")>] HoldOwedRuns
     | [<CmdFlag(Description = "Treat warnings as non-fatal (errors still fail)")>] NoWarnFail
     | [<CmdFlag(Short = "q", Description = "Compact one-line-per-plugin output")>] Compact
     | [<CmdFlag(Short = "a", Description = "Agent-friendly parseable output with next-step hint")>] Agent
@@ -1502,6 +1517,69 @@ let internal forceScanAndWait (ipc: IpcOps) (pipeName: string) (invocation: stri
     // No client timeout by design: the daemon's RPC seam deadline bounds this wait.
     ipc.WaitForScan pipeName afterGeneration |> Async.RunSynchronously
 
+/// How far the build a requested test run needs has got in a daemon that has just started.
+[<RequireQualifiedAccess>]
+type internal FirstBuild =
+    /// Neither the first scan nor a build is under way.
+    | NotBegun
+    /// The first scan is discovering or checking, or the build is running.
+    | UnderWay
+    /// The build has ended, the scan has, or this daemon has no build to wait for.
+    | Settled
+
+/// Read `FirstBuild` from the daemon on `pipeName`. A daemon serves before its first scan has
+/// discovered a project, and a run requested then launches over output the build has yet to
+/// write.
+///
+/// The build is judged on its own status, not on the scan's end: the scan goes on to check
+/// every file, which no test run needs. An answer this build cannot read is not waited on.
+let internal readFirstBuild (ipc: IpcOps) (pipeName: string) : FirstBuild =
+    let buildStatus () =
+        ipc.GetPluginStatus pipeName "build"
+        |> Async.RunSynchronously
+        |> IpcParsing.parsePluginStatuses
+        |> Result.map (Map.tryFind "build" >> Option.map _.Status)
+
+    let beforeBuild (scan: FirstBuild) =
+        match buildStatus () with
+        | Ok(Some RunOnceOutput.StatusView.Idle) -> scan
+        | Ok(Some(RunOnceOutput.StatusView.Running _)) -> FirstBuild.UnderWay
+        | Ok(Some(RunOnceOutput.StatusView.Completed _ | RunOnceOutput.StatusView.Failed _ | RunOnceOutput.StatusView.Unreadable _))
+        | Ok None
+        | Result.Error _ -> FirstBuild.Settled
+
+    match
+        ipc.ScanStatus pipeName
+        |> Async.RunSynchronously
+        |> FsHotWatch.ScanProgress.parse
+    with
+    | FsHotWatch.ScanProgress.Reading.Unrecognised _ -> FirstBuild.Settled
+    | FsHotWatch.ScanProgress.Reading.Reported(_, progress) ->
+        match progress with
+        | FsHotWatch.ScanProgress.Progress.Complete _ -> FirstBuild.Settled
+        | FsHotWatch.ScanProgress.Progress.Idle -> beforeBuild FirstBuild.NotBegun
+        | FsHotWatch.ScanProgress.Progress.Discovering _
+        | FsHotWatch.ScanProgress.Progress.Checking _ -> beforeBuild FirstBuild.UnderWay
+
+/// How long a daemon that serves may take to begin its first scan. It begins at once, so a
+/// daemon still idle after this has a scan that failed, and no build is coming.
+let internal FirstScanBeginsWithin = TimeSpan.FromSeconds 60.0
+
+/// Wait until the daemon's first build has settled (`readFirstBuild`). What is under way is
+/// waited for without a bound of this command's own, as an in-process rerun waits for its
+/// build: `--wait-sec` bounds the test run, not the build before it.
+let internal awaitFirstBuildOn (now: unit -> DateTime) (sleep: int -> unit) (ipc: IpcOps) (pipeName: string) : unit =
+    let beginsBy = now () + FirstScanBeginsWithin
+
+    let waits () =
+        match readFirstBuild ipc pipeName with
+        | FirstBuild.Settled -> false
+        | FirstBuild.UnderWay -> true
+        | FirstBuild.NotBegun -> now () < beginsBy
+
+    while waits () do
+        sleep 100
+
 let private ensureAndQueryErrors
     (mode: ProgressRenderer.RenderMode)
     (checkMode: CheckVerdict.CheckMode)
@@ -2484,6 +2562,8 @@ let private waitForDaemonReady
 type GlobalOptions =
     {
         NoCache: bool
+        /// What a daemon this process runs (`start`) does with the test runs it owes.
+        OwedRuns: DaemonConfig.OwedRuns
         NoWarnFail: bool
         /// The agent-mode choice made on the command line (`--agent` / `--no-agent`) or
         /// by their env vars (`FS_HOT_WATCH_AGENT` / `FS_HOT_WATCH_NO_AGENT`). `None`
@@ -2503,12 +2583,25 @@ type GlobalOptions =
 
 let defaultGlobalOptions =
     { NoCache = false
+      OwedRuns = DaemonConfig.OwedRuns.AsConfigured
       NoWarnFail = false
       AgentMode = None
       CompactMode = false
       Verbose = false
       DaemonExtraArgs = ""
       HeldConfigLog = [] }
+
+/// The flag that starts a daemon with its owed test runs held (`GlobalFlag.HoldOwedRuns`).
+let private holdOwedRunsFlag = "--hold-owed-runs"
+
+/// The flags `command` starts a daemon with. `test-rerun` holds the runs that daemon owes:
+/// with no full-suite baseline they are the whole suite, and the rerun would queue behind
+/// it (FSHW-221). `--allow-full-suite` asks for that run.
+let internal daemonExtraArgsFor (command: Command) (opts: GlobalOptions) : string =
+    match command, opts.OwedRuns with
+    | TestRerun flags, DaemonConfig.OwedRuns.AsConfigured when not (List.contains AllowFullSuite flags) ->
+        $"%s{opts.DaemonExtraArgs}%s{holdOwedRunsFlag} "
+    | _ -> opts.DaemonExtraArgs
 
 /// Whether a command renders for an agent. Precedence: an explicit choice (`--agent` /
 /// `--no-agent`, or their env vars — `GlobalOptions.AgentMode`) > the configuration's
@@ -3954,12 +4047,12 @@ let internal ownDaemonLink
     (ipc: IpcOps)
     (repoRoot: string)
     (pipeName: string)
-    (opts: GlobalOptions)
+    (daemonExtraArgs: string)
     (config: DaemonConfiguration)
     (startupTimeoutSeconds: float)
     : DaemonLink =
     let ensure () =
-        ensureDaemon ipc repoRoot pipeName opts.DaemonExtraArgs config.LogDir startupTimeoutSeconds
+        ensureDaemon ipc repoRoot pipeName daemonExtraArgs config.LogDir startupTimeoutSeconds
 
     let staleness () =
         if ipc.IsRunning pipeName then
@@ -4008,7 +4101,7 @@ let internal ownDaemonLink
         fun () ->
             stopAnswering ()
 
-            startFreshDaemon ipc repoRoot pipeName opts.DaemonExtraArgs config.LogDir startupTimeoutSeconds
+            startFreshDaemon ipc repoRoot pipeName daemonExtraArgs config.LogDir startupTimeoutSeconds
             |> EnsureOutcome.ofStart
       Release = release
       EnvironmentWindow = fun () -> FsHotWatch.IdleExit.overrideWindow Environment.GetEnvironmentVariable
@@ -4357,7 +4450,13 @@ let private executeCommandRendered
                         try
                             try
                                 let daemon = createDaemon repoRoot
-                                registerPlugins daemon repoRoot config
+
+                                DaemonConfig.registerPluginsIn
+                                    (DaemonConfig.daemonTestMode opts.OwedRuns config)
+                                    daemon
+                                    repoRoot
+                                    config
+
                                 // A declared-input plugin with nothing on record for its inputs runs once
                                 // (AUTOMATION-1577).
                                 ShadowVerdict.startDeclaredInputs repoRoot daemon
@@ -4633,13 +4732,16 @@ let private executeCommandRendered
             let rerun () =
                 try
                     withDaemon (fun () ->
+                        let request () =
+                            awaitFirstBuildOn FsHotWatch.HostClock.awakeUtc Thread.Sleep ipc pipeName
+                            ipc.RunCommand pipeName "run-tests" runArgsJson |> Async.RunSynchronously
+
                         let result =
                             if UI.isInteractive then
-                                UI.withSpinner "Rerunning tests" (fun () ->
-                                    ipc.RunCommand pipeName "run-tests" runArgsJson |> Async.RunSynchronously)
+                                UI.withSpinner "Rerunning tests" request
                             else
                                 eprintfn "  Rerunning tests..."
-                                ipc.RunCommand pipeName "run-tests" runArgsJson |> Async.RunSynchronously
+                                request ()
 
                         IpcOutput.renderIpcResult mode (renderLines mode (not noWarnFail)) noWarnFail result)
                 finally
@@ -5211,7 +5313,7 @@ let internal executeOwnCommandWatchingConfig
     : int =
     executeCommandWatchingConfig
         watchConfig
-        (ownDaemonLink ipc repoRoot pipeName opts config startupTimeoutSeconds)
+        (ownDaemonLink ipc repoRoot pipeName (daemonExtraArgsFor command opts) config startupTimeoutSeconds)
         loadedConfigIdentity
         createDaemon
         ipc
@@ -5437,6 +5539,10 @@ let applyGlobalFlags (globals: GlobalFlag list) : GlobalOptions =
 
             opts, $"--log-level %s{level}" :: parts
         | NoCache -> { opts with NoCache = true }, "--no-cache" :: parts
+        | HoldOwedRuns ->
+            { opts with
+                OwedRuns = DaemonConfig.OwedRuns.Held },
+            holdOwedRunsFlag :: parts
         | NoWarnFail -> { opts with NoWarnFail = true }, parts
         // --agent / --no-agent and --compact are client-side render selectors; don't
         // forward them to the daemon. The FIRST agent choice wins: CommandTree lists
@@ -5560,7 +5666,7 @@ let private chooseLink
     : Result<DaemonLink * IpcOps, int> =
     let ownDaemon =
         let ipc = worktreeIpcOps repoRoot
-        Ok(ownDaemonLink ipc repoRoot pipeName opts config DaemonStartupWaitSeconds, ipc)
+        Ok(ownDaemonLink ipc repoRoot pipeName (daemonExtraArgsFor command opts) config DaemonStartupWaitSeconds, ipc)
 
     let live =
         FsHotWatch.RepositoryHost.HostSessionRecord.tryReadLive FsHotWatch.RepositoryHost.processAlive repoRoot

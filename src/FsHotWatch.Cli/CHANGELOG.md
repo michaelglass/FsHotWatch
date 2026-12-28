@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- feat: a daemon that `test-rerun` starts runs only the tests asked for. The runs it owes, the full suite where there is
+  no valid baseline, wait until `check` or `confirm` asks for them, so they neither widen the rerun nor hold it back.
+  With an idle window set by `FSHW_IDLE_EXIT_MIN`, a narrowed rerun without a baseline now starts that daemon and leaves
+  it running, where it used to run in-process and leave the next command to start cold. `--allow-full-suite` starts the
+  daemon as before (FSHW-221).
+- feat: the global flag `--hold-owed-runs` starts a daemon the same way from any command, `fshw scan` for example
+  (FSHW-221).
+- fix: `test-rerun` waits for the first build of a daemon that has just started. It used to launch over output that
+  build had yet to write, and answered that nothing was verified (FSHW-221).
 - feat: `fshw status`, and the progress lines of `check` and `confirm`, say that a build waits for admission and since when:
   `waiting for admission since 14:02:07 (1h 5m): queued, its work has not started` (FSHW-218).
 

@@ -2326,8 +2326,7 @@ let ``only one-shot verbs release, and only a daemon they started`` () =
 /// window; the worktree's own daemon inherits it.
 [<Fact>]
 let ``FSHW_IDLE_EXIT_MIN gives a window to the worktree's own daemon and none to a host session`` () =
-    let own =
-        ownDaemonLink (fakeIpc ()) "/nowhere" "pipe" defaultGlobalOptions fakeConfig 5.0
+    let own = ownDaemonLink (fakeIpc ()) "/nowhere" "pipe" "" fakeConfig 5.0
 
     let hosted =
         hostSessionLink

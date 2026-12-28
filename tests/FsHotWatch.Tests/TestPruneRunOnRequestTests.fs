@@ -80,15 +80,14 @@ let private twoProjectDb (tmpDir: string) : string =
     PendingQueueHelpers.seedCoveredSymbol db "Lib.bar" "Bar.fs" "P2" "P2Tests" "barTest"
     dbPath
 
-/// A daemon session that runs tests only on request: the mode `tests.runOn: "request"`
-/// starts a daemon in.
-let private onRequestSession (tmpDir: string) (dbPath: string) (configs: TestConfig list) =
+/// A daemon session started in `mode`.
+let private sessionIn (mode: TestMode) (tmpDir: string) (dbPath: string) (configs: TestConfig list) =
     let host = PluginHost.create (Unchecked.defaultof<_>) tmpDir
 
     let handler =
         createWithTracesIn
             []
-            (TestMode.startingWith false)
+            mode
             None
             RestartBaselines.OwnCheckoutOnly
             None
@@ -107,6 +106,10 @@ let private onRequestSession (tmpDir: string) (dbPath: string) (configs: TestCon
 
     host.RegisterHandler(handler)
     host
+
+/// A daemon session that runs tests only on request: the mode `tests.runOn: "request"`
+/// starts a daemon in.
+let private onRequestSession = sessionIn (TestMode.startingWith false)
 
 let private settleAfter (host: PluginHost) (provoke: unit -> unit) =
     let await = beginAwaitNextTerminal host "test-prune"
@@ -173,6 +176,51 @@ let ``once the requested run has executed, the session holds again`` () =
 
         // And the next request runs the quarantined red.
         requestOwed host
+        test <@ runsOf tmpDir "P2" = 2 @>)
+
+// A daemon `test-rerun` started (FSHW-221): held as above until `check` or `confirm` asks,
+// then a daemon like any other.
+
+[<Theory(Timeout = 60000)>]
+[<InlineData("owed")>]
+[<InlineData("full")>]
+let ``a session held until asked runs only the rerun, and its first asked run ends the hold`` (scope: string) =
+    withTempDir "held-until-asked" (fun tmpDir ->
+        let dbPath = twoProjectDb tmpDir
+
+        let configs =
+            [ runner tmpDir "P1" "P1Tests.fooTest"; runner tmpDir "P2" "P2Tests.barTest" ]
+
+        // P2 is red, so each build after the first asked run is owed a run of it.
+        setFailing tmpDir "P2" true
+        let host = sessionIn TestMode.heldUntilAsked tmpDir dbPath configs
+        build host
+
+        settleAfter host (fun () ->
+            host.RunCommand("run-tests", [| """{"projects":["P1"]}""" |])
+            |> Async.RunSynchronously
+            |> ignore)
+
+        // Neither the rerun nor a later build spends the hold or earns the baseline.
+        build host
+        test <@ runsOf tmpDir "P1" = 1 && runsOf tmpDir "P2" = 0 @>
+        test <@ (baselineOf tmpDir).IsNone @>
+
+        let ask () =
+            host.RunCommand("set-scope", [| $"""{{"scope":"%s{scope}"}}""" |])
+            |> Async.RunSynchronously
+            |> ignore
+
+        if scope = "owed" then
+            settleAfter host ask
+        else
+            ask ()
+            build host
+
+        test <@ runsOf tmpDir "P1" = 2 && runsOf tmpDir "P2" = 1 @>
+
+        // The hold is over: a build launches the run it owes.
+        build host
         test <@ runsOf tmpDir "P2" = 2 @>)
 
 [<Fact(Timeout = 60000)>]

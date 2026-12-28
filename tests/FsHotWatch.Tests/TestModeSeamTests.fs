@@ -27,7 +27,7 @@ let private codeOf (line: string) =
 /// Naming a mode case, or comparing or matching on a `.Mode`.
 let private modeBranch =
     Regex(
-        @"\b(PassThrough|RecordedOrWhole|ImpactSelection|RequestedOnly)\b|\.Mode\s*(=|<>)(?!=)|\bmatch\b.*\.Mode\s+with\b"
+        @"\b(PassThrough|RecordedOrWhole|ImpactSelection|RequestedOnly|HeldUntilAsked)\b|\.Mode\s*(=|<>)(?!=)|\bmatch\b.*\.Mode\s+with\b"
     )
 
 /// Every line outside the seam that branches on the mode, as `file:line: code`.
@@ -203,6 +203,19 @@ let ``a run that executed returns a requested-only session to holding`` () =
     test <@ afterRunIn home passThrough false passThrough = passThrough @>
     // `set-scope full` arrived while the check's run was in flight: that run does not spend it.
     test <@ afterRunIn home impact true passThrough = passThrough @>
+
+[<Fact>]
+let ``a run that executed ends a hold that lasts until asked, and a requested run does not`` () =
+    let afterRunIn = FsHotWatch.TestPrune.TestMode.afterRunIn
+    let held = FsHotWatch.TestPrune.TestMode.heldUntilAsked
+    let impact = FsHotWatch.TestPrune.ImpactSelection
+    let passThrough = FsHotWatch.TestPrune.PassThrough
+    test <@ not (FsHotWatch.TestPrune.TestMode.launchesOwedRuns held) @>
+    test <@ FsHotWatch.TestPrune.TestMode.armOwedRun held = impact @>
+    test <@ afterRunIn held held true held = held @>
+    test <@ afterRunIn held impact true impact = impact @>
+    test <@ afterRunIn held passThrough true passThrough = impact @>
+    test <@ afterRunIn held passThrough false passThrough = passThrough @>
 
 [<Fact>]
 let ``afterRun is afterRunIn a daemon's starting mode`` () =

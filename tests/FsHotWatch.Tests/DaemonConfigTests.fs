@@ -3710,7 +3710,7 @@ let ``parseConfig refuses a tests.restartFromBoxBaseline that is not a boolean``
 [<Fact(Timeout = 15000)>]
 let ``a daemon session starts in the mode tests.runOn names`` () =
     let modeOf (json: string) =
-        daemonTestModeWith None (parseConfig json defaults)
+        daemonTestModeWith OwedRuns.AsConfigured None (parseConfig json defaults)
 
     test <@ modeOf """{"tests": {"projects": [{"project": "T"}]}}""" = FsHotWatch.TestPrune.TestMode.initial @>
 
@@ -3734,7 +3734,7 @@ let private onRequest =
 [<Fact(Timeout = 15000)>]
 let ``FSHW_TESTS_RUN_ON wins over tests.runOn in both directions`` () =
     let modeOf (env: string option) (json: string) =
-        daemonTestModeWith env (parseConfig json defaults)
+        daemonTestModeWith OwedRuns.AsConfigured env (parseConfig json defaults)
 
     let held = FsHotWatch.TestPrune.TestMode.startingWith false
     let eager = FsHotWatch.TestPrune.TestMode.initial
@@ -3746,10 +3746,20 @@ let ``FSHW_TESTS_RUN_ON wins over tests.runOn in both directions`` () =
     test <@ modeOf (Some " request ") onChange = held @>
 
 [<Fact(Timeout = 15000)>]
+let ``--hold-owed-runs holds a daemon that would launch them, and leaves a held one as it is`` () =
+    let modeOf (env: string option) (json: string) =
+        daemonTestModeWith OwedRuns.Held env (parseConfig json defaults)
+
+    test <@ modeOf None onChange = FsHotWatch.TestPrune.TestMode.heldUntilAsked @>
+    test <@ modeOf (Some "change") onRequest = FsHotWatch.TestPrune.TestMode.heldUntilAsked @>
+    test <@ modeOf None onRequest = FsHotWatch.TestPrune.TestMode.startingWith false @>
+
+[<Fact(Timeout = 15000)>]
 let ``an unknown FSHW_TESTS_RUN_ON is refused rather than read as the default`` () =
     let ex =
         Assert.Throws<ConfigErrorException>(fun () ->
-            daemonTestModeWith (Some "requested") (parseConfig onChange defaults) |> ignore)
+            daemonTestModeWith OwedRuns.AsConfigured (Some "requested") (parseConfig onChange defaults)
+            |> ignore)
 
     test <@ ex.message.Contains(TestsRunOnEnvVar: string) @>
     test <@ ex.message.Contains "requested" @>

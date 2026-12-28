@@ -28,6 +28,11 @@ type TestMode =
     /// otherwise demand. A run requested here is filtered, so it never earns the baseline,
     /// and this mode backs no verdict. Set only at construction, never by `set-scope`.
     | RequestedOnly
+    /// A daemon `test-rerun` started: `RequestedOnly` until a command asks for the run the
+    /// session owes, then `ImpactSelection`. The full suite a missing baseline demands so
+    /// neither widens nor holds back the rerun, and still runs for the first `check` or
+    /// `confirm` (FSHW-221). Set only at construction, never by `set-scope`.
+    | HeldUntilAsked
 
 /// Which greens on record a launch may take in place of running a project.
 [<RequireQualifiedAccess>]
@@ -77,7 +82,8 @@ module TestMode =
     let skipped (mode: TestMode) : Set<PassThroughSkip> =
         match mode with
         | ImpactSelection
-        | RequestedOnly -> Set.empty
+        | RequestedOnly
+        | HeldUntilAsked -> Set.empty
         | PassThrough
         | RecordedOrWhole -> Set.ofList [ FlushSelection; LaunchCoveringCapture; SeedAgeing; RerunIntents ]
 
@@ -100,7 +106,18 @@ module TestMode =
     /// request standing, as it leaves confirm's scope. A scope set while the run was in
     /// flight is not spent by it. Nor is a `PassThrough` scope by a run that took projects
     /// from records: that run is not the one a plain `confirm` asked for.
+    ///
+    /// A session held only until asked (`HeldUntilAsked`) does not hold again: the run that
+    /// answered the request returns it to `check`'s mode.
     let afterRunIn (home: TestMode) (launchedUnder: TestMode) (executedAny: bool) (current: TestMode) =
+        let home =
+            match home with
+            | HeldUntilAsked -> ImpactSelection
+            | ImpactSelection
+            | PassThrough
+            | RecordedOrWhole
+            | RequestedOnly -> home
+
         match launchedUnder, current with
         | PassThrough, _ when executedAny -> home
         | RecordedOrWhole, RecordedOrWhole when executedAny -> home
@@ -108,7 +125,8 @@ module TestMode =
         | PassThrough, _
         | RecordedOrWhole, _
         | ImpactSelection, _
-        | RequestedOnly, _ -> current
+        | RequestedOnly, _
+        | HeldUntilAsked, _ -> current
 
     /// `afterRunIn` a daemon session's starting mode, `initial`.
     let afterRun (launchedUnder: TestMode) (executedAny: bool) (current: TestMode) =
@@ -121,7 +139,8 @@ module TestMode =
     /// full-suite scope is not narrowed by a check asking for its run.
     let armOwedRun (current: TestMode) =
         match current with
-        | RequestedOnly -> ImpactSelection
+        | RequestedOnly
+        | HeldUntilAsked -> ImpactSelection
         | ImpactSelection
         | PassThrough
         | RecordedOrWhole -> current
@@ -133,7 +152,8 @@ module TestMode =
         | PassThrough -> Some FullSuiteCause.Requested
         | RecordedOrWhole -> Some FullSuiteCause.RecordsRequested
         | ImpactSelection
-        | RequestedOnly -> None
+        | RequestedOnly
+        | HeldUntilAsked -> None
 
     /// Whether every launch covers every configured project in full, unfiltered.
     let requestsFullSuite (mode: TestMode) = Option.isSome (fullSuiteRequest mode)
@@ -144,21 +164,28 @@ module TestMode =
         | PassThrough -> EvidenceTaken.Nothing
         | RecordedOrWhole -> EvidenceTaken.GradedGreen
         | ImpactSelection
-        | RequestedOnly -> EvidenceTaken.AnyGreen
+        | RequestedOnly
+        | HeldUntilAsked -> EvidenceTaken.AnyGreen
 
     /// Whether the plugin launches the runs a build or an edit leaves owed. `false` only
-    /// under `RequestedOnly`, where a command's request is the only thing that launches.
+    /// under `RequestedOnly` and `HeldUntilAsked`, where a command's request is the only thing
+    /// that launches.
     let launchesOwedRuns (mode: TestMode) =
         match mode with
         | ImpactSelection
         | PassThrough
         | RecordedOrWhole -> true
-        | RequestedOnly -> false
+        | RequestedOnly
+        | HeldUntilAsked -> false
 
     /// The mode a session starts in: `initial` when it launches the runs a build leaves
     /// owed (a daemon), `RequestedOnly` when only a command's request launches one.
     let startingWith (launchesOwedRuns: bool) =
         if launchesOwedRuns then initial else RequestedOnly
+
+    /// The mode a daemon started with `--hold-owed-runs` starts in: it launches no owed run
+    /// until a command asks for one, and every owed run after that.
+    let heldUntilAsked = HeldUntilAsked
 
     /// Whether a run launched under `mode` records per-test traces. `full-runs` records only
     /// where every project runs in full (confirm/nightly); `every-run` also records the

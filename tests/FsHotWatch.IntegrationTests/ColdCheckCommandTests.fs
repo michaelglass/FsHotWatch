@@ -93,7 +93,8 @@ let ``cold check refuses a real zero-test repository`` () =
                 $"the empty fixture must be refused for zero tests, not a runner failure:\n{runnerOutput}"
             )))
 
-let private preparePair clock root =
+/// Two unbuilt test projects in one solution, `tests` holding `beforeRun` when there is one.
+let internal preparePairWith (beforeRun: string option) clock root =
     for name in [ "ColdA"; "ColdB" ] do
         let directory = Path.Combine(root, "tests", name)
         Directory.CreateDirectory directory |> ignore
@@ -108,12 +109,14 @@ let private preparePair clock root =
 
     File.WriteAllText(
         Path.Combine(root, ".fshw.json"),
-        """{
+        $$"""{
   "build": { "command": "dotnet", "args": "build ColdPair.slnx --disable-build-servers" },
   "format": false,
   "lint": false,
   "tests": {
-    "beforeRun": "dotnet build ColdPair.slnx --disable-build-servers",
+    {{beforeRun
+      |> Option.map (fun command -> $"\"beforeRun\": \"%s{command}\",")
+      |> Option.defaultValue ""}}
     "projects": [
       { "project": "ColdA", "command": "dotnet", "args": "run --project tests/ColdA/ColdA.fsproj --no-build --",
         "filterTemplate": "--filter-class {classes}", "classJoin": " " },
@@ -126,6 +129,9 @@ let private preparePair clock root =
     )
 
     initialize clock root
+
+let private preparePair clock root =
+    preparePairWith (Some "dotnet build ColdPair.slnx --disable-build-servers") clock root
 
 let private assertOnlyA (verdict: System.Text.Json.JsonElement) =
     assertScope "filtered" 1 2 verdict

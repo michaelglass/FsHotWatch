@@ -61,7 +61,7 @@ let ``a test-rerun holding no claim keeps its daemon through another client's re
             waitUntil (fun () -> File.Exists started) 15000
 
             let link =
-                ownDaemonLink defaultIpcOps repoRoot pipeName defaultGlobalOptions AgentEnvelopeTests.fakeConfig 5.0
+                ownDaemonLink defaultIpcOps repoRoot pipeName "" AgentEnvelopeTests.fakeConfig 5.0
 
             releaseUnlessShared repoRoot link.Release
 

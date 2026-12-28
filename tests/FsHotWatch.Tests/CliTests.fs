@@ -2135,6 +2135,8 @@ type private RerunObservation =
         Exit: int
         Stderr: string
         Launched: bool
+        /// The flags it launched that daemon with, ahead of `start`.
+        LaunchArgs: string option
         RunTestsArgs: string option
         /// What the command asked of the daemon, in order: `launch`, `run-tests`,
         /// `wait-for-complete`, `shutdown`.
@@ -2175,6 +2177,7 @@ let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunF
         seed repoRoot
 
         let mutable launched = false
+        let mutable launchArgs = None
         let mutable running = daemonRunning
         let mutable runTestsArgs = None
         let calls = ResizeArray<string>()
@@ -2183,8 +2186,9 @@ let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunF
             { fakeIpc () with
                 IsRunning = fun _ -> running
                 LaunchDaemon =
-                    fun _ _ _ ->
+                    fun _ extraArgs _ ->
                         calls.Add "launch"
+                        launchArgs <- Some extraArgs
                         launched <- true
                         running <- true
                 Shutdown =
@@ -2235,6 +2239,7 @@ let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunF
         { Exit = exit
           Stderr = stderr
           Launched = launched
+          LaunchArgs = launchArgs
           RunTestsArgs = runTestsArgs
           DaemonCalls = List.ofSeq calls
           DaemonLeftRunning = running
@@ -2349,6 +2354,114 @@ let ``test-rerun --allow-full-suite starts the daemon, still sends the filter, a
     test <@ o.Stderr.Contains("FULL SUITE") @>
     test <@ o.Stderr.Contains("the daemon is stopped once that pass finishes") @>
     test <@ o.Stderr.Contains("no valid full-suite baseline") @>
+
+/// With an idle window the daemon stays for the next command, so the rerun starts it. It holds
+/// the full suite it owes, or the rerun would queue behind that (FSHW-221).
+[<Fact(Timeout = 60000)>]
+let ``test-rerun with an idle window and no baseline starts a daemon that holds the full suite, and says so`` () =
+    withEnv FsHotWatch.IdleExit.OverrideEnvVar (Some "480") (fun () ->
+        let o = runRerun false noBaseline [ FilterClass "*CryptoTests*" ]
+
+        test <@ o.LaunchArgs = Some "--hold-owed-runs " @>
+        test <@ o.DaemonCalls = [ "launch"; "run-tests" ] @>
+        test <@ o.DaemonLeftRunning @>
+        test <@ List.isEmpty o.InProcessRuns @>
+        test <@ o.Stderr.Contains("no valid full-suite baseline") @>
+        test <@ o.Stderr.Contains("waits until `fshw check` or `fshw confirm` asks for it") @>
+        test <@ o.Stderr.Contains("FSHW_IDLE_EXIT_MIN=480") @>
+        test <@ o.Stderr.Contains("earns no verdict") @>)
+
+[<Fact>]
+let ``only a test-rerun without --allow-full-suite adds the hold to the daemon it starts`` () =
+    let argsFor (command: Command) (globals: GlobalFlag list) =
+        daemonExtraArgsFor command (applyGlobalFlags globals)
+
+    test <@ argsFor (TestRerun []) [] = "--hold-owed-runs " @>
+    test <@ argsFor (TestRerun [ FilterClass "*Foo*" ]) [ NoCache ] = "--no-cache --hold-owed-runs " @>
+    test <@ argsFor (TestRerun [ AllowFullSuite ]) [] = "" @>
+    test <@ argsFor (Check []) [] = "" @>
+    // Asked for on the command line, it is passed once, whatever the verb.
+    test <@ argsFor (TestRerun []) [ HoldOwedRuns ] = "--hold-owed-runs " @>
+    test <@ argsFor (Check []) [ HoldOwedRuns ] = "--hold-owed-runs " @>
+
+[<Fact>]
+let ``--hold-owed-runs start holds that daemon's owed runs`` () =
+    match globalSpec.Parse [| "--hold-owed-runs"; "start" |] with
+    | Ok(globals, Start) -> test <@ (applyGlobalFlags globals).OwedRuns = FsHotWatch.Cli.DaemonConfig.OwedRuns.Held @>
+    | other -> failwith $"Expected Ok([HoldOwedRuns], Start), got %A{other}"
+
+// --- a rerun waits for the first build of the daemon it reached (FSHW-221) ---
+
+/// `awaitFirstBuildOn` against a daemon that answers each poll with the next of `answers`, a
+/// scan progress and the `build` plugin's status map, then repeats the last. The clock moves
+/// only as the wait sleeps. How long it waited.
+let private waitedForBuild (answers: (string * string) list) : TimeSpan =
+    let start = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+    let now = ref start
+    let left = ref answers
+
+    let ipc =
+        { fakeIpc () with
+            ScanStatus = fun _ -> async { return fst left.Value.Head }
+            GetPluginStatus = fun _ _ -> async { return snd left.Value.Head } }
+
+    awaitFirstBuildOn
+        (fun () -> now.Value)
+        (fun ms ->
+            now.Value <- now.Value.AddMilliseconds(float ms)
+
+            match left.Value with
+            | _ :: next :: rest -> left.Value <- next :: rest
+            | _ -> ())
+        ipc
+        "pipe"
+
+    now.Value - start
+
+let private scanning (progress: FsHotWatch.ScanProgress.Progress) =
+    FsHotWatch.ScanProgress.toJson None progress
+
+let private buildIs (status: string) =
+    $"""{{"build": {{"status": %s{status}}}}}"""
+
+[<Fact>]
+let ``a rerun waits until the first build has ended, and not for the scan's checks`` () =
+    let idle = scanning FsHotWatch.ScanProgress.Progress.Idle
+
+    let discovering =
+        scanning (FsHotWatch.ScanProgress.Progress.Discovering TimeSpan.Zero)
+
+    let checking =
+        scanning (FsHotWatch.ScanProgress.Progress.Checking(0, 5, TimeSpan.Zero, None))
+
+    let notStarted = buildIs """{"tag":"idle"}"""
+    let building = buildIs """{"tag":"running","since":"2026-01-01T00:00:00Z"}"""
+
+    for ended in
+        [ """{"tag":"completed","at":"2026-01-01T00:00:00Z"}"""
+          """{"tag":"failed","error":"FS0001","at":"2026-01-01T00:00:00Z"}""" ] do
+        let answers =
+            [ idle, notStarted
+              discovering, notStarted
+              checking, building
+              checking, buildIs ended ]
+
+        test <@ waitedForBuild answers = TimeSpan.FromMilliseconds 300.0 @>
+
+[<Fact>]
+let ``a rerun waits for no build where none is coming`` () =
+    let idle = scanning FsHotWatch.ScanProgress.Progress.Idle
+    let notStarted = buildIs """{"tag":"idle"}"""
+
+    let complete =
+        scanning (FsHotWatch.ScanProgress.Progress.Complete(5, 0, TimeSpan.Zero))
+
+    // A scan that finished, a daemon with no build plugin, and one whose answer is not ours.
+    test <@ waitedForBuild [ complete, notStarted ] = TimeSpan.Zero @>
+    test <@ waitedForBuild [ idle, "{}" ] = TimeSpan.Zero @>
+    test <@ waitedForBuild [ "idle", notStarted ] = TimeSpan.Zero @>
+    // A first scan that failed leaves the daemon idle.
+    test <@ waitedForBuild [ idle, notStarted ] = FirstScanBeginsWithin @>
 
 /// The warm-up is waited for only so that stopping the daemon does not discard it.
 [<Fact(Timeout = 60000)>]

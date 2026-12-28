@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `TestMode.heldUntilAsked`, the mode of a daemon that launches no owed run until `check` or `confirm` asks for one
+  and every owed run after that (FSHW-221).
+
 ## 0.13.0-alpha.138 - 2026-12-28
 
 - feat: a red test run prints the assertion message of each failed test its CTRF report holds, so a log that is all that

@@ -3517,22 +3517,38 @@ let resolveTestRunTrigger (env: string option) (configured: TestRunTrigger) : Te
     | Some "request" -> TestRunTrigger.OnRequest
     | Some other -> refuseUnknown TestsRunOnEnvVar other (jsonStrings [ "change"; "request" ])
 
+/// What a daemon does with the test runs its builds leave owed before any command has asked
+/// for one.
+[<RequireQualifiedAccess>]
+type OwedRuns =
+    /// What `tests.runOn` says.
+    | AsConfigured
+    /// None launches until `check` or `confirm` asks; from then on, what `tests.runOn` says
+    /// (`--hold-owed-runs`, FSHW-221).
+    | Held
+
 /// The mode a daemon session's test runs start in, given `env` (`TestsRunOnEnvVar`'s
 /// value): `tests.runOn` or its override says whether its builds launch the runs they
-/// leave owed (`TestMode.initial`), or only a command does.
-let daemonTestModeWith (env: string option) (config: DaemonConfiguration) : FsHotWatch.TestPrune.TestMode =
-    match config.Tests with
-    | Some t when resolveTestRunTrigger env t.RunOn = TestRunTrigger.OnRequest ->
+/// leave owed (`TestMode.initial`), or only a command does. `owedRuns` holds those of a
+/// daemon that would launch them.
+let daemonTestModeWith
+    (owedRuns: OwedRuns)
+    (env: string option)
+    (config: DaemonConfiguration)
+    : FsHotWatch.TestPrune.TestMode =
+    match config.Tests, owedRuns with
+    | Some t, _ when resolveTestRunTrigger env t.RunOn = TestRunTrigger.OnRequest ->
         FsHotWatch.TestPrune.TestMode.startingWith false
-    | _ -> FsHotWatch.TestPrune.TestMode.initial
+    | _, OwedRuns.Held -> FsHotWatch.TestPrune.TestMode.heldUntilAsked
+    | _, OwedRuns.AsConfigured -> FsHotWatch.TestPrune.TestMode.initial
 
 /// `daemonTestModeWith` this process's `TestsRunOnEnvVar`.
-let daemonTestMode (config: DaemonConfiguration) : FsHotWatch.TestPrune.TestMode =
-    daemonTestModeWith (Environment.GetEnvironmentVariable TestsRunOnEnvVar |> Option.ofObj) config
+let daemonTestMode (owedRuns: OwedRuns) (config: DaemonConfiguration) : FsHotWatch.TestPrune.TestMode =
+    daemonTestModeWith owedRuns (Environment.GetEnvironmentVariable TestsRunOnEnvVar |> Option.ofObj) config
 
 /// Register plugins on the daemon based on the loaded configuration, for a daemon session.
 let registerPlugins (daemon: Daemon) (repoRoot: string) (config: DaemonConfiguration) =
-    registerPluginsIn (daemonTestMode config) daemon repoRoot config
+    registerPluginsIn (daemonTestMode OwedRuns.AsConfigured config) daemon repoRoot config
 
 /// Register plugins for a `--run-once` session. The command that runs it asked for its
 /// runs, so its builds launch them whatever `tests.runOn` says.
