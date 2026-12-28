@@ -309,6 +309,13 @@ let ``an invalid override falls back to the file and says so`` () =
     test <@ resolved.Warning.Value.Contains "soon" @>
 
 [<Fact>]
+let ``only an override that is a number of minutes gives a window`` () =
+    test <@ overrideWindow (envOf "480") = Some(minutes 480) @>
+
+    for raw in [ null; " "; "0"; "-3"; "false"; "true"; "soon" ] do
+        test <@ overrideWindow (envOf raw) = None @>
+
+[<Fact>]
 let ``each source describes itself by the name a user sets`` () =
     test <@ (ThresholdSource.describe ThresholdSource.Environment).Contains "FSHW_IDLE_EXIT_MIN" @>
     test <@ (ThresholdSource.describe ThresholdSource.ConfigFile).Contains ".fshw.json idleExitMin" @>

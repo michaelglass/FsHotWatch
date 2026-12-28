@@ -23,6 +23,18 @@ open System
 open System.IO
 open System.Text.Json.Nodes
 
+/// Who asked a daemon to stop.
+[<RequireQualifiedAccess>]
+type StopRequester =
+    /// A client, with this RPC: `Shutdown` is `fshw stop`, `ReleaseIfSole` a one-shot verb
+    /// ending the daemon it started (FSHW-214).
+    | Rpc of DaemonStop.StopRpc
+    /// A caller in the daemon's own process.
+    | InProcess
+    /// The record does not say: an fshw from before FSHW-214 wrote it, or one that knows a
+    /// requester this build does not.
+    | Unrecorded
+
 /// The reason a daemon left, as it or the CLI that stopped it wrote it.
 [<RequireQualifiedAccess>]
 type ExitReason =
@@ -35,7 +47,7 @@ type ExitReason =
     /// A CLI found the daemon running another fshw binary and restarted it.
     | BinaryChanged
     /// Asked to stop: `fshw stop`, a one-shot verb's release, an in-process caller.
-    | StopRequested
+    | StopRequested of StopRequester
     /// A signal the daemon handles (SIGINT, SIGTERM, SIGHUP); SIGKILL leaves no reason.
     | Signalled of DaemonStop.DaemonSignal
     /// A plugin stopped making progress past its bound and the daemon restarted itself.
@@ -52,8 +64,8 @@ module ExitReason =
     /// The reason a daemon stopping for `cause` leaves.
     let ofStopCause (cause: DaemonStop.StopCause) : ExitReason =
         match cause with
-        | DaemonStop.RpcStop _
-        | DaemonStop.InProcessCaller -> ExitReason.StopRequested
+        | DaemonStop.RpcStop request -> ExitReason.StopRequested(StopRequester.Rpc request.Rpc)
+        | DaemonStop.InProcessCaller -> ExitReason.StopRequested StopRequester.InProcess
         | DaemonStop.Signal signal -> ExitReason.Signalled signal
         | DaemonStop.ConfigChanged -> ExitReason.ConfigChanged
         | DaemonStop.IdleExit window -> ExitReason.IdleExit window
@@ -69,14 +81,32 @@ module ExitReason =
         | ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened _) -> "memory-pressure-idle-exit"
         | ExitReason.ConfigChanged -> "config-change"
         | ExitReason.BinaryChanged -> "binary-change"
-        | ExitReason.StopRequested -> "stop-requested"
+        | ExitReason.StopRequested _ -> "stop-requested"
         | ExitReason.Signalled _ -> "signal"
         | ExitReason.Wedged -> "wedged"
         | ExitReason.MemoryCap -> "memory-cap"
         | ExitReason.RootVanished -> "root-vanished"
         | ExitReason.Cancelled -> "cancelled"
 
-    /// Write `reason` into `node`: its token as `kindKey`, a signal's name beside it, and
+    /// The key beside `stop-requested` that names who asked. The token itself stays the same
+    /// for every requester, so a reader that knows only the token still reads the record.
+    let private requesterKey = "requestedBy"
+
+    let private inProcessToken = "in-process"
+
+    let private requesterOf (node: JsonNode) : StopRequester =
+        match node[requesterKey] with
+        | null -> StopRequester.Unrecorded
+        | value ->
+            match value.GetValue<string>() with
+            | text when text = inProcessToken -> StopRequester.InProcess
+            | text ->
+                DaemonStop.StopRpc.tryOfName text
+                |> Option.map StopRequester.Rpc
+                |> Option.defaultValue StopRequester.Unrecorded
+
+    /// Write `reason` into `node`: its token as `kindKey`, a signal's name or a stop's
+    /// requester beside it, and
     /// beside a pressure-shortened idle exit its full window, the window it exited on and how
     /// far that brought the exit forward (`forwardMs`, written for readers and not read back).
     let writeTo (node: JsonObject) (kindKey: string) (reason: ExitReason) : unit =
@@ -84,6 +114,9 @@ module ExitReason =
 
         match reason with
         | ExitReason.Signalled signal -> node["signal"] <- JsonValue.Create(DaemonStop.DaemonSignal.name signal)
+        | ExitReason.StopRequested(StopRequester.Rpc rpc) ->
+            node[requesterKey] <- JsonValue.Create(DaemonStop.StopRpc.name rpc)
+        | ExitReason.StopRequested StopRequester.InProcess -> node[requesterKey] <- JsonValue.Create inProcessToken
         | ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened shortening) ->
             node["fullWindowMin"] <- JsonValue.Create(DaemonStop.PressureShortening.fullMin shortening)
             node["windowMin"] <- JsonValue.Create(DaemonStop.PressureShortening.windowMin shortening)
@@ -93,7 +126,7 @@ module ExitReason =
         | ExitReason.IdleExit DaemonStop.IdleExitWindow.Full
         | ExitReason.ConfigChanged
         | ExitReason.BinaryChanged
-        | ExitReason.StopRequested
+        | ExitReason.StopRequested StopRequester.Unrecorded
         | ExitReason.Wedged
         | ExitReason.MemoryCap
         | ExitReason.RootVanished
@@ -117,7 +150,7 @@ module ExitReason =
                 |> Option.map (DaemonStop.IdleExitWindow.PressureShortened >> ExitReason.IdleExit)
         | "config-change" -> Some ExitReason.ConfigChanged
         | "binary-change" -> Some ExitReason.BinaryChanged
-        | "stop-requested" -> Some ExitReason.StopRequested
+        | "stop-requested" -> Some(ExitReason.StopRequested(requesterOf node))
         | "signal" ->
             match node["signal"] with
             | null -> None
@@ -147,7 +180,7 @@ type StartCause =
 module StartCause =
     let private kindKey = "kind"
 
-    /// The cause as a JSON object: `{"kind": …}`, with a signal's name beside a `signal`.
+    /// The cause as a JSON object: `{"kind": …}`, with what `ExitReason.writeTo` puts beside it.
     let toJson (cause: StartCause) : JsonObject =
         let node = JsonObject()
 

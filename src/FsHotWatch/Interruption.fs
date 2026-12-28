@@ -90,11 +90,6 @@ let describe (record: Record) : string =
 
 // The cause on disk. Each kind is written here and read back by `parseCause`, nowhere else.
 
-let private rpcToken (rpc: DaemonStop.StopRpc) : string =
-    match rpc with
-    | DaemonStop.Shutdown -> "Shutdown"
-    | DaemonStop.ReleaseIfSole -> "ReleaseIfSole"
-
 let private causeNode (cause: DaemonStop.StopCause) : JsonObject =
     let node = JsonObject()
     let kind (name: string) = node["kind"] <- JsonValue.Create name
@@ -102,7 +97,7 @@ let private causeNode (cause: DaemonStop.StopCause) : JsonObject =
     match cause with
     | DaemonStop.RpcStop request ->
         kind "rpc"
-        node["rpc"] <- JsonValue.Create(rpcToken request.Rpc)
+        node["rpc"] <- JsonValue.Create(DaemonStop.StopRpc.name request.Rpc)
 
         match request.Caller with
         | DaemonStop.Described client ->
@@ -159,10 +154,6 @@ let private parseCause (root: JsonElement) : RecordedCause =
         [ DaemonStop.SigInt; DaemonStop.SigTerm; DaemonStop.SigHup ]
         |> List.tryFind (fun signal -> DaemonStop.DaemonSignal.name signal = name)
 
-    let rpcNamed (name: string) =
-        [ DaemonStop.Shutdown; DaemonStop.ReleaseIfSole ]
-        |> List.tryFind (fun rpc -> rpcToken rpc = name)
-
     let caller (cause: JsonElement) : DaemonStop.StopCaller option =
         match cause.TryGetProperty "caller" with
         | false, _ -> Some DaemonStop.UnknownClient
@@ -182,7 +173,7 @@ let private parseCause (root: JsonElement) : RecordedCause =
         | true, cause when cause.ValueKind = JsonValueKind.Object ->
             match text cause "kind" with
             | Some "rpc" ->
-                match text cause "rpc" |> Option.bind rpcNamed, caller cause with
+                match text cause "rpc" |> Option.bind DaemonStop.StopRpc.tryOfName, caller cause with
                 | Some rpc, Some from -> Some(DaemonStop.RpcStop { Rpc = rpc; Caller = from })
                 | _ -> None
             | Some "signal" -> text cause "signal" |> Option.bind signalNamed |> Option.map DaemonStop.Signal

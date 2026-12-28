@@ -322,6 +322,17 @@ let parseOverride (raw: string) : OverrideValue =
             | "true" -> OverrideValue.Set IdleExitConfig.Disabled
             | _ -> OverrideValue.Invalid value
 
+/// The idle window `FSHW_IDLE_EXIT_MIN` (read through `getEnv`) gives a daemon started with
+/// it, if it gives one. A one-shot verb leaves the daemon it started to this window
+/// (FSHW-214); without one it stops that daemon itself.
+let overrideWindow (getEnv: string -> string) : PositiveMinutes option =
+    match parseOverride (getEnv OverrideEnvVar) with
+    | OverrideValue.Set(IdleExitConfig.Minutes window) -> Some window
+    | OverrideValue.Set IdleExitConfig.Disabled
+    | OverrideValue.Set IdleExitConfig.Absent
+    | OverrideValue.Unset
+    | OverrideValue.Invalid _ -> None
+
 /// Where a daemon's idle-exit window came from. Named on the `[idle-exit] enabled:`
 /// line so a log answers "why did this daemon (not) quit?" without reading the config
 /// and the environment it was started in.

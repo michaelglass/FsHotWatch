@@ -40,6 +40,17 @@ type StopRpc =
     /// Stop only when the caller is the daemon's sole user (a one-shot verb's release).
     | ReleaseIfSole
 
+module StopRpc =
+    /// The RPC's name, in the log and on disk.
+    let name (rpc: StopRpc) : string =
+        match rpc with
+        | Shutdown -> "Shutdown"
+        | ReleaseIfSole -> "ReleaseIfSole"
+
+    /// The RPC `name` names; `None` for a name this build does not know.
+    let tryOfName (text: string) : StopRpc option =
+        [ Shutdown; ReleaseIfSole ] |> List.tryFind (fun rpc -> name rpc = text)
+
 /// The CLI process behind a stop RPC, as it describes itself.
 type StopClient =
     {
@@ -121,19 +132,14 @@ type StopCause =
     /// a session, or a test.
     | Cancelled
 
-let private rpcName (rpc: StopRpc) : string =
-    match rpc with
-    | Shutdown -> "Shutdown"
-    | ReleaseIfSole -> "ReleaseIfSole"
-
 /// What stopped the daemon, as a clause: the cause alone, for a sentence that names it
 /// (`Interruption.describe`).
 let describe (cause: StopCause) : string =
     match cause with
     | RpcStop { Rpc = rpc; Caller = Described client } ->
-        $"%s{rpcName rpc} RPC from pid=%d{client.Pid} cwd=%s{client.Cwd} command=%s{client.Command}"
+        $"%s{StopRpc.name rpc} RPC from pid=%d{client.Pid} cwd=%s{client.Cwd} command=%s{client.Command}"
     | RpcStop { Rpc = rpc; Caller = UnknownClient } ->
-        $"%s{rpcName rpc} RPC from a client that did not describe itself (an fshw CLI older than this daemon, or IpcClient.shutdown / releaseIfSole)"
+        $"%s{StopRpc.name rpc} RPC from a client that did not describe itself (an fshw CLI older than this daemon, or IpcClient.shutdown / releaseIfSole)"
     | Signal signal -> $"signal %s{DaemonSignal.name signal}"
     | ConfigChanged -> ".fshw.json changed"
     | IdleExit IdleExitWindow.Full -> "idle exit"

@@ -88,23 +88,33 @@ let ``a daemon in a fresh .fshw names a first start`` () =
         test <@ cause = StartCause.FirstStart @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
-let ``after fshw stop the next cold start names a stop on request`` () =
+let ``after fshw stop the next cold start names a stop by Shutdown`` () =
     withTempDir "start-after-stop" (fun root ->
         let cause =
             causeAfter root (fun served ->
                 // What `fshw stop` sends (`defaultIpcOps.Shutdown`).
                 defaultIpcOps.Shutdown served.Pipe |> Async.RunSynchronously |> ignore)
 
-        test <@ cause = StartCause.After ExitReason.StopRequested @>)
+        test <@ cause = StartCause.After(ExitReason.StopRequested(StopRequester.Rpc DaemonStop.Shutdown)) @>)
 
-/// Fire the idle-exit tick of a daemon with a 30-minute window and the default 2-minute
-/// pressure floor, idle for `idleMin` minutes under the kernel's memory-pressure `level`,
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``after a one-shot verb releases its daemon the next cold start names the release`` () =
+    withTempDir "start-after-release" (fun root ->
+        let cause =
+            causeAfter root (fun served ->
+                // What `test-rerun` sends for a daemon it started (`defaultIpcOps.ReleaseIfSole`).
+                let reply = defaultIpcOps.ReleaseIfSole served.Pipe |> Async.RunSynchronously
+                test <@ Ipc.ReleaseReply.keptFor reply = None @>)
+
+        test <@ cause = StartCause.After(ExitReason.StopRequested(StopRequester.Rpc DaemonStop.ReleaseIfSole)) @>)
+
+/// Tick a daemon with the idle `window` and the default 2-minute pressure floor, idle for `idleMin` minutes under the kernel's memory-pressure `level`,
 /// with its shutdown wired as `RunWith` wires it.
-let private idleExitTick (idleMin: float) (level: int) (served: Served) : unit =
+let private tickIn (window: IdleExit.IdleWindow) (idleMin: float) (level: int) (served: Served) : IdleExit.TickOutcome =
     let now = DateTime.UtcNow
 
     let deps: IdleExit.IdleExitDeps =
-        { Window = IdleExit.IdleWindow.Fixed (IdleExit.PositiveMinutes.tryCreate 30).Value
+        { Window = window
           RestartSelection = fun () -> Restart.Selection.WouldRunFullSuite "unused by a fixed window"
           Source = IdleExit.ThresholdSource.Auto
           PressureFloorMin = IdleExit.resolvePressureFloor IdleExit.PressureFloorConfig.Absent
@@ -115,7 +125,12 @@ let private idleExitTick (idleMin: float) (level: int) (served: Served) : unit =
           Shutdown = fun window -> served.Daemon.Stop(DaemonStop.IdleExit window, served.Cts)
           Log = ignore }
 
-    test <@ IdleExit.runTick deps (IdleExit.FireLatch.create ()) = IdleExit.TickOutcome.Fired @>
+    IdleExit.runTick deps (IdleExit.FireLatch.create ())
+
+/// Fire the idle-exit tick of a daemon with a 30-minute window (`tickIn`).
+let private idleExitTick (idleMin: float) (level: int) (served: Served) : unit =
+    let window = IdleExit.IdleWindow.Fixed (IdleExit.PositiveMinutes.tryCreate 30).Value
+    test <@ tickIn window idleMin level served = IdleExit.TickOutcome.Fired @>
 
 /// The `startCause` object of the `n`th cold-start line in `root`'s run records, as written.
 let private nthColdCauseNode (root: string) (n: int) : System.Text.Json.Nodes.JsonNode =
@@ -152,6 +167,29 @@ let ``after memory pressure brings an idle exit forward the next cold start name
             @>
 
         test <@ node["forwardMs"].GetValue<int64>() = 28L * 60_000L @>)
+
+/// FSHW-214: `FSHW_IDLE_EXIT_MIN=480` makes `test-rerun` leave the daemon it started. That
+/// daemon must not hold its memory for 8 hours on a machine that is short of it.
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon test-rerun left to a 480-minute window goes at the pressure floor`` () =
+    let getEnv name =
+        if name = IdleExit.OverrideEnvVar then "480" else null
+
+    test <@ not (releasesDaemon (IdleExit.overrideWindow getEnv) (TestRerun []) EnsureOutcome.Started) @>
+
+    withTempDir "start-after-kept-pressure" (fun root ->
+        let window =
+            (IdleExit.resolveIdleExit getEnv IdleExit.IdleExitConfig.Absent root).ThresholdMin.Value
+
+        let cause =
+            causeAfter root (fun served ->
+                // Idle 3 minutes: stays at the normal level, goes at the critical one.
+                test <@ tickIn window 3.0 1 served <> IdleExit.TickOutcome.Fired @>
+                test <@ tickIn window 3.0 4 served = IdleExit.TickOutcome.Fired @>)
+
+        let shortened = (DaemonStop.PressureShortening.tryCreate 480 2).Value
+
+        test <@ cause = StartCause.After(ExitReason.IdleExit(DaemonStop.IdleExitWindow.PressureShortened shortened)) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``after a config-hash restart the next cold start names the config change`` () =
@@ -233,7 +271,7 @@ let ``a reason already left is kept by the daemon that leaves after it`` () =
         let cause, marked = start root 7 false
         test <@ cause = StartCause.FirstStart && marked = Ok() @>
         test <@ leave root ExitReason.BinaryChanged = Ok() @>
-        test <@ leave root ExitReason.StopRequested = Ok() @>
+        test <@ leave root (ExitReason.StopRequested(StopRequester.Rpc DaemonStop.Shutdown)) = Ok() @>
         test <@ fst (start root 8 true) = StartCause.After ExitReason.BinaryChanged @>)
 
 /// An idle exit that memory pressure brought forward from a 30-minute window to 2.
@@ -251,8 +289,12 @@ let ``every stop cause leaves its own reason`` () =
         [ DaemonStop.RpcStop
               { Rpc = DaemonStop.Shutdown
                 Caller = DaemonStop.Described client },
-          ExitReason.StopRequested
-          DaemonStop.InProcessCaller, ExitReason.StopRequested
+          ExitReason.StopRequested(StopRequester.Rpc DaemonStop.Shutdown)
+          DaemonStop.RpcStop
+              { Rpc = DaemonStop.ReleaseIfSole
+                Caller = DaemonStop.UnknownClient },
+          ExitReason.StopRequested(StopRequester.Rpc DaemonStop.ReleaseIfSole)
+          DaemonStop.InProcessCaller, ExitReason.StopRequested StopRequester.InProcess
           DaemonStop.Signal DaemonStop.SigHup, ExitReason.Signalled DaemonStop.SigHup
           DaemonStop.ConfigChanged, ExitReason.ConfigChanged
           DaemonStop.IdleExit DaemonStop.IdleExitWindow.Full, ExitReason.IdleExit DaemonStop.IdleExitWindow.Full
@@ -285,7 +327,10 @@ let ``every start cause reads back from its record`` () =
           StartCause.After(ExitReason.IdleExit pressureShortened)
           StartCause.After ExitReason.ConfigChanged
           StartCause.After ExitReason.BinaryChanged
-          StartCause.After ExitReason.StopRequested
+          StartCause.After(ExitReason.StopRequested(StopRequester.Rpc DaemonStop.Shutdown))
+          StartCause.After(ExitReason.StopRequested(StopRequester.Rpc DaemonStop.ReleaseIfSole))
+          StartCause.After(ExitReason.StopRequested StopRequester.InProcess)
+          StartCause.After(ExitReason.StopRequested StopRequester.Unrecorded)
           StartCause.After(ExitReason.Signalled DaemonStop.SigInt)
           StartCause.After ExitReason.Wedged
           StartCause.After ExitReason.MemoryCap
@@ -371,6 +416,38 @@ let ``a lifecycle file this build cannot read means the daemon before left no re
             causeOver """{"schema":"fshw-lifecycle-v1","state":"left","reason":"signal","signal":"SIGHUP"}""" = StartCause
                 .After(ExitReason.Signalled DaemonStop.SigHup)
         @>
+
+/// The requester sits beside the token: an fshw from before FSHW-214 looks only at
+/// `stop-requested`, and this one reads the records that fshw left.
+[<Fact>]
+let ``a stop keeps the stop-requested token and names its requester beside it`` () =
+    let requesters =
+        [ StopRequester.Rpc DaemonStop.Shutdown, "Shutdown"
+          StopRequester.Rpc DaemonStop.ReleaseIfSole, "ReleaseIfSole"
+          StopRequester.InProcess, "in-process" ]
+
+    for requester, name in requesters do
+        let reason = ExitReason.StopRequested requester
+        let cause = StartCause.toJson (StartCause.After reason)
+        test <@ cause["kind"].GetValue<string>() = "stop-requested" @>
+        test <@ cause["requestedBy"].GetValue<string>() = name @>
+
+        withTempDir "lifecycle-requester" (fun root ->
+            test <@ leave root reason = Ok() @>
+
+            let file =
+                System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(DaemonLifecycle.path root))
+
+            test <@ file["reason"].GetValue<string>() = "stop-requested" @>
+            test <@ file["requestedBy"].GetValue<string>() = name @>
+            test <@ fst (start root 9 true) = StartCause.After reason @>)
+
+    let unrecorded = StartCause.After(ExitReason.StopRequested StopRequester.Unrecorded)
+
+    for text in
+        [ """{"schema":"fshw-lifecycle-v1","state":"left","reason":"stop-requested"}"""
+          """{"schema":"fshw-lifecycle-v1","state":"left","reason":"stop-requested","requestedBy":"NewerRpc"}""" ] do
+        test <@ causeOver text = unrecorded @>
 
 [<Fact>]
 let ``a lifecycle file that cannot be written is reported, not thrown`` () =
