@@ -84,7 +84,7 @@ let private tree =
       "tests/TA/T.fs", "sha256:t" ]
 
 /// No K_P content input outside the manifest (AUTOMATION-2044 adds them where a test needs one).
-let private noContentInputs () : (string * string) list = []
+let private noProjectInputs () : TestBaseline.ProjectInputs = { Content = []; Declared = Map.empty }
 
 /// An index holding no project's complete runtime coverage.
 let private noCoverage () : Map<string, TestPrune.Domain.RuntimeCoverageBaseline> = Map.empty
@@ -146,7 +146,7 @@ let ``an all-pass full run over a sealed tree files one baseline and names it in
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -220,7 +220,7 @@ let ``a run that does not earn the baseline files nothing and says so`` () =
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -245,7 +245,7 @@ let ``an index not sealed at the receipt tree files nothing and names both trees
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -258,7 +258,7 @@ let ``an index not sealed at the receipt tree files nothing and names both trees
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -285,7 +285,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -303,7 +303,7 @@ let ``a project whose full pass is a fail, or is missing, files nothing and is n
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -338,7 +338,7 @@ let private filedWithUnkeyedTB
     let keys () =
         Map.ofList (("TA", Ok (fullKeyOf "TA").Value.Text) :: tbKey)
 
-    store, TestBaseline.file (Some store) root projectsOf keys noContentInputs fileKeys noCoverage (producerAt t0) facts
+    store, TestBaseline.file (Some store) root projectsOf keys noProjectInputs fileKeys noCoverage (producerAt t0) facts
 
 let private keyFailed: (string * Result<string, string>) list =
     [ "TB", Error "project options unknown for tests/TB/TB.fsproj" ]
@@ -387,7 +387,7 @@ let ``negative control: a run no project of which has a key files nothing and na
                 root
                 projectsOf
                 (fun () -> Map.empty)
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -419,7 +419,7 @@ let ``a full pass replayed at the project's current K_P from another checkout's 
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -466,7 +466,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -486,7 +486,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -516,7 +516,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -535,7 +535,7 @@ let ``negative control: a replayed pass at another K_P, under a newer fail, or n
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     fileKeys
                     noCoverage
                     (producerAt t0)
@@ -556,7 +556,7 @@ let ``with no store or no receipt tree nothing is filed, and the reason is named
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     fileKeys
                     noCoverage
                     (producerAt t0)
@@ -570,7 +570,7 @@ let ``with no store or no receipt tree nothing is filed, and the reason is named
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     fileKeys
                     noCoverage
                     (producerAt t0)
@@ -670,7 +670,7 @@ let ``gc keeps a baseline the live index names and may evict one that fell off i
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     fileKeys
                     noCoverage
                     (producerAt t0)
@@ -762,7 +762,7 @@ let ``a store that cannot file the baseline refuses it as not-filed, and the lin
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     fileKeys
                     noCoverage
                     (producerAt t0)
@@ -853,7 +853,7 @@ let ``checkoutRecordFor reads T's run and manifest, and misses every other case`
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -991,7 +991,7 @@ let ``an analysable file with no analysis record refuses the baseline, naming ex
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -1027,7 +1027,7 @@ let private analysesFiledWith (store: OutcomeStore.Store) (projectsOf: string ->
             root
             projectsOf
             fullKeys
-            noContentInputs
+            noProjectInputs
             fileKeys
             noCoverage
             (producerAt t0)
@@ -1102,7 +1102,7 @@ let ``the index keeps the analysis records of the newest RetainedTrees baselines
                     root
                     projectsOf
                     fullKeys
-                    noContentInputs
+                    noProjectInputs
                     (fun () -> keysOf i)
                     noCoverage
                     (producerAt (t0.AddMinutes(float i)))
@@ -1197,7 +1197,7 @@ let ``the index's complete runtime coverage of the projects T passed is filed an
                 root
                 projectsOf
                 fullKeys
-                noContentInputs
+                noProjectInputs
                 fileKeys
                 (fun () -> Map.add "Unpassed" (covering [ "src/A/A.fs" ]) coverage)
                 (producerAt t0)
@@ -1221,9 +1221,11 @@ let ``a K_P content input outside the manifest is filed as a known input with it
         fileAnalyses store
         let inManifest = snd tree |> List.head |> fst
 
-        let contentInputs () =
-            [ "CHANGELOG.md", "sha256:changelog-at-T"
-              inManifest, "sha256:already-in-the-manifest" ]
+        let projectInputs () : TestBaseline.ProjectInputs =
+            { Content =
+                [ "CHANGELOG.md", "sha256:changelog-at-T"
+                  inManifest, "sha256:already-in-the-manifest" ]
+              Declared = Map.empty }
 
         match
             TestBaseline.file
@@ -1231,7 +1233,7 @@ let ``a K_P content input outside the manifest is filed as a known input with it
                 root
                 projectsOf
                 fullKeys
-                contentInputs
+                projectInputs
                 fileKeys
                 noCoverage
                 (producerAt t0)
@@ -1254,3 +1256,36 @@ let ``a K_P content input outside the manifest is filed as a known input with it
         test <@ digestOf inManifest = None @>
         // The evidence-known inputs are still there.
         test <@ (digestOf ".config/dotnet-tools.json").IsSome @>)
+
+// --- each project's declared reads (FSHW-213) ---------------------------------------
+
+[<Fact>]
+[<Trait("Issue", "FSHW-213")>]
+let ``the declared reads of the projects T passed are filed with their digests and read back`` () =
+    withTempDir "baseline" (fun dir ->
+        let store = storeIn dir
+        projects |> Set.iter (fileFull store "run-1" OutcomeStore.Outcome.Pass)
+        fileAnalyses store
+
+        // The last passed project declares none, which is not the same as none recorded.
+        let declared =
+            Map.ofList
+                [ Seq.head projects, Map.ofList [ "CHANGELOG.md", "sha256:c"; "docs/a.md", "sha256:d" ]
+                  Seq.last projects, Map.empty ]
+
+        let filed =
+            TestBaseline.file
+                (Some store)
+                root
+                projectsOf
+                fullKeys
+                (fun () ->
+                    { Content = []
+                      Declared = Map.add "Unpassed" (Map.ofList [ "x", "y" ]) declared })
+                fileKeys
+                noCoverage
+                (producerAt t0)
+                facts
+
+        test <@ Result.isOk filed @>
+        test <@ TestBaseline.checkoutRecordFor store (fst tree) |> Result.map _.Declared = Ok declared @>)

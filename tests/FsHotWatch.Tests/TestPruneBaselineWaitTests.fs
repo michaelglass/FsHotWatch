@@ -138,6 +138,7 @@ let private batch () : BatchChecked =
 /// File the `test-baseline` record a green full run over a sealed index files for the tree
 /// on disk, in step 2's shape (schema, run, tree, analyser build, manifest).
 let private fileRecordWith
+    (edit: JsonObject -> unit)
     (coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>)
     (projects: Map<string, string>)
     (outcomes: OutcomeStore.Store)
@@ -184,6 +185,7 @@ let private fileRecordWith
         manifest.Add(JsonArray(JsonValue.Create path, JsonValue.Create hash, null))
 
     o["manifest"] <- manifest
+    edit o
 
     let filed =
         outcomes.Supersede(
@@ -200,7 +202,7 @@ let private fileRecordWith
     Assert.True(filed.IsSome, "positive control: the baseline record was filed")
     key.Value.Text
 
-let private fileRecord = fileRecordWith Map.empty Map.empty
+let private fileRecord = fileRecordWith ignore Map.empty Map.empty
 
 /// A checkout whose daemon sealed its index at T, passed every project in full there and
 /// published it, with T's `test-baseline` record filed (unless `record` is false): what a
@@ -890,32 +892,62 @@ let private inRepo (identity: Map<string, string> ref) =
                         ObserveProjectInputs = fun () -> Some(f.Generation.Value, byFsproj ())
                         GetAllProjects = fun () -> byFsproj () |> Map.keys |> List.ofSeq } } }
 
-/// Each project's K_P over the tree as it is now, as the daemon keys it.
-let private keysNow (v: Verified) =
+/// Each project's K_P inputs over the tree as it is now, as the daemon reads them.
+let private inputsNow (v: Verified) =
     let graph = v.F.Ctx.ProjectGraph
 
     let identities =
         ReceiptTransitions.ObservedModel.inputs graph |> Option.defaultValue Map.empty
 
-    TestEvidenceRun.keysOf
+    TestEvidenceRun.inputsOf
         v.Wiring
         v.F.Ctx.RepoRoot
         (fun fsproj -> Map.tryFind fsproj identities)
         (PluginSteps.evidenceCandidates graph configs)
     |> fst
 
+/// How a checkout that passes T is set up (`verifiedInRepoWith`).
+type private AtT =
+    {
+        Coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>
+        /// Each project's `evidence` block.
+        Configs: Map<string, TestEvidenceKey.Config>
+        /// Files of T beside the fixture's: path and text.
+        Files: (string * string) list
+        /// The last edit of T's record before it is filed.
+        EditRecord: JsonObject -> unit
+    }
+
 /// A checkout that passed T in full with its projects' full passes filed box-wide at their K_P
 /// over T, and T's record naming them: what a green `confirm --fresh` leaves for the box.
-let private verifiedInRepoCovering (coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>) =
+let private verifiedInRepoWith (atT: AtT) =
     let identity = ref (Map.ofList [ "ProjA", "a1"; "ProjB", "b1" ])
-    let v = verifiedOver (inRepo identity) true
+    let f = inRepo identity
+
+    for path, text in atT.Files do
+        write f.Ctx.RepoRoot path text
+
+    let v = verifiedOver f true
+
+    let v =
+        { v with
+            Wiring = { v.Wiring with Configs = atT.Configs } }
+
     let runId = (ledgerOf v).RunId.ToString "N"
+    let declared = JsonObject()
 
     let fullKeys =
-        keysNow v
-        |> Map.map (fun project key ->
-            match key with
-            | Ok kp ->
+        inputsNow v
+        |> Map.map (fun project inputs ->
+            match inputs with
+            | Ok inputs ->
+                let digests = JsonObject()
+
+                for path, digest in inputs.Declared do
+                    digests[path] <- digest
+
+                declared[project] <- digests
+                let kp = TestEvidenceKey.compute inputs
                 let full = TestEvidenceRun.testActionKey kp "full"
 
                 let filed =
@@ -938,7 +970,16 @@ let private verifiedInRepoCovering (coverage: Map<string, TestPrune.Domain.Runti
     Assert.True((fullKeys.Count = 2), "positive control: both projects are keyed")
 
     let key =
-        fileRecordWith coverage fullKeys v.Outcomes v.F.Ctx.RepoRoot runId AnalysisRecords.analyzerIdentity
+        fileRecordWith
+            (fun o ->
+                o["declared"] <- declared
+                atT.EditRecord o)
+            atT.Coverage
+            fullKeys
+            v.Outcomes
+            v.F.Ctx.RepoRoot
+            runId
+            AnalysisRecords.analyzerIdentity
 
     let indexed =
         TestBaseline.appendIndex
@@ -953,6 +994,13 @@ let private verifiedInRepoCovering (coverage: Map<string, TestPrune.Domain.Runti
 
     Assert.True(indexed.IsSome, "positive control: T is named in the index")
     v, identity
+
+let private verifiedInRepoCovering (coverage: Map<string, TestPrune.Domain.RuntimeCoverageBaseline>) =
+    verifiedInRepoWith
+        { Coverage = coverage
+          Configs = Map.empty
+          Files = []
+          EditRecord = ignore }
 
 let private verifiedInRepo () = verifiedInRepoCovering Map.empty
 
@@ -1143,6 +1191,58 @@ let ``K_P: a project whose K_P moved outside the tree's contents is refused and 
             (scheduledLaunch d.F).Selection = Map.ofList
                 [ "ProjA", ProjectClasses(Set.singleton "ProjATests"); "ProjB", ProjectInFull ]
         @>
+
+/// `ProjB` declares CHANGELOG.md, which no manifest holds. T passes, the land changes it.
+let private changelogRefusal (editRecord: JsonObject -> unit) =
+    let v, _ =
+        verifiedInRepoWith
+            { Coverage = Map.empty
+              Configs =
+                Map.ofList
+                    [ "ProjB",
+                      { TestEvidenceKey.defaultConfig with
+                          Extra = [ "CHANGELOG.md"; "NOTES.md" ] } ]
+              Files = [ "CHANGELOG.md", "# T\n"; "NOTES.md", "unmoved\n" ]
+              EditRecord = editRecord }
+
+    editLib v
+    write v.F.Ctx.RepoRoot "CHANGELOG.md" "# T'\n"
+    asLand v
+    let d = daemonOverWith RestartBaselines.RetainedBoxBaselines v.F v.Wiring
+    d.F.Scheduled.Value <- None
+
+    let _, lines =
+        withLogLines (fun () -> update d.F (withDiff d.F.Handler.Init) (BuildCompleted BuildSucceeded))
+
+    let adopted = lines |> List.filter (fun l -> l.Contains "box-baseline: adopted")
+    test <@ adopted.Length = 1 @>
+    adopted.Head, (scheduledLaunch d.F).Selection
+
+let private onlyProjBWhole =
+    Map.ofList [ "ProjA", ProjectClasses(Set.singleton "ProjATests"); "ProjB", ProjectInFull ]
+
+[<Fact(Timeout = 30000)>]
+[<Trait("Issue", "FSHW-213")>]
+let ``a project refused because one declared file changed is logged with that file's name`` () =
+    let adopted, selection = changelogRefusal ignore
+
+    test
+        <@
+            adopted.Contains
+                "ProjB (its K_P moved beyond the tree's file contents since T (declared [CHANGELOG.md changed]))"
+        @>
+
+    test <@ not (adopted.Contains "NOTES.md") @>
+    test <@ selection = onlyProjBWhole @>
+
+[<Fact(Timeout = 30000)>]
+[<Trait("Issue", "FSHW-213")>]
+let ``a record with no digest per declared input refuses the project just the same, with the word declared alone`` () =
+    let adopted, selection = changelogRefusal (fun o -> o.Remove "declared" |> ignore)
+
+    test <@ adopted.Contains "vouches for 1 project(s); refused 1" @>
+    test <@ adopted.Contains "ProjB (its K_P moved beyond the tree's file contents since T (declared))" @>
+    test <@ selection = onlyProjBWhole @>
 
 [<Fact(Timeout = 30000)>]
 let ``idle-exit: a land a restart would rebuild from the box publishes RebuildsFromBox with T and its distance`` () =

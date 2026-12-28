@@ -271,7 +271,12 @@ type Key =
     { Value: string
       Labels: (string * string) list }
 
-let private digestEntries (entries: (string * string) list) =
+/// The label of the declared runtime reads (`Inputs.Declared`).
+[<Literal>]
+let DeclaredLabel = "declared"
+
+/// The digest a label holds of its entries, whatever their order.
+let digestEntries (entries: (string * string) list) =
     entries
     |> List.sortWith (fun (a, _) (b, _) -> String.CompareOrdinal(a, b))
     |> TreeHash.hashEntries
@@ -285,7 +290,7 @@ let labels (inputs: Inputs) : (string * string) list =
       "closure", digestEntries inputs.Closure
       "shared", digestEntries inputs.Shared
       "otherProjects", digestEntries inputs.OtherProjects
-      "declared", digestEntries inputs.Declared
+      DeclaredLabel, digestEntries inputs.Declared
       "envFiles", digestEntries inputs.EnvFiles
       "envFilesLoaded", digestEntries inputs.EnvFilesLoaded
       "env", digestEntries inputs.Env

@@ -652,30 +652,36 @@ let internal currentOutcomeKeyResultsIn
     | None, _ -> refuseAll "no test-evidence store is wired"
     | Some _, None -> refuseAll "the project model publishes no compile-input identities"
 
-/// Every K_P content input (path, digest) of each configured project over the tree as it is
-/// now (`BoxBaseline.contentInputs`): what a filed test-baseline records beside its manifest
-/// (`TestBaseline.knownInputsAt`, AUTOMATION-2044). Empty without a store or identities, and
-/// for a project that cannot be keyed: such a project has no full-run K_P to vouch for anyway.
-let internal currentContentInputsIn
+/// The K_P inputs of each configured project over the tree as it is now that a filed
+/// test-baseline records beside its manifest (`TestBaseline.ProjectInputs`): every content input
+/// (`BoxBaseline.contentInputs`, AUTOMATION-2044) and each project's declared reads (FSHW-213).
+/// Empty without a store or identities. A project that cannot be keyed is left out: it has no
+/// full-run K_P to vouch for anyway.
+let internal currentProjectInputsIn
     (evidence: TestEvidenceRun.Wiring option)
     (repoRoot: string)
     (testConfigs: TestConfig list option)
     (graph: ProjectGraphAccessor)
-    : (string * string) list =
+    : TestBaseline.ProjectInputs =
     match evidence, ObservedModel.inputs graph with
     | Some wiring, Some identities ->
-        TestEvidenceRun.inputsOf
-            wiring
-            repoRoot
-            (fun fsproj -> Map.tryFind fsproj identities)
-            (evidenceCandidates graph (defaultArg testConfigs []))
-        |> fst
-        |> Map.toList
-        |> List.collect (fun (_, inputs) ->
-            match inputs with
-            | Ok inputs -> BoxBaseline.contentInputs inputs
-            | Error _ -> [])
-    | _ -> []
+        let keyed =
+            TestEvidenceRun.inputsOf
+                wiring
+                repoRoot
+                (fun fsproj -> Map.tryFind fsproj identities)
+                (evidenceCandidates graph (defaultArg testConfigs []))
+            |> fst
+            |> Map.toList
+            |> List.choose (fun (project, inputs) ->
+                inputs |> Result.toOption |> Option.map (fun inputs -> project, inputs))
+
+        { Content = keyed |> List.collect (snd >> BoxBaseline.contentInputs)
+          Declared =
+            keyed
+            |> List.map (fun (project, inputs) -> project, Map.ofList inputs.Declared)
+            |> Map.ofList }
+    | _ -> { Content = []; Declared = Map.empty }
 
 /// What the box's full pass at T vouches for per project now (`BoxBaseline.judge`, AUTOMATION-1793
 /// step 2b): each configured project's K_P over the tree as it is now, keyed as the reuse path
@@ -930,7 +936,7 @@ let internal fileBaselineIn
     (evidence: TestEvidenceRun.Wiring option)
     (repoRoot: string)
     (currentOutcomeKeys: ProjectGraphAccessor -> Map<string, Result<string, string>>)
-    (currentContentInputs: ProjectGraphAccessor -> (string * string) list)
+    (currentProjectInputs: ProjectGraphAccessor -> TestBaseline.ProjectInputs)
     (fileKeys: unit -> Map<string, string>)
     (runtimeCoverage: unit -> Map<string, RuntimeCoverageBaseline>)
     (ctx: PluginCtx<TestPruneMsg>)
@@ -953,7 +959,7 @@ let internal fileBaselineIn
                 repoRoot
                 (projectsOfIn repoRoot ctx.ProjectGraph)
                 (fun () -> currentOutcomeKeys ctx.ProjectGraph)
-                (fun () -> currentContentInputs ctx.ProjectGraph)
+                (fun () -> currentProjectInputs ctx.ProjectGraph)
                 fileKeys
                 runtimeCoverage
                 producer

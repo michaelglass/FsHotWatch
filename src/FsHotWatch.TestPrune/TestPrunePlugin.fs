@@ -649,7 +649,7 @@ let internal createWithShadow
                 evidence
                 repoRoot
                 (currentOutcomeKeyResultsIn evidence repoRoot testConfigs)
-                (currentContentInputsIn evidence repoRoot testConfigs)
+                (currentProjectInputsIn evidence repoRoot testConfigs)
                 db.GetFileKeys
                 db.GetCompleteRuntimeCoverage
           IndexInputs =

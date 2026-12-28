@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `TestEvidenceKey.digestEntries` and `TestEvidenceKey.DeclaredLabel` are public, so that a record of a project's
+  declared reads can be checked against the `declared` label of its key (FSHW-213).
+
 ## 0.10.0-alpha.139 - 2026-12-27
 
 - fix: a scan starts no type check while the build runs. It waited 10 minutes at most and could miss a build that had
