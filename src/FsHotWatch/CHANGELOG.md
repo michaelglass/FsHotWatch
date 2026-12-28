@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: a file saved while a scan and a build run is checked once, after the build. Its change batch checked it and its
+  dependents beside the build, which then replaced the outputs they had read, and the scan checked them again. The batch
+  now announces the edit at once and leaves the files to the scan (FSHW-209).
+
 ## 0.10.0-alpha.139 - 2026-12-27
 
 - fix: a scan starts no type check while the build runs. It waited 10 minutes at most and could miss a build that had

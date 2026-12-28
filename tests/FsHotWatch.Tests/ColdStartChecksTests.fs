@@ -314,3 +314,181 @@ let ``files saved while a cold scan runs restart only the checks that read them,
         // The scan reached App only now. Its question about Use.fs was answered already.
         test <@ counts cold.Asked = [ "Extra.fs", 2; "One.fs", 1; "Other.fs", 1; "Two.fs", 2; "Use.fs", 1 ] @>
         test <@ cold.Daemon.Pipeline.PendingRecordCount = 0 @>)
+
+/// A build plugin whose every run waits for `Release run`, by its number from 1, then writes
+/// Lib.dll with that number. `Runs` counts the runs that began.
+type private HeldBuilds(libDll: string) =
+    let releases = ConcurrentDictionary<int, TaskCompletionSource>()
+    let runs = ref 0
+
+    let releaseOf run =
+        releases.GetOrAdd(run, fun _ -> signal ())
+
+    member _.Runs = Threading.Volatile.Read &runs.contents
+
+    member _.Release(run: int) =
+        (releaseOf run).TrySetResult() |> ignore
+
+    /// Release every run up to one no test reaches, so a failed test still ends.
+    member this.ReleaseAll() =
+        for run in 1..20 do
+            this.Release run
+
+    member _.Handler: PluginHandler<unit, unit> =
+        { Name = PluginName.create "build"
+          Init = ()
+          Update =
+            fun _ state event ->
+                async {
+                    match event with
+                    | FileChanged(SourceChanged _) ->
+                        let run = Threading.Interlocked.Increment &runs.contents
+                        do! Async.AwaitTask (releaseOf run).Task
+                        Directory.CreateDirectory(Path.GetDirectoryName libDll) |> ignore
+                        File.WriteAllText(libDll, $"built %d{run}")
+                        // Older than the sources, so the compiler reads those and not these bytes.
+                        File.SetLastWriteTimeUtc(libDll, DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+                    | _ -> ()
+
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.ofList [ SubscribeFileChanged ]
+          CacheKey = None
+          PrepareCommit = None
+          Teardown = None }
+
+/// What a plugin of the session is told, in order.
+type private Told() =
+    let edits = ConcurrentQueue<string list>()
+    let seals = ConcurrentQueue<BatchChecked>()
+    let published = ConcurrentQueue<string * string>()
+
+    /// The files of each `SourceChanged` event, by name.
+    member _.Edits = List.ofSeq edits
+    member _.Seals = List.ofSeq seals
+    /// Each `FileChecked`: the file's name and the source it answers for.
+    member _.Published = List.ofSeq published
+
+    member _.Handler: PluginHandler<unit, unit> =
+        { Name = PluginName.create "told"
+          Init = ()
+          Update =
+            fun _ state event ->
+                async {
+                    match event with
+                    | FileChanged(SourceChanged files) -> edits.Enqueue(files |> List.map Path.GetFileName)
+                    | FileChecked result ->
+                        published.Enqueue(Path.GetFileName(AbsFilePath.value result.File), result.Source)
+                    | BatchChecked batch -> seals.Enqueue batch
+                    | _ -> ()
+
+                    return state
+                }
+          Commands = []
+          Subscriptions = Set.ofList [ SubscribeFileChanged; SubscribeFileChecked; SubscribeBatchChecked ]
+          CacheKey = None
+          PrepareCommit = None
+          Teardown = None }
+
+let private editSeals (told: Told) =
+    told.Seals |> List.filter (fun seal -> seal.Trigger <> BootScan)
+
+/// Save Two.fs, and wait until the session was told of it and the edit's batch has ended.
+let private saveTwo (cold: Cold) (told: Told) (text: string) =
+    let before = told.Edits.Length
+    cold.Save cold.Two text
+    waitUntil (fun () -> told.Edits.Length > before) 60000
+    waitUntil (fun () -> not (List.contains "changes" (cold.Daemon.Host.BusyPluginNames()))) 60000
+    test <@ List.contains "Two.fs" (List.last told.Edits) @>
+
+[<Fact(Timeout = 180000)>]
+let ``files saved twice beside a cold scan and a running build are announced at once and each checked once, after the build``
+    ()
+    =
+    withCold "cold-start-saves-build" (fun cold ->
+        let builds, told = HeldBuilds cold.LibDll, Told()
+        cold.Daemon.RegisterHandler builds.Handler
+        cold.Daemon.RegisterHandler told.Handler
+        let scan = Async.StartAsTask(cold.Daemon.ScanAll())
+        let last = "module Two\nlet two () : string = string (One.one ())\n"
+
+        try
+            waitUntil (fun () -> builds.Runs = 1) 60000
+            saveTwo cold told "module Two\nlet two () : int = One.one () + 2\n"
+            saveTwo cold told last
+            // Both batches have ended, the build has not, and nobody asked the compiler.
+            test <@ builds.Runs = 1 @>
+            test <@ cold.Asked.IsEmpty @>
+        finally
+            builds.ReleaseAll()
+
+        scan.Wait()
+        waitUntil (fun () -> not cold.Daemon.Host.WorkSnapshot.IsBusy) 60000
+        test <@ counts cold.Asked = [ "Extra.fs", 1; "One.fs", 1; "Other.fs", 1; "Two.fs", 1; "Use.fs", 1 ] @>
+        test <@ told.Published |> List.filter (fst >> (=) "Two.fs") = [ "Two.fs", last ] @>
+        test <@ cold.Daemon.Pipeline.PendingRecordCount = 0 @>
+
+        // The edits keep a seal of their own, before the scan's.
+        test
+            <@ told.Seals |> List.map (fun seal -> seal.Trigger = BootScan, seal.Files.Length) = [ false, 3; true, 5 ] @>)
+
+[<Fact(Timeout = 180000)>]
+let ``a file saved after the scan checked it is checked again once, after the build the save set off`` () =
+    withCold "cold-start-save-later" (fun cold ->
+        let builds, told = HeldBuilds cold.LibDll, Told()
+        cold.Daemon.RegisterHandler builds.Handler
+        cold.Daemon.RegisterHandler told.Handler
+        let releaseOne = signal ()
+        // One.fs is held, so App waits for Lib and the scan is still under way at the save.
+        cold.Hold["One.fs"] <- releaseOne.Task
+        builds.Release 1
+        let scan = Async.StartAsTask(cold.Daemon.ScanAll())
+        let last = "module Two\nlet two () : string = string (One.one ())\n"
+
+        try
+            waitUntil (fun () -> told.Published.Length = 3) 60000
+            saveTwo cold told last
+            waitUntil (fun () -> builds.Runs = 2) 60000
+            releaseOne.SetResult()
+            waitUntil (fun () -> told.Published.Length = 4) 60000
+            // The scan went on to App, whose check waits for the save's build as the batch's would.
+            test <@ counts cold.Asked = [ "Extra.fs", 1; "One.fs", 1; "Other.fs", 1; "Two.fs", 1 ] @>
+        finally
+            releaseOne.TrySetResult() |> ignore
+            builds.ReleaseAll()
+
+        scan.Wait()
+        waitUntil (fun () -> not cold.Daemon.Host.WorkSnapshot.IsBusy) 60000
+        let asked = counts cold.Asked
+        // Use.fs is checked with the scan's other files, and its answer then holds.
+        test <@ asked = [ "Extra.fs", 2; "One.fs", 1; "Other.fs", 1; "Two.fs", 2; "Use.fs", 1 ] @>
+        test <@ told.Published |> List.filter (fst >> (=) "Two.fs") |> List.last = ("Two.fs", last) @>
+
+        // The scan's own figures count each file once.
+        let sample =
+            ScanMetrics.readSeries (ScanMetrics.recordPath cold.Daemon.RepoRoot)
+            |> List.last
+
+        test <@ (sample.FilesChecked, sample.FilesUnchecked) = (5, 0) @>)
+
+[<Fact(Timeout = 180000)>]
+let ``a file left to a scan that fails is checked by a change batch`` () =
+    withCold "cold-start-scan-fails" (fun cold ->
+        let builds, told = HeldBuilds cold.LibDll, Told()
+        cold.Daemon.RegisterHandler builds.Handler
+        cold.Daemon.RegisterHandler told.Handler
+        cold.Daemon.HoldScanPublications(fun _ -> failwith "the scan fails here")
+        let scan = Async.StartAsTask(cold.Daemon.ScanAll())
+        let last = "module Two\nlet two () : int = One.one () + 2\n"
+
+        try
+            waitUntil (fun () -> builds.Runs = 1) 60000
+            saveTwo cold told last
+            test <@ cold.Asked.IsEmpty @>
+        finally
+            builds.ReleaseAll()
+
+        raises<exn> <@ scan.Wait() @>
+        waitUntil (fun () -> not (List.isEmpty (editSeals told))) 60000
+        test <@ told.Published |> List.filter (fst >> (=) "Two.fs") = [ "Two.fs", last ] @>)

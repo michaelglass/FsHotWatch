@@ -93,6 +93,10 @@ type Tracker() =
     /// new/deleted files.
     member _.HasContentChanged(path: string) = evaluate fileHashes path
 
+    /// Forget the content `HasContentChanged` last admitted for `path`, so the same bytes are
+    /// admitted once more: the cohort that admitted them was never checked.
+    member internal _.Forget(path: string) : unit = fileHashes.TryRemove path |> ignore
+
     /// Record `path`'s current content as already seen, WITHOUT reporting a verdict.
     ///
     /// `HasContentChanged` answers "changed" for a path it has never seen, which is the

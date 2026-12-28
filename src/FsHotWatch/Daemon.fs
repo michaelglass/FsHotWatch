@@ -1947,6 +1947,8 @@ type internal BatchContext =
         /// until `RunWith` reads the lifecycle file as it starts serving: a daemon that is
         /// scanned but never served is a one-shot run.
         StartCause: DaemonLifecycle.StartCause ref
+        /// Where a change batch leaves its files while a scan beside a build is under way.
+        Intake: ScanIntake.Intake
     }
 
 /// One cohort of watcher changes, and the `fshw format` requests flushed with it.
@@ -2024,11 +2026,11 @@ let renderFormatAll (offered: string list) (run: PluginHost.PreprocessorsRun) : 
 /// How many paths a log line names before it summarizes the rest.
 let private namedPathLimit = 10
 
-/// The line a change batch writes before it checks: how many files it will check and the
+/// What a change batch says of its files: how many are to be checked and the
 /// changed files that caused it (the rest are dependents), repository-relative, the first
 /// `namedPathLimit` by name. Info level, because a batch that re-checks a thousand files
 /// is the question the log has to answer, and at debug it answered nothing.
-let internal checkingAfterChangeLine (repoRoot: string) (triggers: string list) (total: int) : string =
+let private changedFilesClause (repoRoot: string) (triggers: string list) (total: int) : string =
     let rel (path: string) =
         Path.GetRelativePath(repoRoot, path).Replace('\\', '/')
 
@@ -2041,7 +2043,15 @@ let internal checkingAfterChangeLine (repoRoot: string) (triggers: string list) 
         else
             ""
 
-    $"Checking %d{total} files after change — %d{triggers.Length} changed [%s{named}%s{more}], %d{max 0 (total - triggers.Length)} dependent"
+    $"%d{total} files after change — %d{triggers.Length} changed [%s{named}%s{more}], %d{max 0 (total - triggers.Length)} dependent"
+
+/// The line a change batch writes before it checks.
+let internal checkingAfterChangeLine (repoRoot: string) (triggers: string list) (total: int) : string =
+    $"Checking %s{changedFilesClause repoRoot triggers total}"
+
+/// The line a change batch writes when it checks nothing itself (`ScanIntake`).
+let internal leftToScanLine (repoRoot: string) (triggers: string list) (total: int) : string =
+    $"Leaving to the scan under way: %s{changedFilesClause repoRoot triggers total}"
 
 /// The line naming the project inputs whose content changed, repository-relative, or
 /// `None` when none did. An `obj/project.assets.json` is a restore's write (package
@@ -2078,6 +2088,27 @@ let internal laterFilesInOwnProjects
                       |> List.filter (not << PathFilter.isGeneratedFor (AbsProjectPath.value project))
               | [] -> () ]
     |> List.distinct
+
+/// The files a change to `changed` can reach: the later files of their own projects, and
+/// every file of the projects downstream of `ownProjects`.
+let private reachedFiles
+    (graph: ProjectGraph.ProjectGraph)
+    (changed: AbsFilePath list)
+    (ownProjects: AbsProjectPath list)
+    : AbsFilePath list =
+    let later =
+        laterFilesInOwnProjects (graph.GetSourceFiles >> List.map AbsFilePath.value) graph.GetProjectsForFile changed
+        |> List.map AbsFilePath.create
+
+    // A project is its own first transitive dependent; its later files are above.
+    // A changed project downstream of another changed one is reached in full.
+    let downstream =
+        ownProjects
+        |> List.collect (fun p -> graph.GetTransitiveDependents(p) |> List.filter ((<>) p))
+        |> List.distinct
+        |> List.collect graph.GetSourceFiles
+
+    later @ downstream |> List.distinct
 
 /// What one tier's bounded check/retry loop settled on (`runDependentChecks`).
 ///
@@ -2387,6 +2418,33 @@ let internal runDependentChecks
             else
                 return ScanCheckOutcome.BudgetExhausted(List.ofSeq unchecked, extraRounds, maxRetries)
     }
+
+/// The seal of change cohort `changes`, whose files' answers are all published. Called where
+/// the cohort's model is known to be current.
+let private emitChangeSeal
+    (ctx: BatchContext)
+    (modelGeneration: int64 option)
+    (seenAt: DateTime)
+    (startedAt: DateTime)
+    (changes: FileChangeKind list)
+    (retained: RetainedResults option)
+    (files: AbsFilePath list)
+    =
+    let nextGen =
+        System.Threading.Interlocked.Increment(&ctx.InSessionBatchGen.contents)
+
+    let completedAt = System.DateTime.UtcNow
+
+    ctx.Host.EmitBatchChecked
+        { Trigger = InSessionBatch changes
+          Files = files
+          Generation = nextGen
+          ModelGeneration = modelGeneration
+          Retained = retained
+          StartedAt = startedAt
+          CompletedAt = completedAt }
+
+    Logging.info "check" (settledLine nextGen (completedAt - seenAt) files.Length)
 
 /// Process a batch of debounced file changes: filter, re-discover projects if needed,
 /// run preprocessors, emit events, and check files. Raises `ModelSupersededException`
@@ -2719,21 +2777,14 @@ let private processBatchAttempt
 
         let seal () =
             publishCurrent (fun () ->
-                let nextGen =
-                    System.Threading.Interlocked.Increment(&ctx.InSessionBatchGen.contents)
-
-                let completedAt = System.DateTime.UtcNow
-
-                ctx.Host.EmitBatchChecked
-                    { Trigger = InSessionBatch changes
-                      Files = dispatchedFiles |> List.ofSeq
-                      Generation = nextGen
-                      ModelGeneration = modelGenerationOf batchModel
-                      Retained = retained
-                      StartedAt = batchStartedAt
-                      CompletedAt = completedAt }
-
-                Logging.info "check" (settledLine nextGen (completedAt - seenAt) dispatchedFiles.Count))
+                emitChangeSeal
+                    ctx
+                    (modelGenerationOf batchModel)
+                    seenAt
+                    batchStartedAt
+                    changes
+                    retained
+                    (List.ofSeq dispatchedFiles))
 
         if not allSourceFiles.IsEmpty then
             let modifiedByPreprocessors =
@@ -2753,244 +2804,263 @@ let private processBatchAttempt
 
             let absSourceFiles = allSourceFiles |> List.map AbsFilePath.create
 
-            // What each changed file declared before this batch: the cascade below reaches
-            // past a changed file only when its check declares something else. Read before
-            // any check, from a record of its earlier bytes only (`PriorDeclaration`).
-            let declaredBefore =
-                [ for file in absSourceFiles do
-                      for project in ctx.Graph.GetProjectsForFile file do
-                          (file, project), ctx.Pipeline.PriorDeclaration(file, AbsProjectPath.value project) ]
+            // Beside a scan and a build the batch checks nothing: the build this edit sets off
+            // would make its checks void. The scan checks these files once the build is done
+            // (`ScanIntake`). What the changed files now declare is not known before a check,
+            // so every file they can reach is announced and left.
+            let leaveToScan () =
+                let edit: ScanIntake.LeftEdit =
+                    { Changes = changes
+                      Changed = Set.ofList absSourceFiles
+                      Dependents =
+                        absSourceFiles
+                        |> List.collect ctx.Graph.GetProjectsForFile
+                        |> List.distinct
+                        |> reachedFiles ctx.Graph absSourceFiles
+                        |> Set.ofList
+                      SeenAt = seenAt
+                      LeftAt = batchStartedAt }
 
-            let tiers = ctx.Graph.GetParallelTiers()
-            let mutable checkedFiles = Set.empty
-            // One deps-gate decision per project per batch, whichever cohort reaches it first.
-            let gated = System.Collections.Generic.Dictionary<string, bool>()
+                let files = edit.Files |> Set.toList |> List.map AbsFilePath.value
 
-            // A failed preflight restore keeps its failure as the project's answer.
-            let depsGate =
-                ctx.DepsGate |> Option.map (DepsFreshness.withPreflight batchPreflight)
+                let left =
+                    publishCurrent (fun () ->
+                        ctx.Intake.TryLeave(
+                            fst batchModel,
+                            edit,
+                            fun () -> ctx.Host.EmitFileChanged(SourceChanged files)
+                        ))
 
-            let depsAllow projPath =
-                match gated.TryGetValue projPath with
-                | true, allowed -> allowed
-                | false, _ ->
-                    let allowed = applyDepsGate depsGate ctx.Host projPath
-                    gated[projPath] <- allowed
-                    allowed
+                if left then
+                    Logging.info "daemon" (leftToScanLine ctx.RepoRoot allSourceFiles files.Length)
 
-            // Each project's tier, so a project waits only for references in an earlier
-            // tier (ADR-056). A reference cycle shares one final tier, so no edge runs inside it.
-            let tierOf =
-                tiers
-                |> List.mapi (fun index tier -> tier |> List.map (fun proj -> proj, index))
-                |> List.concat
-                |> Map.ofList
+                left
 
-            // Check `cohort`, each project once the projects it references have been checked
-            // (ADR-056). With no `publish`, return the results unpublished. With one, publish
-            // each result as its own check returns and return none (ADR-055): a result waiting
-            // for a place among the live results holds back the projects still to start, and
-            // nothing is kept until the cohort ends.
-            let checkCohort (cohort: Set<AbsFilePath>) (publish: (FileCheckResult -> Async<unit>) option) =
-                async {
-                    let kept = System.Collections.Concurrent.ConcurrentQueue<FileCheckResult>()
+            if leaveToScan () then
+                batchPhase.Complete(Some "change batch: left to the scan under way")
+                return newSuppressed
+            else
+                // What each changed file declared before this batch: the cascade below reaches
+                // past a changed file only when its check declares something else. Read before
+                // any check, from a record of its earlier bytes only (`PriorDeclaration`).
+                let declaredBefore =
+                    [ for file in absSourceFiles do
+                          for project in ctx.Graph.GetProjectsForFile file do
+                              (file, project), ctx.Pipeline.PriorDeclaration(file, AbsProjectPath.value project) ]
 
-                    let options =
-                        System.Collections.Generic.Dictionary<AbsProjectPath, FSharpProjectOptions option>()
+                let tiers = ctx.Graph.GetParallelTiers()
+                let mutable checkedFiles = Set.empty
+                // One deps-gate decision per project per batch, whichever cohort reaches it first.
+                let gated = System.Collections.Generic.Dictionary<string, bool>()
 
-                    let work =
-                        [ for tier in tiers do
-                              for proj in tier do
-                                  let projPath = AbsProjectPath.value proj
+                // A failed preflight restore keeps its failure as the project's answer.
+                let depsGate =
+                    ctx.DepsGate |> Option.map (DepsFreshness.withPreflight batchPreflight)
 
-                                  let projFiles = ctx.Graph.GetSourceFiles(proj) |> List.filter cohort.Contains
+                let depsAllow projPath =
+                    match gated.TryGetValue projPath with
+                    | true, allowed -> allowed
+                    | false, _ ->
+                        let allowed = applyDepsGate depsGate ctx.Host projPath
+                        gated[projPath] <- allowed
+                        allowed
 
-                                  checkedFiles <- Set.union checkedFiles (Set.ofList projFiles)
+                // Each project's tier, so a project waits only for references in an earlier
+                // tier (ADR-056). A reference cycle shares one final tier, so no edge runs inside it.
+                let tierOf =
+                    tiers
+                    |> List.mapi (fun index tier -> tier |> List.map (fun proj -> proj, index))
+                    |> List.concat
+                    |> Map.ofList
 
-                                  let after =
-                                      ctx.Graph.GetReferences proj
-                                      |> List.filter (fun reference ->
-                                          match Map.tryFind reference tierOf with
-                                          | Some tier -> tier < tierOf[proj]
-                                          | None -> false)
+                // Check `cohort`, each project once the projects it references have been checked
+                // (ADR-056). With no `publish`, return the results unpublished. With one, publish
+                // each result as its own check returns and return none (ADR-055): a result waiting
+                // for a place among the live results holds back the projects still to start, and
+                // nothing is kept until the cohort ends.
+                let checkCohort (cohort: Set<AbsFilePath>) (publish: (FileCheckResult -> Async<unit>) option) =
+                    async {
+                        let kept = System.Collections.Concurrent.ConcurrentQueue<FileCheckResult>()
 
-                                  // Deps-freshness gate — see `applyDepsGate`.
-                                  let files =
-                                      if not projFiles.IsEmpty && depsAllow projPath then
-                                          options[proj] <- ctx.Pipeline.GetProjectOptions(projPath)
-                                          projFiles
-                                      else
-                                          []
+                        let options =
+                            System.Collections.Generic.Dictionary<AbsProjectPath, FSharpProjectOptions option>()
 
-                                  { Key = proj
-                                    After = after
-                                    Files = files } ]
+                        let work =
+                            [ for tier in tiers do
+                                  for proj in tier do
+                                      let projPath = AbsProjectPath.value proj
 
-                    let check (proj: AbsProjectPath) (file: AbsFilePath) =
-                        match options[proj] with
-                        | Some projectOptions ->
-                            ctx.Pipeline.CheckFileWithOptions(file, projectOptions, ctx.DaemonCt.Value)
-                        | None -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value)
+                                      let projFiles = ctx.Graph.GetSourceFiles(proj) |> List.filter cohort.Contains
 
-                    let emit =
-                        match publish with
-                        | Some publish -> publish
-                        | None -> fun result -> async { kept.Enqueue result }
+                                      checkedFiles <- Set.union checkedFiles (Set.ofList projFiles)
 
-                    // A batch never retries a check that returned nothing (see `emitResults`).
-                    let! _ =
-                        runDependentChecks 0 ctx.Pipeline.CheckConcurrencyBound check emit work
+                                      let after =
+                                          ctx.Graph.GetReferences proj
+                                          |> List.filter (fun reference ->
+                                              match Map.tryFind reference tierOf with
+                                              | Some tier -> tier < tierOf[proj]
+                                              | None -> false)
+
+                                      // Deps-freshness gate — see `applyDepsGate`.
+                                      let files =
+                                          if not projFiles.IsEmpty && depsAllow projPath then
+                                              options[proj] <- ctx.Pipeline.GetProjectOptions(projPath)
+                                              projFiles
+                                          else
+                                              []
+
+                                      { Key = proj
+                                        After = after
+                                        Files = files } ]
+
+                        let check (proj: AbsProjectPath) (file: AbsFilePath) =
+                            match options[proj] with
+                            | Some projectOptions ->
+                                ctx.Pipeline.CheckFileWithOptions(file, projectOptions, ctx.DaemonCt.Value)
+                            | None -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value)
+
+                        let emit =
+                            match publish with
+                            | Some publish -> publish
+                            | None -> fun result -> async { kept.Enqueue result }
+
+                        // A batch never retries a check that returned nothing (see `emitResults`).
+                        let! _ =
+                            runDependentChecks 0 ctx.Pipeline.CheckConcurrencyBound check emit work
+                            |> CheckCaller.within "change batch"
+
+                        return List.ofSeq kept
+                    }
+
+                // The changed files first: their checks record what each now declares.
+                let changedSet = Set.ofList absSourceFiles
+                let! changedResults = checkCohort changedSet None
+
+                // A changed file whose declarations moved — or whose check did not finish, or
+                // that declares no signature of its own, or whose earlier declarations no record
+                // names — reaches every later file of its projects and every project downstream.
+                // One whose declarations did not move reaches nothing: no later file can
+                // type-check differently against it. A batch that changed a project or the
+                // solution can move a dependent's options with no declaration moving, so there
+                // every changed file reaches as before.
+                let structural = not projFilesChanged.IsEmpty || hasSolution
+
+                let moved =
+                    declaredBefore
+                    |> List.filter (fun ((file, project), before) ->
+                        match before with
+                        | PriorDeclaration.Unknown -> true
+                        | PriorDeclaration.Declared signature ->
+                            let after = ctx.Pipeline.SettledSignature(file, AbsProjectPath.value project)
+                            structural || after <> Some signature)
+                    |> List.map fst
+
+                let movedFiles = moved |> List.map fst |> List.distinct
+                let movedProjects = moved |> List.map snd |> List.distinct
+
+                // The changed files were checked above.
+                let cascade =
+                    reachedFiles ctx.Graph movedFiles movedProjects
+                    |> List.filter (not << changedSet.Contains)
+
+                let allFilesToCheck = absSourceFiles @ cascade |> List.distinct
+
+                publishCurrent (fun () ->
+                    ctx.Host.EmitFileChanged(SourceChanged(allFilesToCheck |> List.map AbsFilePath.value)))
+
+                Logging.info "daemon" (checkingAfterChangeLine ctx.RepoRoot allSourceFiles allFilesToCheck.Length)
+                let filesToCheckSet = allFilesToCheck |> Set.ofList
+
+                // A file this cohort checks is not carried, even if its check never completes:
+                // its standing result may describe content or dependencies this cohort changed.
+                retained <-
+                    retained
+                    |> Option.map (fun carried ->
+                        { carried with
+                            Files = Set.difference carried.Files filesToCheckSet })
+
+                // Each result waits for a place among the live results (ADR-054) outside the
+                // publication lock, so a batch whose plugins have fallen behind waits for them.
+                // A replayed result holds no FCS objects and takes no place (`HoldFor`).
+                let emitResults (results: FileCheckResult option array) =
+                    async {
+                        for result in results do
+                            match result with
+                            | Some checkResult ->
+                                Logging.debug
+                                    "daemon"
+                                    $"EmitFileChecked: %s{Path.GetFileName(AbsFilePath.value checkResult.File)}"
+
+                                do!
+                                    ctx.Host.LiveResults.HoldFor(
+                                        checkResult,
+                                        fun place ->
+                                            publishCurrent (fun () ->
+                                                let checkResult =
+                                                    { checkResult with
+                                                        ModelGeneration = modelGenerationOf batchModel }
+
+                                                dispatchedFiles.Add(checkResult.File)
+                                                // ADR-047: what a scan that captured an earlier epoch is judged against.
+                                                ctx.Snapshots.RecordPublished(
+                                                    AbsFilePath.value checkResult.File,
+                                                    ContentHash.ofText checkResult.Source,
+                                                    checkResult.Upstream
+                                                )
+
+                                                ctx.Host.EmitFileChecked(checkResult, place)
+                                                reportFcsDiagnostics ctx.FcsSuppressedCodes ctx.Host checkResult)
+                                    )
+                            // Unlike the cold scan (see `runDependentChecks`), the batch
+                            // path does NOT retry a cancelled (`None`) check. Batch
+                            // cancellations are self-healing: `CancelPreviousCheck` only
+                            // cancels an in-flight check when a NEWER event's check of the
+                            // same file supersedes it, so that newer check (or the next
+                            // debounced batch) covers the file. The cold scan has no such
+                            // later event, which is why the retry lives there, not here.
+                            | None -> ()
+                    }
+
+                do! emitResults [| for result in changedResults -> Some result |]
+
+                if not cascade.IsEmpty then
+                    // A new generation, so the cascade is keyed by the signatures just recorded.
+                    ctx.Pipeline.BeginGeneration()
+                    // Published as each check returns (ADR-055), so concurrently: every write in
+                    // `emitResults` is inside `publishCurrent`.
+                    do!
+                        checkCohort (Set.ofList cascade) (Some(fun result -> emitResults [| Some result |]))
+                        |> Async.Ignore
+
+                // Check files not belonging to any project (e.g. standalone .fsx files)
+                let uncovered = Set.difference filesToCheckSet checkedFiles |> Set.toList
+
+                if not uncovered.IsEmpty then
+                    let! results =
+                        uncovered
+                        |> List.map (fun file -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value))
+                        |> WorkScheduler.parallelWithin ctx.Pipeline.CheckConcurrencyBound
                         |> CheckCaller.within "change batch"
 
-                    return List.ofSeq kept
-                }
+                    do! emitResults results
 
-            // The changed files first: their checks record what each now declares.
-            let changedSet = Set.ofList absSourceFiles
-            let! changedResults = checkCohort changedSet None
+                // Empty cohorts (every file filtered as content-unchanged or no
+                // results from the pipeline) skip the emit — there's nothing to
+                // "flush and decide" against — unless the batch REPLACED the model
+                // (AUTOMATION-1393). The replacement retired the previous seal, and the
+                // new model is owed one even when none of its checks completed: a daemon
+                // that runs tests grades its test evidence through the seal, and with no
+                // seal it graded the run ungated, so a file no analysis covered refused
+                // nothing. Sealed, every such file is a refusal that names it.
+                if dispatchedFiles.Count > 0 then
+                    ctx.Pipeline.SettleApiIndex()
+                    persistCheckRecords ctx.Pipeline
+                    seal ()
+                elif modelGenerationOf batchModel <> modelGenerationOf initialModel then
+                    seal ()
 
-            // A changed file whose declarations moved — or whose check did not finish, or
-            // that declares no signature of its own, or whose earlier declarations no record
-            // names — reaches every later file of its projects and every project downstream.
-            // One whose declarations did not move reaches nothing: no later file can
-            // type-check differently against it. A batch that changed a project or the
-            // solution can move a dependent's options with no declaration moving, so there
-            // every changed file reaches as before.
-            let structural = not projFilesChanged.IsEmpty || hasSolution
-
-            let moved =
-                declaredBefore
-                |> List.filter (fun ((file, project), before) ->
-                    match before with
-                    | PriorDeclaration.Unknown -> true
-                    | PriorDeclaration.Declared signature ->
-                        let after = ctx.Pipeline.SettledSignature(file, AbsProjectPath.value project)
-                        structural || after <> Some signature)
-                |> List.map fst
-
-            let movedFiles = moved |> List.map fst |> List.distinct
-            let movedProjects = moved |> List.map snd |> List.distinct
-
-            let laterFiles =
-                laterFilesInOwnProjects
-                    (ctx.Graph.GetSourceFiles >> List.map AbsFilePath.value)
-                    ctx.Graph.GetProjectsForFile
-                    movedFiles
-
-            // A project is its own first transitive dependent; its later files are above.
-            // A moved project downstream of another moved one is re-checked in full.
-            let dependentProjectFiles =
-                movedProjects
-                |> List.collect (fun p -> ctx.Graph.GetTransitiveDependents(p) |> List.filter ((<>) p))
-                |> List.distinct
-                |> List.collect (fun proj -> ctx.Graph.GetSourceFiles(proj))
-                |> List.map AbsFilePath.value
-
-            // The changed files were checked above.
-            let cascade =
-                (laterFiles @ dependentProjectFiles)
-                |> List.map AbsFilePath.create
-                |> List.filter (not << changedSet.Contains)
-                |> List.distinct
-
-            let allFilesToCheck = absSourceFiles @ cascade |> List.distinct
-
-            publishCurrent (fun () ->
-                ctx.Host.EmitFileChanged(SourceChanged(allFilesToCheck |> List.map AbsFilePath.value)))
-
-            Logging.info "daemon" (checkingAfterChangeLine ctx.RepoRoot allSourceFiles allFilesToCheck.Length)
-            let filesToCheckSet = allFilesToCheck |> Set.ofList
-
-            // A file this cohort checks is not carried, even if its check never completes:
-            // its standing result may describe content or dependencies this cohort changed.
-            retained <-
-                retained
-                |> Option.map (fun carried ->
-                    { carried with
-                        Files = Set.difference carried.Files filesToCheckSet })
-
-            // Each result waits for a place among the live results (ADR-054) outside the
-            // publication lock, so a batch whose plugins have fallen behind waits for them.
-            // A replayed result holds no FCS objects and takes no place (`HoldFor`).
-            let emitResults (results: FileCheckResult option array) =
-                async {
-                    for result in results do
-                        match result with
-                        | Some checkResult ->
-                            Logging.debug
-                                "daemon"
-                                $"EmitFileChecked: %s{Path.GetFileName(AbsFilePath.value checkResult.File)}"
-
-                            do!
-                                ctx.Host.LiveResults.HoldFor(
-                                    checkResult,
-                                    fun place ->
-                                        publishCurrent (fun () ->
-                                            let checkResult =
-                                                { checkResult with
-                                                    ModelGeneration = modelGenerationOf batchModel }
-
-                                            dispatchedFiles.Add(checkResult.File)
-                                            // ADR-047: what a scan that captured an earlier epoch is judged against.
-                                            ctx.Snapshots.RecordPublished(
-                                                AbsFilePath.value checkResult.File,
-                                                ContentHash.ofText checkResult.Source,
-                                                checkResult.Upstream
-                                            )
-
-                                            ctx.Host.EmitFileChecked(checkResult, place)
-                                            reportFcsDiagnostics ctx.FcsSuppressedCodes ctx.Host checkResult)
-                                )
-                        // Unlike the cold scan (see `runDependentChecks`), the batch
-                        // path does NOT retry a cancelled (`None`) check. Batch
-                        // cancellations are self-healing: `CancelPreviousCheck` only
-                        // cancels an in-flight check when a NEWER event's check of the
-                        // same file supersedes it, so that newer check (or the next
-                        // debounced batch) covers the file. The cold scan has no such
-                        // later event, which is why the retry lives there, not here.
-                        | None -> ()
-                }
-
-            do! emitResults [| for result in changedResults -> Some result |]
-
-            if not cascade.IsEmpty then
-                // A new generation, so the cascade is keyed by the signatures just recorded.
-                ctx.Pipeline.BeginGeneration()
-                // Published as each check returns (ADR-055), so concurrently: every write in
-                // `emitResults` is inside `publishCurrent`.
-                do!
-                    checkCohort (Set.ofList cascade) (Some(fun result -> emitResults [| Some result |]))
-                    |> Async.Ignore
-
-            // Check files not belonging to any project (e.g. standalone .fsx files)
-            let uncovered = Set.difference filesToCheckSet checkedFiles |> Set.toList
-
-            if not uncovered.IsEmpty then
-                let! results =
-                    uncovered
-                    |> List.map (fun file -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value))
-                    |> WorkScheduler.parallelWithin ctx.Pipeline.CheckConcurrencyBound
-                    |> CheckCaller.within "change batch"
-
-                do! emitResults results
-
-            // Empty cohorts (every file filtered as content-unchanged or no
-            // results from the pipeline) skip the emit — there's nothing to
-            // "flush and decide" against — unless the batch REPLACED the model
-            // (AUTOMATION-1393). The replacement retired the previous seal, and the
-            // new model is owed one even when none of its checks completed: a daemon
-            // that runs tests grades its test evidence through the seal, and with no
-            // seal it graded the run ungated, so a file no analysis covered refused
-            // nothing. Sealed, every such file is a refusal that names it.
-            if dispatchedFiles.Count > 0 then
-                ctx.Pipeline.SettleApiIndex()
-                persistCheckRecords ctx.Pipeline
-                seal ()
-            elif modelGenerationOf batchModel <> modelGenerationOf initialModel then
-                seal ()
-
-            batchPhase.Complete(Some $"change batch: %d{dispatchedFiles.Count} file(s) checked")
-            return newSuppressed
+                batchPhase.Complete(Some $"change batch: %d{dispatchedFiles.Count} file(s) checked")
+                return newSuppressed
         else
             // A batch that REPLACED the model with one that has no checkable files still
             // owes the new model its seal, exactly as the cold scan seals an empty cohort:
@@ -4902,8 +4972,9 @@ let internal isModelKeptChangingDuringScanMessage (message: string) : bool =
 ///
 /// The wait has no bound of its own: a check started because a wait ran out (the scan's did,
 /// after 10 minutes) is void all the same. The build's `timeoutSec` and the scan's own deadline
-/// end it. A change batch does not wait here: beside a test run the saved file would then not be
-/// checked, nor its save reach the build plugin, until that run ended (`HostedCheckSemanticsTests`).
+/// end it. A change batch does not wait here: beside a test run its save would then not reach the
+/// build plugin until that run ended (`HostedCheckSemanticsTests`). It leaves its files to the scan
+/// (`ScanIntake`), or, with no scan under way, checks them at once.
 let private buildAtRest (host: PluginHost) (ct: CancellationToken) : Async<unit> =
     async {
         while host.WorkSnapshot.IsPluginBusy "build" do
@@ -4913,6 +4984,8 @@ let private buildAtRest (host: PluginHost) (ct: CancellationToken) : Async<unit>
 let private performScan
     (ctx: BatchContext)
     (scanLeases: ScanActivity.ScanLeases)
+    // Has a change batch check these files, whose content an earlier batch already admitted.
+    (giveBack: Set<AbsFilePath> -> unit)
     // The clients this scan runs for: what it dispatches is held by them.
     (consumers: PluginWorkOwner.ConsumerLeases)
     (state: ScanAgentState)
@@ -5190,7 +5263,13 @@ let private performScan
                         "scan"
                         $"marked %d{datedBack.Length} assembly file(s) the interrupted shutdown may have left incomplete as out of date, so the next build replaces them: %s{Interruption.describe interrupted}")
 
-                publishCurrent (fun () -> host.EmitFileChangedFor(consumers, SourceChanged files))
+                publishCurrent (fun () ->
+                    // Without a build plugin nothing makes a batch's checks void, and an edit is
+                    // answered sooner by its own batch.
+                    if host.RegisteredSubscriptions().ContainsKey "build" then
+                        ctx.Intake.Open(fst capturedModel, files |> List.map AbsFilePath.create |> Set.ofList)
+
+                    host.EmitFileChangedFor(consumers, SourceChanged files))
 
                 // The build this set off rewrites the outputs the checks read (`buildAtRest`).
                 if host.WorkSnapshot.IsPluginBusy "build" then
@@ -5213,9 +5292,10 @@ let private performScan
                     |> Array.Parallel.map (fun path -> path, TreeStamp.readBytesHash path)
                     |> Map.ofArray
 
-                let mutable completed = 0
+                // By file: one an edit reached after its check is checked again.
+                let completed = System.Collections.Generic.HashSet<AbsFilePath>()
+                let dispatched = System.Collections.Generic.HashSet<AbsFilePath>()
 
-                let mutable checkedCount = 0
                 let mutable skippedCount = 0
                 let mutable depsGatedCount = 0
 
@@ -5261,8 +5341,20 @@ let private performScan
                         return! check
                     }
 
-                let published (check: Async<FileCheckResult option>) =
+                let published (file: AbsFilePath) (check: Async<FileCheckResult option>) =
+                    // Asked again after `Starting`: an edit left just before it has already
+                    // given the build work, and would otherwise be checked beside that build.
+                    let rec start () =
+                        async {
+                            do! buildAtRest host ct
+                            ctx.Intake.Starting file
+
+                            if host.WorkSnapshot.IsPluginBusy "build" then
+                                return! start ()
+                        }
+
                     async {
+                        do! start ()
                         let! result = check
                         return result |> Option.map ScanCheck.Published
                     }
@@ -5316,10 +5408,8 @@ let private performScan
                                           | Some options ->
                                               expected.Add((absFile, options.ProjectFileName))
 
-                                              pipeline.CheckFileWithOptions(absFile, options, ct)
-                                              |> afterBuild
-                                              |> published
-                                          | None -> pipeline.CheckFile(absFile, ct) |> afterBuild |> published
+                                              pipeline.CheckFileWithOptions(absFile, options, ct) |> published absFile
+                                          | None -> pipeline.CheckFile(absFile, ct) |> published absFile
 
                                   // A file another project claimed, checked here for this
                                   // project's record only: never published, retried or
@@ -5385,62 +5475,140 @@ let private performScan
                                         checkResult.Upstream
                                     )
                                 then
-                                    checkedCount <- checkedCount + 1
-                                    dispatchedFiles.Add(checkResult.File)
+                                    if dispatched.Add checkResult.File then
+                                        dispatchedFiles.Add(checkResult.File)
+
+                                    ctx.Intake.Answered checkResult.File
                                     checkedSources[AbsFilePath.value checkResult.File] <- sourceHash
                                     host.EmitFileCheckedFor(consumers, checkResult, place)
                                     reportFcsDiagnostics ctx.FcsSuppressedCodes host checkResult
 
-                                completed <- completed + 1
+                                completed.Add checkResult.File |> ignore
 
                                 publish
                                     { scanning with
                                         ScanState =
-                                            scanProgress scanning.ScanState total completed System.DateTime.UtcNow })
+                                            scanProgress
+                                                scanning.ScanState
+                                                total
+                                                completed.Count
+                                                System.DateTime.UtcNow })
                     )
 
-                pipeline.ExpectChecks(List.ofSeq expected)
+                let mutable uncheckedFiles: Set<AbsFilePath> = Set.empty
 
-                let! outcome =
+                let run (work: DependentWork<AbsProjectPath> list) =
                     async {
-                        try
-                            return!
-                                runDependentChecks
-                                    scanRetryBudget
-                                    ctx.Pipeline.CheckConcurrencyBound
-                                    (fun proj f -> thunks[(proj, f)])
-                                    (function
-                                    | ScanCheck.Published result -> emitChecked result
-                                    | ScanCheck.RecordOnly -> async.Return())
-                                    work
-                                |> CheckCaller.withinBulk "scan"
-                        finally
-                            pipeline.EndExpectedChecks()
+                        let files = work |> Seq.collect _.Files |> Set.ofSeq
+
+                        expected
+                        |> Seq.filter (fun (file, _) -> files.Contains file)
+                        |> List.ofSeq
+                        |> pipeline.ExpectChecks
+
+                        let! outcome =
+                            async {
+                                try
+                                    return!
+                                        runDependentChecks
+                                            scanRetryBudget
+                                            ctx.Pipeline.CheckConcurrencyBound
+                                            (fun proj f -> thunks[(proj, f)])
+                                            (function
+                                            | ScanCheck.Published result -> emitChecked result
+                                            | ScanCheck.RecordOnly -> async.Return())
+                                            work
+                                        |> CheckCaller.withinBulk "scan"
+                                finally
+                                    pipeline.EndExpectedChecks()
+                            }
+
+                        let missed =
+                            match outcome with
+                            | ScanCheckOutcome.AllChecked _ -> Set.empty
+                            | ScanCheckOutcome.BudgetExhausted(unchecked, rounds, budget) ->
+                                // Say it once, explicitly, naming the bound
+                                // that was reached. The alternative this replaces was adding
+                                // a number to a total and moving on, which is how repeated
+                                // self-cancellation stayed invisible for a whole gate run.
+                                let named =
+                                    unchecked |> List.truncate 5 |> List.map AbsFilePath.value |> String.concat ", "
+
+                                Logging.warn
+                                    "scan"
+                                    $"Retry budget exhausted after %d{rounds} extra round(s) of %d{budget}: %d{unchecked.Length} file(s) still unchecked (%s{named})"
+
+                                Set.ofList unchecked
+
+                        uncheckedFiles <- Set.union (Set.difference uncheckedFiles files) missed
+                        retryRounds <- retryRounds + ScanCheckOutcome.extraRounds outcome
                     }
 
-                match outcome with
-                | ScanCheckOutcome.AllChecked _ -> ()
-                | ScanCheckOutcome.BudgetExhausted(unchecked, rounds, budget) ->
-                    // Say it once, explicitly, naming the bound
-                    // that was reached. The alternative this replaces was adding
-                    // a number to a total and moving on, which is how repeated
-                    // self-cancellation stayed invisible for a whole gate run.
-                    let named =
-                        unchecked |> List.truncate 5 |> List.map AbsFilePath.value |> String.concat ", "
+                do! run work
 
-                    Logging.warn
-                        "scan"
-                        $"Retry budget exhausted after %d{rounds} extra round(s) of %d{budget}: %d{unchecked.Length} file(s) still unchecked (%s{named})"
+                // The edits change batches left to this scan (`ScanIntake`): a file whose check
+                // had started before the edit is checked again, once the edit's build is done.
+                let rec settleEdits () =
+                    async {
+                        let toCheck = ctx.Intake.TakeToCheck()
 
-                uncheckedCount <- uncheckedCount + ScanCheckOutcome.uncheckedCount outcome
-                retryRounds <- retryRounds + ScanCheckOutcome.extraRounds outcome
+                        if not toCheck.IsEmpty then
+                            Logging.info
+                                "scan"
+                                $"checking %d{toCheck.Count} file(s) again: edited, or reached by an edit, since their check started"
+
+                            do! buildAtRest host ct
+                            pipeline.BeginGeneration()
+
+                            do!
+                                work
+                                |> List.map (fun node ->
+                                    { node with
+                                        Files = node.Files |> List.filter toCheck.Contains })
+                                |> run
+
+                            return! settleEdits ()
+                        else
+                            // Before the edits' seal, as before every seal.
+                            pipeline.SettleApiIndex()
+                            persistCheckRecords pipeline
+
+                            // The close and the edits' seal are one publication, so no batch can
+                            // leave a file in between. The seal is a change cohort's own, before
+                            // the scan's: a subscriber tells an edit from the tree the scan found.
+                            let closing =
+                                publishCurrent (fun () ->
+                                    let closing = ctx.Intake.TryClose()
+
+                                    match closing with
+                                    | ScanIntake.Closing.Closed settled when not settled.Answered.IsEmpty ->
+                                        emitChangeSeal
+                                            ctx
+                                            modelGeneration
+                                            (settled.Edits |> List.map _.SeenAt |> List.min)
+                                            (settled.Edits |> List.map _.LeftAt |> List.min)
+                                            (settled.Edits |> List.collect _.Changes)
+                                            None
+                                            (Set.toList settled.Answered)
+                                    | ScanIntake.Closing.Closed _
+                                    | ScanIntake.Closing.MoreToCheck -> ()
+
+                                    closing)
+
+                            match closing with
+                            | ScanIntake.Closing.Closed settled -> giveBack settled.GivenBack
+                            | ScanIntake.Closing.MoreToCheck -> return! settleEdits ()
+                    }
+
+                do! settleEdits ()
+                uncheckedCount <- uncheckedFiles.Count
 
                 // Keep the existing "Checked N files (T tiers), skipped M" prefix
                 // intact (external tooling greps it); append the unchecked count so
                 // a truncated scan is never silently green in the log either.
                 Logging.info
                     "scan"
-                    $"Checked %d{checkedCount} files (%d{tiers.Length} tiers), skipped %d{skippedCount}, unchecked %d{uncheckedCount}"
+                    $"Checked %d{dispatched.Count} files (%d{tiers.Length} tiers), skipped %d{skippedCount}, unchecked %d{uncheckedCount}"
 
                 // What the scan cost the checker: a peak at the bound with builds near
                 // the project count is the healthy shape; builds near the file count
@@ -5459,7 +5627,7 @@ let private performScan
                         "scan"
                         $"%d{uncoveredTotal} registered file(s) belonged to no project in this scan's tiers and were never dispatched"
 
-                checkedTotal <- checkedCount
+                checkedTotal <- dispatched.Count
                 // The cohort files the scan did not attempt. `skippedCount` also
                 // counts project files OUTSIDE the cohort, which is right for its log
                 // line and wrong for coverage arithmetic, so the metric is built from
@@ -5648,9 +5816,13 @@ let private performScan
             recordMissesAtScanStart.Value <- ctx.Pipeline.RecordMisses
 
             try
-                return! completeCurrent 1
-            with :? ModelSupersededException ->
-                return raise (ModelKeptChangingDuringScanException scanAttemptLimit)
+                try
+                    return! completeCurrent 1
+                with :? ModelSupersededException ->
+                    return raise (ModelKeptChangingDuringScanException scanAttemptLimit)
+            finally
+                // A scan that failed or was cancelled answers for no edit left to it.
+                giveBack (ctx.Intake.Abandon().GivenBack)
         }
 
     // Hold an activity lease for the WHOLE scan, released by
@@ -6355,6 +6527,7 @@ module Daemon =
                   Snapshots = snapshots
                   BeforeScanPublication = beforeScanPublication
                   StartCause = startCause
+                  Intake = ScanIntake.Intake()
                   DepsGate =
                     if isNull (box checker) then
                         // No FCS analysis happens with a null checker (test
@@ -6533,6 +6706,15 @@ module Daemon =
                         "watcher"
                         $"change admission still pending (%O{change}): %s{failure.Message}; it stays queued and is applied when the daemon's store frees"
 
+            // The tracker has admitted these bytes, so without `Forget` the batch would drop
+            // the files as unchanged. A daemon that is stopping checks nothing more.
+            let giveBack (files: Set<AbsFilePath>) =
+                if not files.IsEmpty && not lifetime.IsCancellationRequested then
+                    Logging.info "scan" $"%d{files.Count} edited file(s) left to the scan go back to a change batch"
+                    let paths = files |> Set.toList |> List.map AbsFilePath.value
+                    List.iter batchCtx.ContentTracker.Forget paths
+                    onChange (SourceChanged paths)
+
             // A zero delay flushes pending watcher input first, so what a quiet gate held
             // and what arrived since are checked together.
             let clientAsked (request: string) =
@@ -6603,7 +6785,7 @@ module Daemon =
                                     match!
                                         runDaemonStep
                                             "performScan"
-                                            (performScan batchCtx scanLeases consumers state ct publish)
+                                            (performScan batchCtx scanLeases giveBack consumers state ct publish)
                                     with
                                     | Ok next -> return next
                                     | Result.Error failure -> return raise failure
