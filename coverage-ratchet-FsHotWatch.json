@@ -1265,6 +1265,13 @@
         "platform": "linux"
       }
     ],
+    "AnalyzeOnce.fs": [
+      {
+        "line": 95,
+        "branch": 75,
+        "reason": "new file (FSHW-217 `fshw analyze`: the analyzers-only host, its conclusion and exit codes). Explicit so that a report which drops this file fails coverage-check. Floor = the measured value rounded down. Measured 2026-12-28 on macOS by AnalyzeOnceTests with coverage: line 95.6% (65/68), branch 75% (24/32). Uncovered: the failed-discovery and settle-timeout arms, the unknown-command reply (the analyzers plugin is always registered here), and compiler-generated edges of the list expressions. AnalyzeCommandTests drives the real command, in the integration suite, which measures no coverage. No platform branch."
+      }
+    ],
     "RunOnceBesideDaemon.fs": [
       {
         "line": 100,

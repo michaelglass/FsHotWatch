@@ -253,8 +253,9 @@ let private codeOf (entry: ErrorEntry) =
 let findingLine (repoRoot: string) (file: string, entry: ErrorEntry) : string =
     $"%s{relativeTo repoRoot file}(%d{entry.Line},%d{entry.Column}): %s{DiagnosticSeverity.toString entry.Severity}%s{codeOf entry}: %s{entry.Message}"
 
-/// The answer for a person: a headline, the reasons, and each finding.
-let render (repoRoot: string) (answer: Answer) : string list =
+/// The answer for a person: a headline opening with the `verb` that asked, the reasons, and
+/// each finding.
+let render (verb: string) (repoRoot: string) (answer: Answer) : string list =
     let about =
         match answer.TreeHash, answer.Reply with
         | Some tree, Some reply ->
@@ -268,9 +269,9 @@ let render (repoRoot: string) (answer: Answer) : string list =
 
     let headline =
         match answer.Outcome with
-        | Clean -> $"findings: clean%s{about} — %d{answer.Findings.Length} finding(s), none failing"
-        | Findings failing -> $"findings: %d{failing} failing%s{about} — %d{answer.Findings.Length} finding(s)"
-        | other -> $"findings: %s{Outcome.token other}%s{about} — no answer about the tree on disk"
+        | Clean -> $"%s{verb}: clean%s{about} — %d{answer.Findings.Length} finding(s), none failing"
+        | Findings failing -> $"%s{verb}: %d{failing} failing%s{about} — %d{answer.Findings.Length} finding(s)"
+        | other -> $"%s{verb}: %s{Outcome.token other}%s{about} — no answer about the tree on disk"
 
     [ yield headline
       for reason in answer.Reasons do

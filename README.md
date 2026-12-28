@@ -135,6 +135,7 @@ This matters more than the feature list, so it is stated up front:
 | `fshw status [plugin]` | Show the daemon's current status (optionally for one plugin). Triggers nothing. |
 | `fshw findings` | The warm daemon's analyzer findings, each with its code, as a versioned JSON answer (`--json`) about the tree on disk, or a refusal: stale (4), incomplete (2), no daemon (5). Starts nothing; `--wait` waits for the daemon to catch up. See the [CLI README](src/FsHotWatch.Cli/README.md#fshw-findings--the-warm-daemons-analyzer-findings-tied-to-the-tree). |
 | `fshw findings` | The warm daemon's analyzer findings, each with its code, as a versioned JSON answer (`--json`) about the tree on disk — or a refusal: stale (4), incomplete (2), no daemon (5). Starts nothing; `--wait` waits for the daemon to catch up. See the [CLI README](src/FsHotWatch.Cli/README.md#fshw-findings--the-warm-daemons-analyzer-findings-tied-to-the-tree). |
+| `fshw analyze` | Run only the configured analyzers on the tree on disk, with the analyzer set and warnings-as-errors of `check`: no build, no test, no daemon. Exits 0 (clean), 1 (each finding, with file, line and code), or another code when it could not finish. Refused beside a running daemon, whose findings `fshw findings` reads. |
 | `fshw start` | Run the daemon in the foreground (Ctrl+C to stop). Optional — `check`/`status` start it for you. |
 | `fshw stop` | Stop the running daemon. **Not a cache reset** — the task cache is on disk and survives it; see below. |
 | `fshw format` | Format the code (Fantomas). |

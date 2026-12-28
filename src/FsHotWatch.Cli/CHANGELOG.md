@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- feat: `fshw analyze` runs only the configured analyzers on the tree on disk, with the analyzer set and
+  warnings-as-errors of `check`. It starts no build, no test and no daemon. It exits 0 when clean, 1 with each finding
+  (file, line, code), and another code when it could not finish (FSHW-217).
+- fix: a refused `rerun` stops the daemon it started, also when `FSHW_IDLE_EXIT_MIN` gives that daemon an idle window
+  (FSHW-217).
+
 ## 0.14.0-alpha.177 - 2026-12-28
 
 - feat: with an idle window set by `FSHW_IDLE_EXIT_MIN`, `test-rerun`, `rerun` and `format` leave the daemon they started

@@ -124,6 +124,15 @@ let ``a run-once gate refuses beside a live daemon, naming its pid and fshw stop
         // The daemon's pid file is the daemon's: the refusal leaves it alone.
         test <@ File.Exists(FsHotWatch.PidFile.daemonPath repoRoot) @>)
 
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``analyze refuses beside a live daemon and analyzes nothing`` () =
+    withDaemonPid "analyze-beside-live-daemon" Environment.ProcessId (fun repoRoot ->
+        let run = runGate Analyze repoRoot
+
+        test <@ not run.RunStarted @>
+        test <@ run.ExitCode = Some 2 @>
+        test <@ run.Stderr.Contains "fshw findings --wait" @>)
+
 [<Theory(Timeout = SyncHangBackstopMs)>]
 [<InlineData(true)>]
 [<InlineData(false)>]

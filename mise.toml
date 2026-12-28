@@ -115,6 +115,13 @@ depends = ["build", "lint-project", "coverage-check"]
 # instability is the auto-loosen described above; without it a flake is a red gate, which
 # is the honest report and the one that gets the test moved.
 
+[tasks.analyze]
+description = "Run only the analyzers, as strictly as the check does: no tests, no daemon. Run it before a hand-in"
+# A finding otherwise shows only at the check, which costs its whole run (FSHW-217). Exit 0 clean,
+# 1 with each finding, anything else when it could not finish. It refuses beside a running daemon.
+run = "dotnet run --project src/FsHotWatch.Cli --no-build -- analyze"
+depends = ["build"]
+
 [tasks.land-check]
 description = "The fast LANDING gate: compile the solution, run ci's cheap checks (commit messages, docs sync, example build, MSBuild deps), pack it if a packaging input changed, then fshw's impact-filtered check. No direct coverage run."
 # The landing gate under the 2026-11-12 fast-gate rule. Same command as `check`, without

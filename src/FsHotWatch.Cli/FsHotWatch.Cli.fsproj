@@ -77,6 +77,7 @@
         <Compile Include="Findings.fs" />
         <Compile Include="IpcOutput.fs" />
         <Compile Include="ScanHeartbeat.fs" />
+        <Compile Include="AnalyzeOnce.fs" />
         <Compile Include="SourceRef.fs" />
         <Compile Include="RunOnceCheck.fs" />
         <Compile Include="DeadCode.fs" />

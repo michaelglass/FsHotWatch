@@ -41,8 +41,13 @@ where the rule lives, and fshw will not contradict it.
 - **`verdict`** — read the last verdict from `.fshw/verdict.json`. No socket, no
   run: reading cannot perturb.
 
-The old per-plugin verbs (`build`, `test`, `lint`, `analyze`, `format-check`,
-`errors`) were folded into `check`.
+- **`analyze`** — only the analyzers, on the tree on disk, as strict as `check`: no test, no
+  daemon. Exit 0 = clean, 1 = findings (file, line, code), anything else = it could not finish.
+  It refuses beside a running daemon; read that daemon's findings with `fshw findings --wait`.
+  In this repository: `mise run analyze`, before a hand-in.
+
+The old per-plugin verbs (`build`, `test`, `lint`, `format-check`, `errors`) were folded
+into `check`.
 
 **When `check` and `confirm` disagree, that is a BUG — never noise:**
 

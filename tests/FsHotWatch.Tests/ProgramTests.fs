@@ -1988,7 +1988,7 @@ let ``every IpcFault case yields a non-empty hint`` () =
 
 /// A fake daemon connection that is up only after a launch and down after a shutdown,
 /// counting both.
-type private FakeDaemon(initiallyRunning: bool) =
+type private FakeDaemon(initiallyRunning: bool, ?rerunReply: FsHotWatch.Ipc.CommandReply) =
     let mutable running = initiallyRunning
     let mutable launches = 0
     let mutable shutdowns = 0
@@ -2016,7 +2016,12 @@ type private FakeDaemon(initiallyRunning: bool) =
                         shutdowns <- shutdowns + 1
                         running <- false
                         return "shutting down"
-                    } }
+                    }
+            RerunPlugin =
+                fun pipe name ->
+                    match rerunReply with
+                    | Some reply -> async { return FsHotWatch.Ipc.CommandReply.toJson reply }
+                    | None -> (fakeIpc ()).RerunPlugin pipe name }
 
 /// Run `command` in a temp repo with one project, against `daemon`. `prepare` is called
 /// with the repo root before the command runs; `whileRunning` is called with it once the
@@ -2226,6 +2231,27 @@ let ``with an FSHW_IDLE_EXIT_MIN window test-rerun, rerun and format leave the d
         runAgainstIn (Some "480") ignore ignore daemon command
 
         test <@ (command, daemon.Launches, daemon.Shutdowns, daemon.Running) = (command, 1, 0, true) @>
+
+/// The window keeps a daemon warm for the next command. A refused re-run asked for nothing the
+/// daemon can do, and left running it would go on to its warm-up test run (FSHW-217).
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a refused rerun stops the daemon it started, whatever FSHW_IDLE_EXIT_MIN says`` () =
+    for value in [ None; Some "480" ] do
+        let daemon =
+            FakeDaemon(false, rerunReply = FsHotWatch.Ipc.CommandReply.Refused "nothing to re-fire")
+
+        runAgainstIn value ignore ignore daemon (Rerun "analyzers")
+
+        test <@ (value, daemon.Launches, daemon.Shutdowns, daemon.Running) = (value, 1, 1, false) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a refused rerun leaves a daemon it found running`` () =
+    let daemon =
+        FakeDaemon(true, rerunReply = FsHotWatch.Ipc.CommandReply.Refused "nothing to re-fire")
+
+    runAgainstIn (Some "480") ignore ignore daemon (Rerun "analyzers")
+
+    test <@ (daemon.Launches, daemon.Shutdowns, daemon.Running) = (0, 0, true) @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``without an FSHW_IDLE_EXIT_MIN window test-rerun, rerun and format stop the daemon they started`` () =
