@@ -2673,6 +2673,11 @@
       "branch": 92,
       "reason": "new file (AUTOMATION-1623, ADR-069: the restart selection the test plugin publishes and idle exit reads). Explicit so that a report which drops this file fails coverage-check. Measured 2026-11-14 on macOS by RestartTests with coverage (tests/FsHotWatch.Tests, --filter-class FsHotWatch.Tests.RestartTests): line 90.3%, branch 92.9%. The uncovered lines are publish failing to clear the old file after failing to write it, which needs a file that can be neither written nor deleted. No platform branch (a text file under .fshw, read and written the same way on both), so platform-neutral."
     },
+    "ScanIntake.fs": {
+      "line": 100,
+      "branch": 100,
+      "reason": "new file (FSHW-209: what change batches leave to the scan under way). Explicit so that a report which drops this file fails coverage-check. Measured 2026-12-28 on macOS by ScanIntakeTests, ColdStartChecksTests and ColdScanCeilingTests with coverage (a full run can only cover more): line 100% (78/78), branch 100% (18/18). Not measured on Linux. No platform branch (an in-memory state behind a lock), and with nothing uncovered a different branch count there does not lower the share, so platform-neutral."
+    },
     "RepoFiles.fs": {
       "line": 100,
       "branch": 100,

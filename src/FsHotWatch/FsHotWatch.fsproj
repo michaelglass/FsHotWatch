@@ -152,6 +152,7 @@
     <Compile Include="Ipc.fs" />
     <Compile Include="RepositoryIpc.fs" />
     <Compile Include="ScanActivity.fs" />
+    <Compile Include="ScanIntake.fs" />
     <Compile Include="IdleExit.fs" />
     <Compile Include="VanishedRoot.fs" />
     <Compile Include="Heartbeat.fs" />
