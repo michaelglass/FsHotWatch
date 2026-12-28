@@ -68,7 +68,9 @@ module StatusView =
         | Some measured -> measured
         | None ->
             let age = if now > since then now - since else TimeSpan.Zero
-            { Age = age; QuietFor = age }
+
+            { Age = age
+              Phase = RunPhase.Working age }
 
     /// How long a Running plugin has run (`runningClock`).
     let runningAge (now: DateTime) (since: DateTime) (clock: RunningClock option) : TimeSpan =

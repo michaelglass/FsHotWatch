@@ -988,6 +988,51 @@ let ``only a build that queued and was never admitted never ran`` () =
     test <@ not (neverAdmitted "Lib.fs(1,1): error FS0001: job queued behind another") @>
     test <@ not (neverAdmitted "") @>
 
+/// What an `AdmissionWatch` tells its host, in order.
+let private watched (chunks: string list) : string list =
+    let told = ResizeArray<string>()
+
+    let await () =
+        told.Add "waits"
+
+        { new IDisposable with
+            member _.Dispose() = told.Add "admitted or ended" }
+
+    (use watch = new AdmissionWatch(await)
+
+     for chunk in chunks do
+         watch.Write chunk
+
+     told.Add "exits")
+
+    List.ofSeq told
+
+[<Fact>]
+let ``a build's wait in heavy-run's queue lasts from its queued line to its admitted line`` () =
+    let admitted = "heavy-run: worker: dotnet build admitted after 90s (priority 6)\n"
+    let queued = $"%s{queuedLines}\n"
+
+    test <@ watched [ queued; queued; admitted; "Compiling\n" ] = [ "waits"; "admitted or ended"; "exits" ] @>
+    // Chunks end anywhere, also inside a line.
+    test
+        <@
+            watched [ queued[..20]; queued[21..]; admitted[..30]; admitted[31..] ] = [ "waits"
+                                                                                       "admitted or ended"
+                                                                                       "exits" ]
+        @>
+    // A build killed in the queue holds no wait after its exit.
+    test <@ watched [ queued ] = [ "waits"; "exits"; "admitted or ended" ] @>
+    test <@ watched [ admitted; "Compiling\n" ] = [ "exits" ] @>
+    // A build of several commands queues once for each.
+    test
+        <@
+            watched [ queued; admitted; queued; admitted ] = [ "waits"
+                                                               "admitted or ended"
+                                                               "waits"
+                                                               "admitted or ended"
+                                                               "exits" ]
+        @>
+
 [<Fact>]
 let ``an exit the build did not choose is no answer; its own exit is one`` () =
     let after = TimeSpan.FromSeconds 5.0

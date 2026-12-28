@@ -221,6 +221,7 @@ let ``format-check folds an event other than FileChanged to the same state, sile
           UpdateSubtask = fun key _ -> told.Add $"update %s{key}"
           EndSubtask = fun key -> told.Add $"end %s{key}"
           ReportProgress = ignore
+          AwaitAdmission = FsHotWatch.PluginFramework.Admission.unobserved
           Log = fun line -> told.Add $"log %s{line}"
           CompleteWithTimeout = fun _ -> told.Add "timeout"
           WithholdFromCache = ignore

@@ -130,7 +130,11 @@ let ``a forced run reports progress for a test result while its host is still ru
     let quiet () =
         match host.GetStatus TestPrunePluginName with
         | Some(FsHotWatch.Events.Running since) ->
-            host.RunningClockOf(TestPrunePluginName, since) |> Option.map _.QuietFor
+            host.RunningClockOf(TestPrunePluginName, since)
+            |> Option.bind (fun clock ->
+                match clock.Phase with
+                | RunPhase.Working quietFor -> Some quietFor
+                | RunPhase.AwaitingAdmission _ -> None)
         | _ -> None
 
     let hour = System.TimeSpan.FromHours 1.0

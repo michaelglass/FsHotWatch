@@ -396,6 +396,7 @@ let makeTestPruneRecordingCtx () =
           UpdateSubtask = fun _ _ -> ()
           EndSubtask = fun _ -> ()
           ReportProgress = ignore
+          AwaitAdmission = FsHotWatch.PluginFramework.Admission.unobserved
           Log = fun _ -> ()
           CompleteWithTimeout = fun _ -> ()
           WithholdFromCache = ignore

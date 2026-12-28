@@ -68,17 +68,56 @@ type Rerun =
         { Target: PluginFramework.RegisteredPlugin
           Refire: FileChangeKind }
 
-/// How long a Running plugin has run, and how long since it last made progress, in awake time.
-/// A run that has reported none has been quiet since it started, so the two are equal.
+/// A run's wait to be admitted by something outside fshw (`PluginCtx.AwaitAdmission`).
+type AdmissionWait =
+    {
+        /// When the wait began, on the wall clock: only ever shown, as a time of day.
+        Since: System.DateTime
+        /// How long it has lasted, in awake time.
+        WaitedFor: System.TimeSpan
+    }
+
+/// What a Running plugin's silence means.
+[<RequireQualifiedAccess>]
+type RunPhase =
+    /// At work, and without progress for `quietFor` of awake time. A run that has reported
+    /// none has been quiet since it started.
+    | Working of quietFor: System.TimeSpan
+    /// Not started: its work waits for admission (FSHW-218), so its silence says nothing.
+    | AwaitingAdmission of AdmissionWait
+
+/// How long a Running plugin has run, in awake time, and what it is doing.
 type RunningClock =
     { Age: System.TimeSpan
-      QuietFor: System.TimeSpan }
+      Phase: RunPhase }
 
-/// A Running plugin, with when its run began and when it last made progress, on the awake clock.
+/// `RunPhase` as stamps on the awake clock.
+[<RequireQualifiedAccess>]
+type PhaseStamp =
+    | Working of lastProgressAt: System.DateTime
+    /// `since` is the wall-clock time of day the wait began; `awakeSince` is when, on the awake clock.
+    | AwaitingAdmission of since: System.DateTime * awakeSince: System.DateTime
+
+/// A Running plugin, with when its run began on the awake clock, and its phase.
 type RunningStamp =
     { Plugin: string
       StartedAt: System.DateTime
-      LastProgressAt: System.DateTime }
+      Phase: PhaseStamp }
+
+module RunningStamp =
+    /// The run's clock at `now`, on the awake clock the stamps were taken on. A stamp in the
+    /// future clamps to zero rather than going negative.
+    let clockAt (now: System.DateTime) (stamp: RunningStamp) : RunningClock =
+        let since (at: System.DateTime) = max System.TimeSpan.Zero (now - at)
+
+        { Age = since stamp.StartedAt
+          Phase =
+            match stamp.Phase with
+            | PhaseStamp.Working at -> RunPhase.Working(since at)
+            | PhaseStamp.AwaitingAdmission(wall, awake) ->
+                RunPhase.AwaitingAdmission
+                    { Since = wall
+                      WaitedFor = since awake } }
 
 /// Manages plugin lifecycle, event dispatch, command registration, and status tracking.
 type PluginHost
@@ -305,12 +344,30 @@ type PluginHost
         progressAt[name] <- awakeNow ()
         touchProgress ()
 
-    /// A run's last progress: its start, until it reports some. A stamp an earlier run of the
-    /// plugin left is older than this run's start.
-    let lastProgressOf (name: string) (startedAt: System.DateTime) =
-        match progressAt.TryGetValue name with
-        | true, at -> max at startedAt
-        | false, _ -> startedAt
+    // The plugins whose run waits for admission, with when the wait began on the wall clock
+    // and on the awake clock (`PluginCtx.AwaitAdmission`).
+    let admissionWaits =
+        ConcurrentDictionary<string, System.DateTime * System.DateTime>(System.StringComparer.Ordinal)
+
+    let awaitAdmission (name: string) : System.IDisposable =
+        admissionWaits[name] <- (System.DateTime.UtcNow, awakeNow ())
+
+        { new System.IDisposable with
+            member _.Dispose() =
+                // Progress first: a reader between the two would otherwise charge the whole
+                // wait to the run as silence.
+                noteProgress name
+                admissionWaits.TryRemove name |> ignore }
+
+    /// A run's phase. Its last progress is its start, until it reports some. A stamp an
+    /// earlier run of the plugin left is older than this run's start.
+    let phaseOf (name: string) (startedAt: System.DateTime) : PhaseStamp =
+        match admissionWaits.TryGetValue name with
+        | true, (since, awakeSince) -> PhaseStamp.AwaitingAdmission(since, awakeSince)
+        | false, _ ->
+            match progressAt.TryGetValue name with
+            | true, at -> PhaseStamp.Working(max at startedAt)
+            | false, _ -> PhaseStamp.Working startedAt
 
     // A `Running` with the `since` already stamped is the same interval reported again, and
     // keeps its stamp: restamping it would let a plugin that re-reports `Running` hide a
@@ -515,6 +572,7 @@ type PluginHost
                 fun name key label -> activity.UpdateSubtask(PluginFramework.PluginName.value name, key, label)
               EndSubtask = fun name key -> this.EndSubtask(PluginFramework.PluginName.value name, key)
               ReportProgress = fun name -> noteProgress (PluginFramework.PluginName.value name)
+              AwaitAdmission = fun name -> awaitAdmission (PluginFramework.PluginName.value name)
               Log =
                 fun name msg ->
                     let nameStr = PluginFramework.PluginName.value name
@@ -938,17 +996,18 @@ type PluginHost
         |> Map.ofSeq
 
     /// How long the `Running since` interval of `pluginName` has run, and how long since it
-    /// last made progress, in awake time: time the box slept is not counted
+    /// last made progress or that it waits for admission, in awake time: time the box slept is not counted
     /// (AUTOMATION-1489). `None` when `since` is not the plugin's current interval.
     member _.RunningClockOf(pluginName: string, since: System.DateTime) : RunningClock option =
         match Map.tryFind pluginName (System.Threading.Volatile.Read(&runningAwake)) with
         | Some(stamped, startedAt) when stamped = since ->
-            let progressed = lastProgressOf pluginName startedAt
-            let now = awakeNow ()
-
-            Some
-                { Age = max System.TimeSpan.Zero (now - startedAt)
-                  QuietFor = max System.TimeSpan.Zero (now - progressed) }
+            Some(
+                RunningStamp.clockAt
+                    (awakeNow ())
+                    { Plugin = pluginName
+                      StartedAt = startedAt
+                      Phase = phaseOf pluginName startedAt }
+            )
         | _ -> None
 
     /// The plugin's age in awake time (`RunningClockOf`) when it is Running.
@@ -974,7 +1033,7 @@ type PluginHost
                 Some
                     { Plugin = name
                       StartedAt = startedAt
-                      LastProgressAt = lastProgressOf name startedAt }
+                      Phase = phaseOf name startedAt }
             | _ -> None)
 
     /// Test seam: hold the status write lock on another thread until `release` is set,
@@ -1062,9 +1121,13 @@ type PluginHost
 
     /// When any plugin last made progress, on the awake clock: it started or ended a run,
     /// finished a subtask, reported a test result, or said so (`NoteProgress`). What a check's
-    /// own wait is bounded from (`Ipc.WaitBound.WithoutProgress`).
+    /// own wait is bounded from (`Ipc.WaitBound.WithoutProgress`). It is now for as long as a
+    /// run waits for admission: a check that gave up on a queued build would lose its place (FSHW-218).
     member _.LastProgressAt() : System.DateTime =
-        System.DateTime(System.Threading.Volatile.Read(&lastProgressTicks), System.DateTimeKind.Utc)
+        if admissionWaits.IsEmpty then
+            System.DateTime(System.Threading.Volatile.Read(&lastProgressTicks), System.DateTimeKind.Utc)
+        else
+            awakeNow ()
 
     /// Append an activity log line and route to Logging.info.
     member _.LogActivity(pluginName: string, message: string) =

@@ -2742,8 +2742,11 @@ let runProcessTo
 ///
 /// `interruptGrace`: when given, the overrunning tree is interrupted first and given
 /// that long to exit before it is killed (`TreeTeardown.Interrupt`).
+///
+/// `sink` receives the child's output as it arrives, as in `runProcessCore`.
 let internal runProcessAccounted
     (interruptGrace: TimeSpan option)
+    (sink: (string -> unit) option)
     (command: string)
     (args: string)
     (workDir: string)
@@ -2758,7 +2761,7 @@ let internal runProcessAccounted
              { Signal = StopSignal.Interrupt
                Order = StopOrder.WholeTree
                Grace = g }))
-        None
+        sink
         ignore
         command
         args

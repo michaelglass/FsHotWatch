@@ -37,7 +37,11 @@ let progressLine (now: DateTime) (waited: TimeSpan) (statuses: Map<string, Parse
                 // The run's age is the daemon's awake age, so a sleep of the box does not
                 // read as running time (AUTOMATION-1489).
                 let started = now - StatusView.runningAge now since awake
-                Some(FsHotWatch.Daemon.formatPluginWait now name started subtasks)
+                // A run that waits for admission says so, not only its growing age (FSHW-218).
+                let admission =
+                    FsHotWatch.PluginWedge.admissionSuffix (StatusView.runningClock now since awake)
+
+                Some(FsHotWatch.Daemon.formatPluginWait now name started subtasks + admission)
             | _ -> None)
 
     let elapsed = FsHotWatch.Daemon.formatElapsed waited

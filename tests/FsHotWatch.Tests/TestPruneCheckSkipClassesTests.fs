@@ -233,6 +233,7 @@ let private fixture (checkSkip: CheckSkip option) =
           UpdateSubtask = fun _ _ -> ()
           EndSubtask = ignore
           ReportProgress = ignore
+          AwaitAdmission = FsHotWatch.PluginFramework.Admission.unobserved
           Log = ignore
           CompleteWithTimeout = ignore
           WithholdFromCache = ignore

@@ -23,7 +23,7 @@ let private escalate = TimeSpan.FromMinutes 5.0
 let private silent (plugin: string, since: DateTime) : RunningStamp =
     { Plugin = plugin
       StartedAt = since
-      LastProgressAt = since }
+      Phase = PhaseStamp.Working since }
 
 let private inputs running busy lastActivity =
     { Now = now
@@ -69,13 +69,19 @@ let ``resolveBound derives from an overridden verdict deadline`` () =
 /// `age` and `quietFor` in minutes.
 let private clockOf (age: float) (quietFor: float) : RunningClock =
     { Age = TimeSpan.FromMinutes age
-      QuietFor = TimeSpan.FromMinutes quietFor }
+      Phase = RunPhase.Working(TimeSpan.FromMinutes quietFor) }
 
 [<Fact(Timeout = 15000)>]
 let ``classify judges the time since the last progress, not the time since the start`` () =
     let since = now - TimeSpan.FromMinutes 300.0
 
-    test <@ classify bound since (clockOf 300.0 1.0) = RunningHealth.StillRunning(TimeSpan.FromMinutes 300.0) @>
+    test
+        <@
+            classify bound since (clockOf 300.0 1.0) = RunningHealth.StillRunning(
+                TimeSpan.FromMinutes 300.0,
+                TimeSpan.FromMinutes 1.0
+            )
+        @>
 
     test <@ classify bound since (clockOf 300.0 60.0) = RunningHealth.Wedged(since, TimeSpan.FromMinutes 60.0) @>
 
@@ -83,7 +89,13 @@ let ``classify judges the time since the last progress, not the time since the s
 let ``classify under the bound is StillRunning — cannot tell, says so`` () =
     let since = now - TimeSpan.FromMinutes 12.0
 
-    test <@ classify bound since (clockOf 12.0 12.0) = RunningHealth.StillRunning(TimeSpan.FromMinutes 12.0) @>
+    test
+        <@
+            classify bound since (clockOf 12.0 12.0) = RunningHealth.StillRunning(
+                TimeSpan.FromMinutes 12.0,
+                TimeSpan.FromMinutes 12.0
+            )
+        @>
 
 [<Fact(Timeout = 15000)>]
 let ``classify past the bound is Wedged by definition`` () =
@@ -211,7 +223,7 @@ let ``decideTick spares a run past the bound that is still progressing, and says
     let stamp =
         { Plugin = "test-prune"
           StartedAt = now - TimeSpan.FromMinutes 71.0
-          LastProgressAt = now - TimeSpan.FromSeconds 20.0 }
+          Phase = PhaseStamp.Working(now - TimeSpan.FromSeconds 20.0) }
 
     let actions, _ =
         decideTick
@@ -237,7 +249,7 @@ let ``decideTick declares a run wedged at the bound after its last progress`` ()
     let stamp =
         { Plugin = "test-prune"
           StartedAt = started
-          LastProgressAt = now - bound }
+          Phase = PhaseStamp.Working(now - bound) }
 
     let actions, _ =
         decideTick
@@ -268,6 +280,32 @@ let ``decideTick does NOT fail closed while busy host activity is recent`` () =
         decideTick bound resultBound escalate (inputs [] true (now - TimeSpan.FromSeconds 30.0)) Map.empty
 
     test <@ List.isEmpty actions @>
+
+[<Fact(Timeout = 15000)>]
+let ``decideTick never declares a run that waits for admission, and logs since when it waits`` () =
+    let queuedAt = now - TimeSpan.FromMinutes 180.0
+
+    let stamp =
+        { Plugin = "build"
+          StartedAt = now - TimeSpan.FromMinutes 181.0
+          Phase = PhaseStamp.AwaitingAdmission(queuedAt, queuedAt) }
+
+    let actions, _ =
+        decideTick
+            bound
+            resultBound
+            escalate
+            { inputs [] true now with
+                RunningPlugins = [ stamp ] }
+            Map.empty
+
+    let wait =
+        { Since = queuedAt
+          WaitedFor = TimeSpan.FromMinutes 180.0 }
+
+    test <@ actions = [ TickAction.LogAwaitingAdmission("build", wait) ] @>
+    let since = queuedAt.ToLocalTime().ToString "HH:mm:ss"
+    test <@ (admissionWaitText wait).StartsWith $"waiting for admission since %s{since} (3h 0m)" @>
 
 // ---------------------------------------------------------------------------
 // runTick — the live wiring: at-most-once recovery, escalations to the log.

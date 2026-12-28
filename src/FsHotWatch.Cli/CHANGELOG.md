@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `fshw status`, and the progress lines of `check` and `confirm`, say that a build waits for admission and since when:
+  `waiting for admission since 14:02:07 (1h 5m): queued, its work has not started` (FSHW-218).
+
 ## 0.14.0-alpha.177 - 2026-12-28
 
 - feat: with an idle window set by `FSHW_IDLE_EXIT_MIN`, `test-rerun`, `rerun` and `format` leave the daemon they started

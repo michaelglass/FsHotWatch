@@ -8,7 +8,9 @@ open FsHotWatch.Logging
 /// made progress for a bound is by definition wedged. Progress is a finished subtask, a test
 /// result, or a test host using CPU (`PluginHost.NoteProgress`), so a slow run that is still
 /// working is never stopped for its age (FSHW-130). There is no cap on a progressing run
-/// here: each test host has its own timeout.
+/// here: each test host has its own timeout. Nor is a run stopped while its work waits for
+/// admission outside fshw, as a build in heavy-run's queue does: it has not started, and the
+/// bound counts from its admission (FSHW-218).
 ///   1. Report — `fshw status` and the daemon log both use `wedgedText`. Under the
 ///      bound the verdict is "still running … (no completion posted)": the detector
 ///      cannot yet tell, and never claims healthy by default.
@@ -95,7 +97,9 @@ let ambientTiming () : MonitorTiming =
 [<RequireQualifiedAccess>]
 type RunningHealth =
     /// Under the bound: running, no completion posted — cannot tell yet.
-    | StillRunning of elapsed: TimeSpan
+    | StillRunning of elapsed: TimeSpan * quietFor: TimeSpan
+    /// Its work has not started: it waits for admission, however long that takes.
+    | AwaitingAdmission of elapsed: TimeSpan * wait: PluginHost.AdmissionWait
     /// No progress for the bound: by definition wedged.
     | Wedged of since: DateTime * quietFor: TimeSpan
 
@@ -107,14 +111,26 @@ type RunningHealth =
 /// reply carries (AUTOMATION-1489). A wall-clock age read as running time is how a plugin
 /// still running after a laptop sleep was called WEDGED.
 let classify (bound: TimeSpan) (since: DateTime) (clock: PluginHost.RunningClock) : RunningHealth =
-    if clock.QuietFor >= bound then
-        RunningHealth.Wedged(since, clock.QuietFor)
-    else
-        RunningHealth.StillRunning clock.Age
+    match clock.Phase with
+    | PluginHost.RunPhase.AwaitingAdmission wait -> RunningHealth.AwaitingAdmission(clock.Age, wait)
+    | PluginHost.RunPhase.Working quietFor when quietFor >= bound -> RunningHealth.Wedged(since, quietFor)
+    | PluginHost.RunPhase.Working quietFor -> RunningHealth.StillRunning(clock.Age, quietFor)
 
 /// The one wedge sentence, used verbatim by `fshw status` and the daemon log.
 let wedgedText (since: DateTime) (quietFor: TimeSpan) : string =
     $"""WEDGED: started %s{since.ToString "HH:mm:ss"}, no progress and no completion in %s{formatElapsed quietFor}"""
+
+/// The one sentence for a run whose work waits for admission, used by `fshw status`, a check's
+/// progress lines and the daemon log, with the time of day it began on the reader's clock.
+let admissionWaitText (wait: PluginHost.AdmissionWait) : string =
+    let since = wait.Since.ToLocalTime().ToString "HH:mm:ss"
+    $"waiting for admission since %s{since} (%s{formatElapsed wait.WaitedFor}): queued, its work has not started"
+
+/// The clause a wait line adds for a run that waits for admission; nothing for any other.
+let admissionSuffix (clock: PluginHost.RunningClock) : string =
+    match clock.Phase with
+    | PluginHost.RunPhase.AwaitingAdmission wait -> $" — %s{admissionWaitText wait}"
+    | PluginHost.RunPhase.Working _ -> ""
 
 /// The full recovery message: logged by the daemon as it restarts itself, and written
 /// to the last-wedge breadcrumb the next CLI command prints.
@@ -193,6 +209,8 @@ let awaitingSuffix (awaiting: string) : string =
 type TickAction =
     /// Periodic escalation log for a Running plugin under the bound.
     | LogStillRunning of plugin: string * elapsed: TimeSpan * quietFor: TimeSpan
+    /// The same log's line for a run whose work waits for admission.
+    | LogAwaitingAdmission of plugin: string * wait: PluginHost.AdmissionWait
     /// Periodic escalation log for a finished run whose result has been queued in its
     /// plugin's mailbox past the result bound.
     | LogResultQueued of plugin: string * queuedFor: TimeSpan
@@ -329,21 +347,25 @@ let decideTick
         let plugin = running.Plugin
         let since = running.StartedAt
 
-        // `Now` and the stamps are all on the awake clock. A stamp in the future clamps its
-        // age to zero rather than going negative.
-        let clock: PluginHost.RunningClock =
-            { Age = max TimeSpan.Zero (inputs.Now - since)
-              QuietFor = max TimeSpan.Zero (inputs.Now - running.LastProgressAt) }
+        // The line a run that is not wedged earns once per escalation interval.
+        let escalation =
+            // `Now` and the stamps are all on the awake clock.
+            match classify bound since (PluginHost.RunningStamp.clockAt inputs.Now running) with
+            | RunningHealth.Wedged(s, e) -> Error(TickAction.DeclareWedged(plugin, s, e))
+            | RunningHealth.StillRunning(elapsed, quietFor) ->
+                Ok(elapsed, TickAction.LogStillRunning(plugin, elapsed, quietFor))
+            | RunningHealth.AwaitingAdmission(elapsed, wait) ->
+                Ok(elapsed, TickAction.LogAwaitingAdmission(plugin, wait))
 
-        match classify bound since clock with
-        | RunningHealth.Wedged(s, e) -> actions <- TickAction.DeclareWedged(plugin, s, e) :: actions
-        | RunningHealth.StillRunning elapsed ->
+        match escalation with
+        | Error wedged -> actions <- wedged :: actions
+        | Ok(elapsed, line) ->
             let key = runKey plugin since
             let bucket = escalationBucket escalateEvery elapsed
             let alreadyLogged = Map.tryFind key loggedBuckets |> Option.defaultValue 0
 
             if bucket > alreadyLogged then
-                actions <- TickAction.LogStillRunning(plugin, elapsed, clock.QuietFor) :: actions
+                actions <- line :: actions
 
             newBuckets <- Map.add key (max bucket alreadyLogged) newBuckets
 
@@ -469,6 +491,8 @@ let runTick (deps: MonitorDeps) (latch: IdleExit.FireLatch) (buckets: Map<string
                     stillRunningText plugin elapsed quietFor deps.Bound
                     + awaitingSuffix (deps.Awaiting plugin)
                 )
+            | TickAction.LogAwaitingAdmission(plugin, wait) ->
+                deps.Log($"%s{plugin} is %s{admissionWaitText wait} (this time does not count toward the wedge bound)")
             | TickAction.LogResultQueued(plugin, queuedFor) ->
                 deps.Log(
                     resultQueuedText plugin queuedFor deps.Bound
