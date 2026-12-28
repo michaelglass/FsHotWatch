@@ -31,6 +31,7 @@ let private defaultServices: PluginHostServices =
       UpdateSubtask = fun _ _ _ -> ()
       EndSubtask = fun _ _ -> ()
       ReportProgress = ignore
+      AwaitAdmission = (fun _ -> FsHotWatch.PluginFramework.Admission.unobserved ())
       Log = fun _ _ -> ()
       SetNextTerminalOutcome = fun _ _ -> ()
       FcsSuppressedCodes = Set.empty

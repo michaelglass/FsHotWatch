@@ -232,7 +232,9 @@ let private renderCompact
             match runningWedge now since awake with
             | FsHotWatch.PluginWedge.RunningHealth.Wedged(s, e) ->
                 $"  %s{Glyph.warn} %s{padded} %s{Color.red}%s{wedgedBody s e}%s{Color.reset}"
-            | FsHotWatch.PluginWedge.RunningHealth.StillRunning elapsed ->
+            | FsHotWatch.PluginWedge.RunningHealth.AwaitingAdmission(elapsed, wait) ->
+                $"  %s{Glyph.ellipsis} %s{padded} %s{UI.timing elapsed} %s{Color.dim}{Glyph.sep} %s{FsHotWatch.PluginWedge.admissionWaitText wait}%s{Color.reset}"
+            | FsHotWatch.PluginWedge.RunningHealth.StillRunning(elapsed, _) ->
                 let timingStr = UI.timing elapsed
 
                 let detail =
@@ -293,7 +295,9 @@ let private verboseHeader
         match runningWedge now since awake with
         | FsHotWatch.PluginWedge.RunningHealth.Wedged(s, e) ->
             $"  %s{Glyph.warn} %s{padded} %s{Color.red}%s{wedgedBody s e}%s{Color.reset}"
-        | FsHotWatch.PluginWedge.RunningHealth.StillRunning elapsed ->
+        | FsHotWatch.PluginWedge.RunningHealth.AwaitingAdmission(elapsed, wait) ->
+            $"  %s{glyph} %s{padded} %s{UI.timing elapsed} %s{Color.dim}{Glyph.sep} %s{FsHotWatch.PluginWedge.admissionWaitText wait}%s{Color.reset}"
+        | FsHotWatch.PluginWedge.RunningHealth.StillRunning(elapsed, _) ->
             let n = List.length parsed.Subtasks
 
             let detail =
@@ -492,19 +496,25 @@ module private Agent =
             |> Option.orElseWith fromLastRun
 
     let private formatLineWith (now: DateTime) (state: State) (name: string) (parsed: ParsedPluginStatus) : string =
-        match state with
-        | State.Ok
-        | State.Running -> $"%s{name}: %s{tokenOf state}"
-        | State.Wedged ->
-            // The wedge is stated in the same words as verbose/compact status
-            // and the daemon log — no inference from a missing field.
-            let body =
-                match parsed.Status with
-                | StatusView.Running(since, awake) ->
-                    wedgedBody since (StatusView.runningClock now since awake).QuietFor
-                | _ -> "WEDGED"
+        // The wedge, and the wait for admission, are stated in the same words as
+        // verbose/compact status and the daemon log — no inference from a missing field.
+        let runningBody () =
+            match parsed.Status with
+            | StatusView.Running(since, awake) ->
+                match runningWedge now since awake with
+                | FsHotWatch.PluginWedge.RunningHealth.Wedged(s, quietFor) -> Some(wedgedBody s quietFor)
+                | FsHotWatch.PluginWedge.RunningHealth.AwaitingAdmission(_, wait) ->
+                    Some(FsHotWatch.PluginWedge.admissionWaitText wait)
+                | FsHotWatch.PluginWedge.RunningHealth.StillRunning _ -> None
+            | _ -> None
 
-            $"%s{name}: %s{tokenOf state} summary=\"%s{escapeSummary body}\""
+        match state with
+        | State.Ok -> $"%s{name}: %s{tokenOf state}"
+        | State.Running
+        | State.Wedged ->
+            match runningBody () with
+            | Some body -> $"%s{name}: %s{tokenOf state} summary=\"%s{escapeSummary body}\""
+            | None -> $"%s{name}: %s{tokenOf state}"
         | State.TimedOut ->
             let summary =
                 summaryFor parsed |> Option.map escapeSummary |> Option.defaultValue ""

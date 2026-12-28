@@ -1017,6 +1017,7 @@ let private stubCoverageCtx
       UpdateSubtask = fun _ _ -> ()
       EndSubtask = ignore
       ReportProgress = ignore
+      AwaitAdmission = FsHotWatch.PluginFramework.Admission.unobserved
       Log = ignore
       CompleteWithTimeout = ignore
       WithholdFromCache = ignore
