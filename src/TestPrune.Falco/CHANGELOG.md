@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 4.1.0 - 2026-12-28
+
 - perf: a restart's first refresh parses only the files that can declare a URL constant (AUTOMATION-1964, FSHW-206). It
   parsed every file with a `"/` anywhere in it: on a 3,955-file repository 909 files, of which 75 declare one. A file is
   now parsed only when a literal that can start with `/` follows a binding's `=`.
