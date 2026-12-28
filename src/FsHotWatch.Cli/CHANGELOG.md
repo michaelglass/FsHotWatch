@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.177 - 2026-12-28
+
 - feat: with an idle window set by `FSHW_IDLE_EXIT_MIN`, `test-rerun`, `rerun` and `format` leave the daemon they started
   running, so the next `check` starts warm. The window ends that daemon, or the pressure floor sooner when memory is
   short. Without the variable, or with `0` or `false`, they stop it as before (FSHW-214).

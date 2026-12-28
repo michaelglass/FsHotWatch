@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.140 - 2026-12-28
+
 - feat: a stop's record says who asked for it (FSHW-214). In `.fshw/daemon-lifecycle.json` and a `cold-start` record's
   `startCause`, `stop-requested` has `requestedBy` beside it: `Shutdown` (`fshw stop`), `ReleaseIfSole` (a one-shot verb
   ending the daemon it started) or `in-process`. The token is unchanged, and a record without the field still reads.
