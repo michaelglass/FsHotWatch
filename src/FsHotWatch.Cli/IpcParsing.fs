@@ -694,18 +694,41 @@ let private readAwakeMs (field: string) (el: JsonElement) : Result<TimeSpan opti
         | _ -> unreadable
     | true, _ -> unreadable
 
+/// The wait for admission of a `running` status (FSHW-218). `Ok None` when it is absent (an
+/// older daemon) or `null` (the run is not waiting). `Error` when it is there and cannot be
+/// read: the run is then neither known to wait nor known to work.
+let private readAdmissionWait (el: JsonElement) : Result<AdmissionWait option, string> =
+    let unreadable =
+        Result.Error "a `running` status whose `awaitingAdmission` cannot be read"
+
+    match el.TryGetProperty "awaitingAdmission" with
+    | false, _ -> Ok None
+    | true, v when v.ValueKind = JsonValueKind.Null -> Ok None
+    | true, v when v.ValueKind = JsonValueKind.Object ->
+        match Json.tryString v "since" |> Option.bind tryParseUtcOpt, readAwakeMs "awakeElapsedMs" v with
+        | Some since, Ok(Some waitedFor) -> Ok(Some { Since = since; WaitedFor = waitedFor })
+        | _ -> unreadable
+    | true, _ -> unreadable
+
 /// The clock of a `running` status. A daemon that sent an age and no quiet time reported no
 /// progress, so the whole age is its silence.
 let private readRunningClock (el: JsonElement) : Result<RunningClock option, string> =
-    match readAwakeMs "awakeElapsedMs" el, readAwakeMs "quietElapsedMs" el with
-    | Result.Error why, _
-    | _, Result.Error why -> Result.Error why
-    | Ok None, Ok _ -> Ok None
-    | Ok(Some age), Ok quiet ->
+    match readAwakeMs "awakeElapsedMs" el, readAwakeMs "quietElapsedMs" el, readAdmissionWait el with
+    | Result.Error why, _, _
+    | _, Result.Error why, _
+    | _, _, Result.Error why -> Result.Error why
+    | Ok None, Ok _, Ok _ -> Ok None
+    | Ok(Some age), Ok _, Ok(Some wait) ->
         Ok(
             Some
                 { Age = age
-                  QuietFor = Option.defaultValue age quiet }
+                  Phase = RunPhase.AwaitingAdmission wait }
+        )
+    | Ok(Some age), Ok quiet, Ok None ->
+        Ok(
+            Some
+                { Age = age
+                  Phase = RunPhase.Working(Option.defaultValue age quiet) }
         )
 
 /// Parse a tagged status object, e.g. {"tag":"running","since":"..."}, into the CLI-side

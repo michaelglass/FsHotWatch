@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- fix: the time a run waits for admission outside fshw, such as a build in heavy-run's queue, no longer counts toward the
+  wedge bound, nor toward the 60 minutes a check waits without progress. The daemon stopped itself after 65 minutes in
+  that queue. A run that is silent for the bound after its admission is still stopped (FSHW-218).
+- feat: `PluginCtx.AwaitAdmission`, with which a plugin says that its run waits for admission. A `running` status in the
+  status reply has `awaitingAdmission` beside `quietElapsedMs` (FSHW-218).
+- feat!: `PluginHost.RunningClock` and `RunningStamp` carry a `Phase` in place of `QuietFor` and `LastProgressAt`, and
+  `PluginWedge.RunningHealth` and `TickAction` have a case for a run that waits for admission (FSHW-218).
+
 ## 0.10.0-alpha.140 - 2026-12-28
 
 - feat: a stop's record says who asked for it (FSHW-214). In `.fshw/daemon-lifecycle.json` and a `cold-start` record's

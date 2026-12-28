@@ -3427,7 +3427,12 @@ let private waitCoreWith
                 let beyondSubtasks =
                     PluginWedge.describeAwaiting now [] (boundedWorkOf work name) (work.PendingEventsOf name)
 
-                let rendered = formatPluginWait now name since subtasks
+                let admission =
+                    host.RunningClockOf(name, since)
+                    |> Option.map PluginWedge.admissionSuffix
+                    |> Option.defaultValue ""
+
+                let rendered = formatPluginWait now name since subtasks + admission
 
                 Some(
                     if beyondSubtasks = "" then

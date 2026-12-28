@@ -27,7 +27,15 @@ open FsHotWatch.Tests.FakeClock
 let private bound = PluginWedge.ambientBound ()
 
 /// A run that has reported no progress since it started, `age` ago.
-let private silentFor (age: TimeSpan) : PluginHost.RunningClock = { Age = age; QuietFor = age }
+let private silentFor (age: TimeSpan) : PluginHost.RunningClock =
+    { Age = age
+      Phase = PluginHost.RunPhase.Working age }
+
+/// How long a run at work has been without progress.
+let private quietOf (clock: PluginHost.RunningClock) : TimeSpan =
+    match clock.Phase with
+    | PluginHost.RunPhase.Working quietFor -> quietFor
+    | PluginHost.RunPhase.AwaitingAdmission wait -> failwith $"waiting for admission: %A{wait}"
 
 let private stripAnsi (s: string) =
     Regex.Replace(s, "\x1b\\[[0-9;]*[A-Za-z]", "")
@@ -286,12 +294,12 @@ let ``the wedge monitor and fshw status judge one awake age, with no lag between
         let monitorAge =
             match running () with
             | [ { Plugin = "build"
-                  LastProgressAt = at } ] -> now () - at
+                  Phase = PluginHost.PhaseStamp.Working at } ] -> now () - at
             | other -> failwith $"%A{other}"
 
         let statusAge =
             match (snd (replyOf host)).Status with
-            | StatusView.Running(_, Some clock) -> clock.QuietFor
+            | StatusView.Running(_, Some clock) -> quietOf clock
             | other -> failwith $"%A{other}"
 
         let monitorDeclares =
@@ -313,6 +321,7 @@ let ``the wedge monitor and fshw status judge one awake age, with no lag between
         let statusSays =
             match PluginWedge.classify wedgeBound Origin (silentFor statusAge) with
             | PluginWedge.RunningHealth.Wedged _ -> true
+            | PluginWedge.RunningHealth.AwaitingAdmission _
             | PluginWedge.RunningHealth.StillRunning _ -> false
 
         monitorAge, statusAge, monitorDeclares, statusSays
@@ -433,7 +442,7 @@ let ``a finished subtask, a test result and a reported progress each count as a 
         clock.Advance(TimeSpan.FromHours 1.0)
 
         let quiet () =
-            host.RunningClockOf("build", Origin) |> Option.map _.QuietFor
+            host.RunningClockOf("build", Origin) |> Option.map quietOf
 
         test <@ (name, quiet ()) = (name, Some(TimeSpan.FromHours 1.0)) @>
         host.EmitBuildCompleted BuildSucceeded
@@ -460,6 +469,6 @@ let ``a quiet time that cannot be read makes the status unreadable, and a missin
                 Origin,
                 Some
                     { Age = TimeSpan.FromSeconds 90.0
-                      QuietFor = TimeSpan.FromSeconds 2.0 }
+                      Phase = PluginHost.RunPhase.Working(TimeSpan.FromSeconds 2.0) }
             )
         @>

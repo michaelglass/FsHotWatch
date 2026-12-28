@@ -195,6 +195,7 @@ let pluginOutcomeOf (warningsAreFailures: bool) (now: DateTime) (parsed: ParsedP
     | StatusView.Running(since, awake) ->
         match PluginWedge.classify (PluginWedge.ambientBound ()) since (StatusView.runningClock now since awake) with
         | PluginWedge.RunningHealth.Wedged _ -> Some PluginOutcome.Wedged
+        | PluginWedge.RunningHealth.AwaitingAdmission _
         | PluginWedge.RunningHealth.StillRunning _ -> Some PluginOutcome.Running
     // A status this build could not read is `Fail`, and `Some`: the plugin STAYS IN the
     // verdict. Rounding it down to `Idle` would omit it, and a plugin nobody could read

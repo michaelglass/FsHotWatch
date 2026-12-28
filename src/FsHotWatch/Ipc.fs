@@ -199,7 +199,10 @@ let internal RpcDeadlineGrace = TimeSpan.FromSeconds 30.0
 ///
 /// A `running` status also carries, in the daemon's awake time (`PluginHost.RunningClockOf`),
 /// `awakeElapsedMs`, how long the run has gone on, and `quietElapsedMs`, how long since it last
-/// made progress, from which the CLI judges a wedge (AUTOMATION-1489, FSHW-130). `since` is a wall-clock stamp, and a CLI that subtracts it from its
+/// made progress, from which the CLI judges a wedge (AUTOMATION-1489, FSHW-130). While the run
+/// waits for admission, `awaitingAdmission` says since when and for how long, and is `null`
+/// otherwise; `quietElapsedMs` is then 0, so a CLI that does not know the field never reads the
+/// wait as a wedge (FSHW-218). `since` is a wall-clock stamp, and a CLI that subtracts it from its
 /// own wall clock counts a sleep of the box as running time.
 let private statusPayload (clockOf: DateTime -> RunningClock option) (status: PluginStatus) : obj =
     match status with
@@ -214,10 +217,21 @@ let private statusPayload (clockOf: DateTime -> RunningClock option) (status: Pl
             |> Option.map (fun c -> int64 (read c).TotalMilliseconds)
             |> Option.toNullable
 
+        let quietFor, awaitingAdmission =
+            match clock |> Option.map _.Phase with
+            | Some(RunPhase.AwaitingAdmission wait) ->
+                (fun _ -> TimeSpan.Zero),
+                box
+                    {| since = wait.Since.ToString("O")
+                       awakeElapsedMs = int64 wait.WaitedFor.TotalMilliseconds |}
+            | Some(RunPhase.Working quietFor) -> (fun _ -> quietFor), null
+            | None -> (fun _ -> TimeSpan.Zero), null
+
         {| tag = "running"
            since = since.ToString("O")
            awakeElapsedMs = ms _.Age
-           quietElapsedMs = ms _.QuietFor |}
+           quietElapsedMs = ms quietFor
+           awaitingAdmission = awaitingAdmission |}
         :> obj
     | Completed(at, _) ->
         {| tag = "completed"

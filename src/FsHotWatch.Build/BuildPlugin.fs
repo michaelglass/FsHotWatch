@@ -1060,20 +1060,84 @@ let private renderRows (rows: ProcessRow list) =
 
 let private seconds (span: TimeSpan) = $"%.1f{span.TotalSeconds}s"
 
-/// Whether a build that was stopped never started: its `dotnet` goes through heavy-run, a
-/// wrapper that queues a command for a slot on the machine, and was still in that queue.
-/// heavy-run says it queued at once, and says it was admitted before the command starts.
+/// What heavy-run, the wrapper a build's `dotnet` goes through to queue for a slot on the
+/// machine, says of that command. It says at once that it queued, and that it was admitted
+/// just before the command starts.
+[<RequireQualifiedAccess>]
+type internal QueueWord =
+    | Queued
+    | Admitted
+    | KilledWhileQueued
+
+/// The word one line of a build's output holds, if it is heavy-run's.
 // slop: allow line scan over CLI output: heavy-run's lines come mixed into the build's own
 // output, and it prints no structured line for a job that is queued.
-let internal neverAdmitted (output: string) : bool =
-    let said (words: string) =
-        output.Split('\n')
-        |> Array.exists (fun line ->
-            line.StartsWith("heavy-run: ", StringComparison.Ordinal)
-            && line.Contains(words, StringComparison.Ordinal))
+let internal queueWordOf (line: string) : QueueWord option =
+    let says (words: string) =
+        line.Contains(words, StringComparison.Ordinal)
 
-    (said " queued behind " || said " killed while queued ")
-    && not (said " admitted after ")
+    if not (line.StartsWith("heavy-run: ", StringComparison.Ordinal)) then
+        None
+    elif says " admitted after " then
+        Some QueueWord.Admitted
+    elif says " killed while queued " then
+        Some QueueWord.KilledWhileQueued
+    elif says " queued behind " then
+        Some QueueWord.Queued
+    else
+        None
+
+/// Whether a build that was stopped never started: it was still in heavy-run's queue.
+let internal neverAdmitted (output: string) : bool =
+    let words = output.Split('\n') |> Array.choose queueWordOf
+    words.Length > 0 && not (Array.contains QueueWord.Admitted words)
+
+/// Where a build stands with heavy-run while it runs.
+[<RequireQualifiedAccess; NoComparison; NoEquality>]
+type private QueueWatch =
+    /// Not queued, as far as it has said.
+    | Outside
+    /// Queued, with the handle that tells the host so.
+    | InQueue of wait: IDisposable
+    /// The build has ended: a late chunk changes nothing.
+    | Ended
+
+/// Reads a build's output as it arrives, and holds `awaitAdmission`'s handle for as long as
+/// heavy-run says the build is queued (FSHW-218). Dispose it once the build has ended.
+type internal AdmissionWatch(awaitAdmission: unit -> IDisposable) =
+    let gate = obj ()
+    let mutable unfinishedLine = ""
+    let mutable state = QueueWatch.Outside
+
+    let hear (word: QueueWord) =
+        match state, word with
+        | QueueWatch.Outside, QueueWord.Queued -> state <- QueueWatch.InQueue(awaitAdmission ())
+        | QueueWatch.InQueue wait, (QueueWord.Admitted | QueueWord.KilledWhileQueued) ->
+            wait.Dispose()
+            state <- QueueWatch.Outside
+        // heavy-run says it again while the build waits, or speaks of a build that never waited.
+        | QueueWatch.InQueue _, QueueWord.Queued
+        | QueueWatch.Outside, (QueueWord.Admitted | QueueWord.KilledWhileQueued)
+        | QueueWatch.Ended, _ -> ()
+
+    /// The next chunk of the build's output, which may end inside a line.
+    member _.Write(chunk: string) : unit =
+        lock gate (fun () ->
+            let lines = (unfinishedLine + chunk).Split('\n')
+            unfinishedLine <- Array.last lines
+
+            for line in lines[.. lines.Length - 2] do
+                queueWordOf line |> Option.iter hear)
+
+    interface IDisposable with
+        member _.Dispose() =
+            lock gate (fun () ->
+                match state with
+                | QueueWatch.InQueue wait -> wait.Dispose()
+                | QueueWatch.Outside
+                | QueueWatch.Ended -> ()
+
+                state <- QueueWatch.Ended)
 
 /// Whether MSBuild said it was cancelled. An interrupted `dotnet build` exits 1, as a compile
 /// error does, so its exit code cannot tell: it announces the cancel, and warns MSB5021 for
@@ -1400,7 +1464,9 @@ let internal createArmedWith
     /// Run one build spawn of `command args` with its side log: attached, read when the
     /// build overran, and deleted before this returns. A build that did not overrun has
     /// its log deleted unread; its reading is never reported.
-    let runWithSideLog (repoRoot: string) command args : ProcessOutcome * TreeTeardown option * SideLogReading =
+    let runWithSideLog (ctx: PluginCtx<BuildMsg>) command args =
+        let repoRoot = ctx.RepoRoot
+
         let sideLog =
             sideLogFor
                 command
@@ -1413,8 +1479,11 @@ let internal createArmedWith
 
         try
             let result, teardown =
+                use watch = new AdmissionWatch(ctx.AwaitAdmission)
+
                 runProcessAccounted
                     (interruptGraceFor sideLog)
+                    (Some watch.Write)
                     command
                     args
                     repoRoot
@@ -1582,7 +1651,7 @@ let internal createArmedWith
     /// staleness climbs the dependency graph one tier per build (AUTOMATION-1518: a version
     /// bump over an incremental tree left 10, then 7, then 1). Each rebuild can reach only
     /// one tier further, so the graph's project count bounds what a converging repair needs.
-    let runSettled (repoRoot: string) command args : ProcessOutcome * TreeTeardown option * SideLogReading =
+    let runSettled (ctx: PluginCtx<BuildMsg>) command args : ProcessOutcome * TreeTeardown option * SideLogReading =
         settleRefAssemblies () |> ignore
 
         let rec settle rebuildsLeft (latest: ProcessOutcome * TreeTeardown option * SideLogReading) =
@@ -1598,9 +1667,9 @@ let internal createArmedWith
                         $"the build left %d{List.length repaired} reference assembly copies stale; building again \
                           against the repaired ones."
 
-                    settle (rebuildsLeft - 1) (runWithSideLog repoRoot command args)
+                    settle (rebuildsLeft - 1) (runWithSideLog ctx command args)
 
-        settle (maxRefRepairRebuilds ()) (runWithSideLog repoRoot command args)
+        settle (maxRefRepairRebuilds ()) (runWithSideLog ctx command args)
 
     /// Post-build contract enforcement, over a walk the caller already took. For every
     /// project the graph knows about, compare the canonical DLL's mtime against the max
@@ -1854,8 +1923,7 @@ let internal createArmedWith
                             try
                                 let ranFrom = FsHotWatch.HostClock.read FsHotWatch.HostClock.system
 
-                                let result, teardown, sideLogReading =
-                                    runSettled ctx.RepoRoot buildCommand buildArgs
+                                let result, teardown, sideLogReading = runSettled ctx buildCommand buildArgs
 
                                 let overrun =
                                     match result with
@@ -2019,7 +2087,7 @@ let internal createArmedWith
                                         let rootRanFrom = FsHotWatch.HostClock.read FsHotWatch.HostClock.system
 
                                         try
-                                            let result, teardown, sideLogReading = runSettled ctx.RepoRoot cmd cmdArgs
+                                            let result, teardown, sideLogReading = runSettled ctx cmd cmdArgs
 
                                             match result with
                                             | Succeeded _ -> outputs <- outputOf result :: outputs

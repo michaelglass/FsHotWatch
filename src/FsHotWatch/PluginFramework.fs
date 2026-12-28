@@ -311,6 +311,13 @@ type PluginCtx<'Msg> =
         /// `EmitTestProgress` say it themselves; call it for work that neither shows, such as
         /// a child process using CPU. Never call it on a timer alone: that hides a wedge.
         ReportProgress: unit -> unit
+        /// Say that this plugin's run waits to be admitted by something outside fshw, such as
+        /// a machine-wide queue its child process goes through, and has not started its work.
+        /// Dispose the handle once the work is admitted, or will never be. Until then the
+        /// silence is not held against the run (`PluginWedge`), and the status says since when
+        /// it waits; disposing counts as progress (`ReportProgress`), so the wedge bound
+        /// counts from the admission. A plugin holds at most one handle at a time.
+        AwaitAdmission: unit -> System.IDisposable
         /// Append an activity log line. Also routes to Logging.info.
         Log: string -> unit
         /// Mark the next terminal transition as TimedOut with `reason`. The
@@ -501,6 +508,13 @@ module BoundedWork =
     /// threshold, so a fixture that forgets to supervise loses no detection.
     let undeclared: string -> System.TimeSpan -> System.IDisposable =
         fun _ _ ->
+            { new System.IDisposable with
+                member _.Dispose() = () }
+
+module Admission =
+    /// The wait for admission of a context with no host behind it: nobody is told.
+    let unobserved: unit -> System.IDisposable =
+        fun () ->
             { new System.IDisposable with
                 member _.Dispose() = () }
 
@@ -900,6 +914,8 @@ type PluginHostServices =
         EndSubtask: PluginName -> string -> unit
         /// See `PluginCtx.ReportProgress`.
         ReportProgress: PluginName -> unit
+        /// See `PluginCtx.AwaitAdmission`.
+        AwaitAdmission: PluginName -> System.IDisposable
         Log: PluginName -> string -> unit
         /// Set the outcome recorded on the next terminal transition. Lets a plugin
         /// flip the run's stored outcome (e.g. to TimedOut) without introducing a
@@ -1576,6 +1592,7 @@ let internal registerHandlerForOwner
           UpdateSubtask = fun key label -> services.UpdateSubtask handler.Name key label
           EndSubtask = fun key -> services.EndSubtask handler.Name key
           ReportProgress = fun () -> services.ReportProgress handler.Name
+          AwaitAdmission = fun () -> services.AwaitAdmission handler.Name
           Log = fun msg -> services.Log handler.Name msg
           CompleteWithTimeout = fun reason -> services.SetNextTerminalOutcome handler.Name (TimedOut reason)
           // Outside a capture window nothing is stored, so there is nothing to withhold.
