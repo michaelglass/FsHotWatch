@@ -161,6 +161,59 @@ let covers (record: TestBaseline.CheckoutRecord) (current: ReceiptTree) : string
 
     fun path digest -> manifest.Contains path || Map.tryFind path record.KnownInputs = Some digest
 
+/// A declared runtime read as a K_P holds it.
+[<RequireQualifiedAccess>]
+type private DeclaredRead =
+    | Held of digest: string
+    /// Nothing exists where the declaration points.
+    | Absent
+
+/// A K_P's `declared` entries by the path declared, a declaration nothing matches included.
+let private declaredReads (entries: (string * string) list) : Map<string, DeclaredRead> =
+    entries
+    |> List.map (fun (path, digest) ->
+        if digest = VerdictInputs.AbsentDeclaration then
+            path.Replace(VerdictInputs.SentinelPrefix, ""), DeclaredRead.Absent
+        else
+            path, DeclaredRead.Held digest)
+    |> Map.ofList
+
+/// Every declared read that differs between T and now, in path order, and how.
+let private declaredMoves (atT: (string * string) list) (now: (string * string) list) : string list =
+    let before = declaredReads atT
+    let after = declaredReads now
+
+    Seq.append (Map.keys before) (Map.keys after)
+    |> Seq.distinct
+    |> Seq.sortWith (fun a b -> String.CompareOrdinal(a, b))
+    |> Seq.choose (fun path ->
+        match Map.tryFind path before, Map.tryFind path after with
+        | b, a when b = a -> None
+        | Some(DeclaredRead.Held _), Some(DeclaredRead.Held _) -> Some $"%s{path} changed"
+        | Some(DeclaredRead.Held _), _ -> Some $"%s{path} went away"
+        | _, Some(DeclaredRead.Held _) -> Some $"%s{path} added"
+        | None, _ -> Some $"%s{path} newly declared, and absent"
+        | Some DeclaredRead.Absent, _ -> Some $"%s{path} no longer declared, and absent at T")
+    |> List.ofSeq
+
+/// The label `declared` of a project whose declared reads moved, with every one that did
+/// (FSHW-213). `atT` is what T's baseline recorded of them, and names them only when it digests
+/// to the label of the K_P T passed at (`kp`): the baseline reads them in a later walk than
+/// the run keyed them in. Without that (a baseline filed before they were recorded, too), the label alone.
+let private declaredMoved
+    (atT: Map<string, string> option)
+    (kp: TestEvidenceKey.Key)
+    (now: (string * string) list)
+    : string =
+    match atT |> Option.map Map.toList with
+    | Some atT when
+        kp.Labels
+        |> List.contains (TestEvidenceKey.DeclaredLabel, TestEvidenceKey.digestEntries atT)
+        ->
+        let named = String.concat ", " (declaredMoves atT now)
+        $"%s{TestEvidenceKey.DeclaredLabel} [%s{named}]"
+    | _ -> TestEvidenceKey.DeclaredLabel
+
 /// Whether T's full pass vouches for `project` now (`BoxProject`). Every K_P refusal is
 /// re-checked here, through the reuse path's own `TestEvidenceRun.reuseRefusal`: the record
 /// at the K_P T's baseline names must be the newest there and a pass, no newer fail may stand
@@ -172,9 +225,13 @@ let covers (record: TestBaseline.CheckoutRecord) (current: ReceiptTree) : string
 /// labels are computed from NOW (`contentInputs` of its `TestEvidenceKey.Inputs`, the very
 /// entries the K_P is computed from) must be one `covered` accepts (`covers`): a path either
 /// manifest names, or a known input unchanged since T. Any other refuses the project.
+///
+/// `declaredAtT` is each project's declared reads as T's baseline recorded them: a refusal names
+/// the moved ones from it (`declaredMoved`), and nothing is refused or accepted by it.
 let judgeProject
     (store: OutcomeRecords.IOutcomeStore)
     (fullKeys: Map<string, string>)
+    (declaredAtT: Map<string, Map<string, string>>)
     (covered: string -> string -> bool)
     (currentInputs: Map<string, Result<TestEvidenceKey.Inputs, string>>)
     (compileInputs: Map<string, string * string>)
@@ -210,18 +267,28 @@ let judgeProject
                 |> List.filter (fun (path, digest) -> not (covered path digest))
                 |> List.map fst
             with
-            | [] -> Ok(kp, passedAt, TestEvidenceKey.compute inputs)
+            | [] -> Ok(kp, passedAt, inputs)
             | outside ->
                 let paths = String.concat ", " outside
                 Error $"its K_P covers inputs outside the baseline manifest: %s{paths}")
-        |> Result.bind (fun (kp, passedAt, now) ->
+        |> Result.bind (fun (kp, passedAt, inputs) ->
+            let now = TestEvidenceKey.compute inputs
+
             match
                 TestEvidenceKey.moved kp.Labels now.Labels
                 |> List.filter (treeContentLabels.Contains >> not)
             with
             | [] -> Ok(now, passedAt)
             | moved ->
-                let names = String.concat ", " moved
+                let names =
+                    moved
+                    |> List.map (fun label ->
+                        if label = TestEvidenceKey.DeclaredLabel then
+                            declaredMoved (Map.tryFind project declaredAtT) kp inputs.Declared
+                        else
+                            label)
+                    |> String.concat ", "
+
                 Error $"its K_P moved beyond the tree's file contents since T (%s{names})")
         |> Result.bind (fun (now, passedAt) ->
             match TestEvidenceRun.reuseRefusal (Some store) now passedAt with
@@ -251,7 +318,8 @@ let judge
 
     Seq.concat [ Map.keys record.FullKeys; Map.keys record.Unkeyed; Map.keys currentInputs ]
     |> Seq.distinct
-    |> Seq.map (fun project -> project, judgeProject store record.FullKeys covered currentInputs compileInputs project)
+    |> Seq.map (fun project ->
+        project, judgeProject store record.FullKeys record.Declared covered currentInputs compileInputs project)
     |> Map.ofSeq
 
 /// T's full pass as this checkout's ledger records an own one (`FullSuiteBaseline`): its run,

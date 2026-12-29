@@ -65,6 +65,7 @@ let private recordWith (analyses: Map<string, TestBaseline.RowAnalysis>) : TestB
       FullKeys = Map.empty
       Unkeyed = Map.empty
       KnownInputs = Map.empty
+      Declared = Map.empty
       FiledAt = DateTimeOffset.MinValue
       RuntimeCoverage = Map.empty
       CompileModel = Map.empty }
@@ -290,7 +291,7 @@ let ``a test-baseline record filed by checkout A resolves in checkout B through 
                 "/ws/a"
                 projectsOf
                 (fun () -> Map.ofList [ "TA", Ok (fullKeyOf "TA").Value.Text ])
-                (fun () -> [])
+                (fun () -> { Content = []; Declared = Map.empty })
                 (fun () -> identities)
                 (fun () -> Map.empty)
                 producer

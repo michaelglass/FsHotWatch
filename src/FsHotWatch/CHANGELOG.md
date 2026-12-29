@@ -21,6 +21,8 @@
 - feat!: `DaemonLifecycle.ExitReason.StopRequested` carries a `StopRequester` (FSHW-214).
 - feat: `IdleExit.overrideWindow`, the idle window `FSHW_IDLE_EXIT_MIN` gives a daemon, and `DaemonStop.StopRpc.name`
   and `tryOfName` (FSHW-214).
+- feat: `TestEvidenceKey.digestEntries` and `TestEvidenceKey.DeclaredLabel` are public, so that a record of a project's
+  declared reads can be checked against the `declared` label of its key (FSHW-213).
 
 ## 0.10.0-alpha.139 - 2026-12-27
 
