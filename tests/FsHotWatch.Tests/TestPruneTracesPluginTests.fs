@@ -181,6 +181,24 @@ let private runsOf (root: string) project =
     use store = TraceStore.Store.Open(Path.Combine(root, ".fshw", "test-traces.db"))
     store.Runs project
 
+/// Whether the trace store at `root` holds a run of `project`, read without creating or
+/// migrating the file (the plugin owns that) and never throwing.
+let private storedYet (root: string) (project: string) =
+    let path = Path.Combine(root, ".fshw", "test-traces.db")
+
+    File.Exists path
+    && (try
+            use conn =
+                new Microsoft.Data.Sqlite.SqliteConnection($"Data Source=%s{path};Mode=ReadOnly;Pooling=False")
+
+            conn.Open()
+            use cmd = conn.CreateCommand()
+            cmd.CommandText <- "SELECT COUNT(*) FROM trace_runs WHERE test_project = @p"
+            cmd.Parameters.AddWithValue("@p", project) |> ignore
+            (cmd.ExecuteScalar() :?> int64) > 0L
+        with _ ->
+            false)
+
 [<Fact(Timeout = 60000)>]
 let ``a traced project runs its woven copy, and its traces are stored and logged`` () =
     withTempDir "tp-traced" (fun root ->
@@ -528,24 +546,6 @@ let ``a traced run joins against the analysis admitted while it ran, however far
         finally
             release.Set())
 
-/// Whether the trace store at `root` holds a run of `project`, read without creating or
-/// migrating the file (the plugin owns that) and never throwing.
-let private storedYet (root: string) (project: string) =
-    let path = Path.Combine(root, ".fshw", "test-traces.db")
-
-    File.Exists path
-    && (try
-            use conn =
-                new Microsoft.Data.Sqlite.SqliteConnection($"Data Source=%s{path};Mode=ReadOnly;Pooling=False")
-
-            conn.Open()
-            use cmd = conn.CreateCommand()
-            cmd.CommandText <- "SELECT COUNT(*) FROM trace_runs WHERE test_project = @p"
-            cmd.Parameters.AddWithValue("@p", project) |> ignore
-            (cmd.ExecuteScalar() :?> int64) > 0L
-        with _ ->
-            false)
-
 [<Fact(Timeout = 60000)>]
 let ``a traced project's traces are stored as soon as it finishes, while the rest of the run still runs`` () =
     // AUTOMATION-1484: ingestion waited for the whole run, so a confirm's tail after its
@@ -695,6 +695,16 @@ let ``a rerun whose symbol index never folds still answers with its host's resul
             |> Option.map _.ActivityTail
             |> Option.defaultValue []
 
-        test <@ activity |> List.contains $"traces: T not recorded — %s{TraceRun.RunOverReason}" @>
+        // Told that the run is over, the ingestion has 2 s (`TraceWait.untilLeft`) to store its refusal.
+        // A box too busy for that gets the run's own line instead, and the refusal is stored later. Both
+        // are true, so which one comes is not the test's claim (FSHW-218).
+        let refusalStored = $"traces: T not recorded — %s{TraceRun.RunOverReason}"
+
+        let refusalLeft =
+            $"traces: the run did not wait for T; traces that were not being written yet are not recorded — %s{TraceRun.RunOverReason}"
+
+        test <@ activity |> List.exists (fun line -> line = refusalStored || line = refusalLeft) @>
+
+        waitUntilOr "the refusal of T's traces to be stored" (fun () -> storedYet root "T") HangWaitMs
         let run = runsOf root "T" |> List.exactlyOne
         test <@ (run.Status, run.Reason) = (TraceStore.FailedToRecord, TraceRun.RunOverReason) @>)

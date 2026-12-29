@@ -193,7 +193,7 @@ let ``a plugin that ran through a sleep is not declared wedged`` () =
                 |> List.map (fun (plugin, started) ->
                     { Plugin = plugin
                       StartedAt = started
-                      LastProgressAt = started })
+                      Phase = PluginHost.PhaseStamp.Working started })
               QueuedResults = []
               AnyBusy = true
               LastActivityAt = now () }

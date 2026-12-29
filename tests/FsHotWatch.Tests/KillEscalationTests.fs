@@ -827,6 +827,6 @@ let ``only an accounted spawn leads its own process group`` () =
     // A caller with a terminal keeps its children in its own group (see `ownProcessGroup`).
     if Console.IsInputRedirected then
         let accountedPid, accountedGroup =
-            pidAndGroup (fst (runProcessAccounted None "sh" script "/tmp" [] bounds))
+            pidAndGroup (fst (runProcessAccounted None None "sh" script "/tmp" [] bounds))
 
         Assert.Equal<string>(accountedPid, accountedGroup)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `fshw status`, and the progress lines of `check` and `confirm`, say that a build waits for admission and since when:
+  `waiting for admission since 14:02:07 (1h 5m): queued, its work has not started` (FSHW-218).
 - feat: `fshw analyze` runs only the configured analyzers on the tree on disk, with the analyzer set and
   warnings-as-errors of `check`. It starts no build, no test and no daemon. It exits 0 when clean, 1 with each finding
   (file, line, code), and another code when it could not finish (FSHW-217).

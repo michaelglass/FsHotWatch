@@ -2985,6 +2985,7 @@ let private stubBuildCtx (claim: string * string -> SharedRunClaim) (isRunning: 
       UpdateSubtask = fun _ _ -> ()
       EndSubtask = ignore
       ReportProgress = ignore
+      AwaitAdmission = FsHotWatch.PluginFramework.Admission.unobserved
       Log = ignore
       CompleteWithTimeout = ignore
       WithholdFromCache = ignore
