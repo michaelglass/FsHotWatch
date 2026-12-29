@@ -11,6 +11,9 @@
   (FSHW-221).
 - fix: `test-rerun` waits for the first build of a daemon that has just started. It used to launch over output that
   build had yet to write, and answered that nothing was verified (FSHW-221).
+- fix: when a check's wait on the daemon gives up, the reason in the verdict and in the `-a` envelope names that wait and
+  its limit. A scan wait's reason was "the check ended without publishing a verdict for this invocation", and a verdict
+  wait's was that coverage could not be confirmed (FSHW-222).
 - feat: `fshw status`, and the progress lines of `check` and `confirm`, say that a build waits for admission and since when:
   `waiting for admission since 14:02:07 (1h 5m): queued, its work has not started` (FSHW-218).
 

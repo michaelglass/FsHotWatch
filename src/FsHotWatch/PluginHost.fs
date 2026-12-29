@@ -334,7 +334,8 @@ type PluginHost
     let progressAt =
         ConcurrentDictionary<string, System.DateTime>(System.StringComparer.Ordinal)
 
-    // The latest progress of any plugin, a run's start and end included, on the awake clock.
+    // The latest progress of any plugin, a run's start and end included, or of the scan, on the
+    // awake clock.
     let mutable lastProgressTicks = awakeNow().Ticks
 
     let touchProgress () =
@@ -1116,12 +1117,17 @@ type PluginHost
     /// Note that `pluginName` just made progress: its run is not wedged as of now.
     member _.NoteProgress(pluginName: string) = noteProgress pluginName
 
+    /// Note that the daemon's scan just finished checking a file. It belongs to no plugin, so
+    /// it moves `LastProgressAt` alone: no plugin's silence is judged by it.
+    member _.NoteScanProgress() = touchProgress ()
+
     /// The awake clock this host's stamps are taken on.
     member _.AwakeNow() : System.DateTime = awakeNow ()
 
-    /// When any plugin last made progress, on the awake clock: it started or ended a run,
-    /// finished a subtask, reported a test result, or said so (`NoteProgress`). What a check's
-    /// own wait is bounded from (`Ipc.WaitBound.WithoutProgress`). It is now for as long as a
+    /// When any plugin or the scan last made progress, on the awake clock: a plugin started or
+    /// ended a run, finished a subtask, reported a test result, or said so (`NoteProgress`), or
+    /// the scan finished checking a file (`NoteScanProgress`). What a check's own waits are
+    /// bounded from (`Ipc.WaitBound.WithoutProgress`). It is now for as long as a
     /// run waits for admission: a check that gave up on a queued build would lose its place (FSHW-218).
     member _.LastProgressAt() : System.DateTime =
         if admissionWaits.IsEmpty then

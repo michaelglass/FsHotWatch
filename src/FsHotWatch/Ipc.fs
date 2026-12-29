@@ -139,9 +139,9 @@ let declaredOutputReply (name: string) (schema: Plugin.ReplySchema) (output: str
 let commandOutputReply (name: string) (output: string) : string =
     declaredOutputReply name Plugin.ReplySchema.undeclared output
 
-/// Default hard bound on a `WaitForComplete` verdict wait when the client
-/// imposes no timeout of its own, counted from the last progress any plugin made
-/// (`WaitBound.WithoutProgress`), so it only ever trips on a genuinely-wedged plugin.
+/// Default hard bound on a check's waits, `WaitForScan` and a `WaitForComplete` whose client
+/// imposes no timeout of its own, counted from the last progress any plugin or the scan made
+/// (`WaitBound.WithoutProgress`), so it only ever trips on genuinely wedged work.
 let DefaultVerdictDeadline = TimeSpan.FromMinutes 60.0
 
 /// Completes after `left`, and after whatever `extension` still grants each time it is reached.
@@ -154,14 +154,22 @@ let rec private expireAfter (extension: unit -> TimeSpan) (ct: CancellationToken
             do! expireAfter extension ct more
     }
 
-/// What bounds a check's wait for its verdict.
+/// A client's wait that gave up at its limit. The message names the wait and the limit.
+///
+/// Its own type because the type's name is what crosses the wire beside the message
+/// (`CommonErrorData.TypeName`): a check tells a wait that gave up from any other fault by it,
+/// never by the message's words, and puts the message in its verdict (FSHW-222).
+type WaitGaveUpException(message: string) =
+    inherit TimeoutException(message)
+
+/// What bounds a client's wait on daemon work.
 [<RequireQualifiedAccess>]
 type WaitBound =
     /// The client's own limit, counted from the call, whatever the run is doing.
     | After of TimeSpan
-    /// The daemon's limit when the client set none: this long with no plugin making progress
-    /// (`PluginHost.LastProgressAt`), so a slow run that is still working is waited out
-    /// (FSHW-130).
+    /// The daemon's limit when the client set none: this long with neither a plugin nor the
+    /// scan making progress (`PluginHost.LastProgressAt`), so a slow run that is still working
+    /// is waited out (FSHW-130).
     | WithoutProgress of TimeSpan
 
 /// Resolve the verdict-wait deadline from an optional override string (the
@@ -542,7 +550,7 @@ type DaemonRpcTarget
     let trackedWith
         (start: OperationWatchdog.Watchdog -> OperationWatchdog.OpToken)
         (extendedBy: TimeSpan -> TimeSpan)
-        (deadlineMessage: TimeSpan -> string)
+        (atDeadline: TimeSpan -> exn)
         (name: string)
         (f: CancellationToken -> Task<'a>)
         : Task<'a> =
@@ -566,7 +574,7 @@ type DaemonRpcTarget
 
                         return raise (OperationCanceledException disconnected)
                     elif obj.ReferenceEquals(winner, expiry) then
-                        return raise (TimeoutException(deadlineMessage d))
+                        return raise (atDeadline d)
                     else
                         // Cancel the timer so its registration doesn't outlive the call.
                         timeoutCts.Cancel()
@@ -586,21 +594,36 @@ type DaemonRpcTarget
 
     let notExtended (_: TimeSpan) = TimeSpan.Zero
 
+    /// What a wait whose limit is counted from the last progress is still granted.
+    let sinceLastProgress (deadline: TimeSpan) =
+        config.Host.LastProgressAt() + deadline - config.Host.AwakeNow()
+
     /// `trackedWith` for an RPC that does its own work: stuck past the threshold is stuck.
     let trackedTask (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
-        trackedWith (fun w -> w.Begin name) notExtended (wedgedAtDeadline name) name f
+        trackedWith (fun w -> w.Begin name) notExtended (fun d -> TimeoutException(wedgedAtDeadline name d)) name f
 
     /// `trackedWith` for a client's wait on daemon work. It lasts as long as that work, so it
     /// is judged by whether the work is moving: a cold scan holds one for minutes, and
     /// telling that reader to `fshw stop` discards the scan (AUTOMATION-1520).
-    let trackedWaitExtended
+    ///
+    /// One that reaches its limit ends in a `WaitGaveUpException`.
+    let trackedWaitUntil
         (extendedBy: TimeSpan -> TimeSpan)
+        (gaveUp: TimeSpan -> string)
         (name: string)
         (f: CancellationToken -> Task<'a>)
         : Task<'a> =
         trackedWith
             (fun w -> w.BeginWait(name, config.WorkQuietFor))
             extendedBy
+            (fun d -> WaitGaveUpException(gaveUp d))
+            name
+            f
+
+    /// `trackedWaitUntil` bounded from the call.
+    let trackedWait (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
+        trackedWaitUntil
+            notExtended
             (fun d ->
                 if OperationWatchdog.isAdvancing (config.WorkQuietFor()) then
                     $"%s{name} gave up after %d{int d.TotalSeconds}s, but the work it waits on is still moving: \
@@ -610,9 +633,16 @@ type DaemonRpcTarget
             name
             f
 
-    /// `trackedWaitExtended` bounded from the call.
-    let trackedWait (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
-        trackedWaitExtended notExtended name f
+    /// `trackedWaitUntil` bounded from the last progress of the work it waits on, so work that
+    /// is slow but moving is waited out.
+    let trackedWaitWhileMoving (name: string) (f: CancellationToken -> Task<'a>) : Task<'a> =
+        trackedWaitUntil
+            sinceLastProgress
+            (fun d ->
+                $"%s{name} made no progress for its %d{int d.TotalSeconds}s deadline — the daemon is wedged on this \
+                  operation. %s{OperationWatchdog.recoveryAction ()}")
+            name
+            f
 
     /// Run a registered command under `requester`, the token its requests hold their
     /// intents for, and reply with its result or the unknown-command sentinel.
@@ -936,11 +966,12 @@ type DaemonRpcTarget
     ///
     /// The wait itself (`WaitForScanGeneration`) races only daemon shutdown, never a
     /// clock — the scan has no meaningful per-scan budget of its own. Its boundedness
-    /// comes from the `trackedTask` seam instead.
+    /// comes from the seam instead, counted from the scan's last progress: a cold scan of over
+    /// an hour that is still checking files is waited out (FSHW-222).
     member _.WaitForScan(afterGeneration: int64) : Task<string> =
         // The scan is the daemon's, shared by every waiter: a dropped client only stops
         // waiting on it.
-        trackedWait "WaitForScan" (fun _ ->
+        trackedWaitWhileMoving "WaitForScan" (fun _ ->
             task {
                 Logging.debug "rpc" $"WaitForScan(%d{afterGeneration}) called"
                 do! config.WaitForScanGeneration(afterGeneration)
@@ -955,19 +986,14 @@ type DaemonRpcTarget
     member this.WaitForComplete(timeoutMs: int) : Task<string> =
         // Plugin runs are the daemon's, shared by every waiter and the watcher: a dropped
         // client only stops waiting on them.
-        let bound =
-            if timeoutMs <= 0 then
-                WaitBound.WithoutProgress(ambientRpcDeadline ())
-            else
-                WaitBound.After(TimeSpan.FromMilliseconds(float timeoutMs))
-
         // The seam's backstop follows the same rule as the wait it backs.
-        let extendedBy (deadline: TimeSpan) =
-            match bound with
-            | WaitBound.After _ -> TimeSpan.Zero
-            | WaitBound.WithoutProgress _ -> config.Host.LastProgressAt() + deadline - config.Host.AwakeNow()
+        let bound, tracked =
+            if timeoutMs <= 0 then
+                WaitBound.WithoutProgress(ambientRpcDeadline ()), trackedWaitWhileMoving
+            else
+                WaitBound.After(TimeSpan.FromMilliseconds(float timeoutMs)), trackedWait
 
-        trackedWaitExtended extendedBy "WaitForComplete" (fun _ ->
+        tracked "WaitForComplete" (fun _ ->
             task {
                 let statuses = config.Host.GetAllStatuses()
 
