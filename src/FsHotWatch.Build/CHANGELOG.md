@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.66 - 2026-12-29
+
 - fix: a build tells the daemon while it waits in heavy-run's queue, so the daemon does not stop itself over it. A build
   command that holds heavy-run's output back until it ends cannot (FSHW-218).
 

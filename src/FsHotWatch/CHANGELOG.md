@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.141 - 2026-12-29
+
 - fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without
   progress, no longer that long after the call. Each file the scan checks counts as progress, and so does a plugin's own,
   such as the build the scan waits for. A cold scan of over an hour was cut off while it was still checking (FSHW-222).

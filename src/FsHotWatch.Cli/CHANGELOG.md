@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.178 - 2026-12-29
+
 - feat: a daemon that `test-rerun` starts runs only the tests asked for. The runs it owes, the full suite where there is
   no valid baseline, wait until `check` or `confirm` asks for them, so they neither widen the rerun nor hold it back.
   With an idle window set by `FSHW_IDLE_EXIT_MIN`, a narrowed rerun without a baseline now starts that daemon and leaves
