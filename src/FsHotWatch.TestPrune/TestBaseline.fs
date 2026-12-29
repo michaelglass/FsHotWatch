@@ -100,6 +100,17 @@ type Facts =
         CompileModel: Map<string, AdditiveModelChange.ProjectShape>
     }
 
+/// The K_P inputs of the projects at T that its record keeps beside the manifest, read in one
+/// walk of the tree.
+type ProjectInputs =
+    {
+        /// Every content input (path, digest) of every project (`BoxBaseline.contentInputs`).
+        Content: (string * string) list
+        /// Each project's declared runtime reads (`TestEvidenceKey.Inputs.Declared`): each path
+        /// and its digest.
+        Declared: Map<string, Map<string, string>>
+    }
+
 /// Why no baseline was filed. Each names the condition that failed.
 [<RequireQualifiedAccess>]
 type Refusal =
@@ -252,6 +263,11 @@ type CheckoutRecord =
         /// (`TestEvidenceKey.EvidenceKnownInputs`), each with its digest at T: a box baseline
         /// accepts such an input of a project's content labels only while it is unchanged.
         KnownInputs: Map<string, string>
+        /// Each project's declared runtime reads at T, each with its digest
+        /// (`ProjectInputs.Declared`, FSHW-213): what a refusal names the moved ones from. A
+        /// project with none declared has an empty map; every project of a record filed before
+        /// they were recorded is absent.
+        Declared: Map<string, Map<string, string>>
         /// When the record was filed.
         FiledAt: DateTimeOffset
         /// Each project's shape at T (`Facts.CompileModel`). Empty for a record filed before
@@ -302,6 +318,16 @@ let private stringsOf (o: JsonElement) (name: string) : Map<string, string> =
         named.EnumerateObject()
         |> Seq.filter (fun p -> p.Value.ValueKind = JsonValueKind.String)
         |> Seq.map (fun p -> p.Name, p.Value.GetString())
+        |> Map.ofSeq
+    | _ -> Map.empty
+
+/// The record's `declared`: each project's declared runtime reads and their digests at T. Only
+/// what a refusal says is read from them (`BoxBaseline.judgeProject`), never whether it refuses.
+let private declaredOf (o: JsonElement) : Map<string, Map<string, string>> =
+    match Json.tryProp o "declared" with
+    | Some projects when projects.ValueKind = JsonValueKind.Object ->
+        projects.EnumerateObject()
+        |> Seq.map (fun p -> p.Name, stringsOf projects p.Name)
         |> Map.ofSeq
     | _ -> Map.empty
 
@@ -438,6 +464,7 @@ let private parseRecord
                       FullKeys = stringsOf o "projects"
                       Unkeyed = stringsOf o "unkeyed"
                       KnownInputs = stringsOf o "knownInputs"
+                      Declared = declaredOf o
                       FiledAt = filedAt
                       CompileModel = compileModelOf o
                       RuntimeCoverage = runtimeCoverageOf o }
@@ -679,6 +706,7 @@ let private baselineOutputs
     (rows: FiledRow list)
     (passes: FullPasses)
     (knownInputs: (string * string) list)
+    (declared: Map<string, Map<string, string>>)
     (runtimeCoverage: Map<string, RuntimeCoverageBaseline>)
     : string =
     let o = JsonObject()
@@ -714,6 +742,17 @@ let private baselineOutputs
         known[path] <- digest
 
     o["knownInputs"] <- known
+    let declaredReads = JsonObject()
+
+    for KeyValue(project, digests) in declared do
+        let d = JsonObject()
+
+        for KeyValue(path, digest) in digests do
+            d[path] <- digest
+
+        declaredReads[project] <- d
+
+    o["declared"] <- declaredReads
     let model = JsonObject()
 
     let strings (values: string list) =
@@ -772,14 +811,15 @@ let internal knownInputsAt
 /// (`fullKeys`, which hashes the tree) and the index's file keys are read only once those
 /// hold. A project with no K_P is left out and named, as long as another has one. Every
 /// analysable file is pinned to its analysis record in `store`, read under `root` through each project `projectsOf` says compiles it (`pinRows`), or nothing is filed.
-/// The index's complete runtime coverage (`runtimeCoverage`) is filed for the projects T passed.
+/// The index's complete runtime coverage (`runtimeCoverage`) and each project's declared reads
+/// (`projectInputs`) are filed for the projects T passed.
 /// Never throws for a store that cannot be written: that is `NotFiled`.
 let file
     (store: OutcomeRecords.IOutcomeStore option)
     (root: string)
     (projectsOf: string -> string list)
     (fullKeys: unit -> Map<string, Result<string, string>>)
-    (contentInputs: unit -> (string * string) list)
+    (projectInputs: unit -> ProjectInputs)
     (fileKeys: unit -> Map<string, string>)
     (runtimeCoverage: unit -> Map<string, RuntimeCoverageBaseline>)
     (producer: Producer)
@@ -803,6 +843,9 @@ let file
             |> Result.map (fun rows -> passes, rows))
         |> Result.bind (fun (passes, rows) ->
             let key = keyOf tree
+            let inputs = projectInputs ()
+
+            let passed project _ = passes.Passed.ContainsKey project
 
             let outputs =
                 baselineOutputs
@@ -810,9 +853,9 @@ let file
                     tree
                     rows
                     passes
-                    (knownInputsAt root entries (contentInputs ()))
-                    (runtimeCoverage ()
-                     |> Map.filter (fun project _ -> passes.Passed.ContainsKey project))
+                    (knownInputsAt root entries inputs.Content)
+                    (inputs.Declared |> Map.filter passed)
+                    (runtimeCoverage () |> Map.filter passed)
 
             match
                 OutcomeStore.Through.supersede store (recordOf key tree (Some facts.RunId) producer) (Some outputs)

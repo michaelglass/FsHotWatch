@@ -56,6 +56,7 @@ let private recordOf (entries: (string * string) list) (analysed: string list) :
       FullKeys = Map.empty
       Unkeyed = Map.empty
       KnownInputs = Map.empty
+      Declared = Map.empty
       FiledAt = DateTimeOffset.MinValue
       RuntimeCoverage = Map.empty
       CompileModel = Map.empty }
@@ -722,6 +723,7 @@ let private judgedWith
     BoxBaseline.judgeProject
         store
         (Map.ofList [ "P", fullKeyText atT ])
+        Map.empty
         coveredAtT
         (Map.ofList [ "P", now ])
         compileInputs
@@ -931,6 +933,73 @@ let ``a project whose K_P moved outside the tree's file contents is refused, nam
 
         test <@ why.Contains "moved beyond the tree's file contents" && why.Contains label @>)
 
+/// The refusal of P, whose declared reads were `atT` at T and are `now`, by a T whose record holds
+/// `recorded` of them.
+let private declaredRefusal
+    (recorded: Map<string, string>)
+    (atT: (string * string) list)
+    (now: (string * string) list)
+    =
+    withTempDir "box" (fun dir ->
+        let store = storeIn dir
+        let declaring reads = { inputsWith [] with Declared = reads }
+        let kp = TestEvidenceKey.compute (declaring atT)
+        fileOutcome store kp "full" OutcomeStore.Outcome.Pass (at 0)
+
+        BoxBaseline.judgeProject
+            store
+            (Map.ofList [ "P", fullKeyText kp ])
+            (Map.ofList [ "P", recorded ])
+            coveredAtT
+            (Map.ofList [ "P", Ok(declaring now) ])
+            compileInputs
+            "P"
+        |> refusal)
+
+/// The entry of a declaration nothing matches, as `TestEvidenceKey.inputsFor` makes it.
+let private absent (path: string) =
+    VerdictInputs.SentinelPrefix + path, VerdictInputs.AbsentDeclaration
+
+[<Fact>]
+[<Trait("Issue", "FSHW-213")>]
+let ``a refusal for the declared reads names every one that changed, was added or went away, and no other`` () =
+    let atT =
+        [ "CHANGELOG.md", "c1"
+          "docs/gone.md", "g"
+          "docs/same.md", "s"
+          "only.md", "o"
+          absent "later.md"
+          absent "never.md"
+          absent "dropped.md" ]
+
+    let now =
+        [ "CHANGELOG.md", "c2"
+          "docs/new.md", "n"
+          "docs/same.md", "s"
+          "later.md", "l"
+          absent "only.md"
+          absent "never.md"
+          absent "typo.md" ]
+
+    let expected =
+        "declared [CHANGELOG.md changed, docs/gone.md went away, docs/new.md added, "
+        + "dropped.md no longer declared, and absent at T, later.md added, only.md went away, "
+        + "typo.md newly declared, and absent]"
+
+    test
+        <@
+            declaredRefusal (Map.ofList atT) atT now = $"its K_P moved beyond the tree's file contents since T (%s{expected})"
+        @>
+
+[<Fact>]
+[<Trait("Issue", "FSHW-213")>]
+let ``GUARD: recorded reads that are not the ones T's K_P digests name nothing`` () =
+    // A file moved between the walk that keyed T's run and the one its baseline read them in.
+    let why =
+        declaredRefusal (Map.ofList [ "CHANGELOG.md", "c1.5" ]) [ "CHANGELOG.md", "c1" ] [ "CHANGELOG.md", "c1.5" ]
+
+    test <@ why = "its K_P moved beyond the tree's file contents since T (declared)" @>
+
 [<Fact>]
 let ``GUARD: a project whose content labels digest a file neither T's manifest nor the working tree names is refused, and runs whole``
     ()
@@ -1020,6 +1089,7 @@ let ``GUARD: a known input the manifest never holds counts only while its digest
             BoxBaseline.judgeProject
                 store
                 (Map.ofList [ "P", fullKeyText (kpWith []) ])
+                Map.empty
                 (fun path digestNow -> coveredAtT path digestNow || (path = tools && digestNow = "sha256:tools-at-T"))
                 (Map.ofList [ "P", Ok(withTools digest) ])
                 compileInputs
@@ -1070,6 +1140,7 @@ let ``a project whose closure gained a file the working tree names is vouched fo
                 BoxBaseline.judgeProject
                     store
                     (Map.ofList [ "P", fullKeyText (kpWith []) ])
+                    Map.empty
                     (BoxBaseline.covers record working)
                     (Map.ofList [ "P", Ok now ])
                     compileInputs
@@ -1143,7 +1214,8 @@ let ``every other miss refuses the project and says why`` () =
         let now = Map.ofList [ "P", Ok(inputsWith []) ]
 
         let judged fullKeys current inputs =
-            BoxBaseline.judgeProject store fullKeys coveredAtT current inputs "P" |> refusal
+            BoxBaseline.judgeProject store fullKeys Map.empty coveredAtT current inputs "P"
+            |> refusal
 
         test <@ (judged Map.empty now compileInputs).Contains "names no full-run K_P" @>
         test <@ (judged (Map.ofList [ "P", "not a key" ]) now compileInputs).Contains "names no full-run K_P" @>
@@ -1190,6 +1262,7 @@ let ``a record at T's named key that carries no K_P refuses the project`` () =
             BoxBaseline.judgeProject
                 store
                 (Map.ofList [ "P", foreign.Value.Text ])
+                Map.empty
                 coveredAtT
                 (Map.ofList [ "P", Ok(inputsWith []) ])
                 compileInputs

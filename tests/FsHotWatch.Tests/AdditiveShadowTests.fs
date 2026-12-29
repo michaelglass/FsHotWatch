@@ -147,7 +147,7 @@ let private fileTWith
             Root
             projectsOf
             (fun () -> Map.ofList [ "TA", Ok fullKey.Value.Text ])
-            (fun () -> [])
+            (fun () -> { Content = []; Declared = Map.empty })
             (fun () -> identities)
             (fun () -> Map.empty)
             producer

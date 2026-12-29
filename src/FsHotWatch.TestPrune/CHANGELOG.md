@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat: when the box baseline refuses a project because its declared reads moved, the `box-baseline: adopted tree …` line
+  names each one that changed, was added or went away: `(declared [CHANGELOG.md changed, docs/a.md added])` (FSHW-213). It
+  said `(declared)` alone, so nobody could tell which file made the project run whole. A `test-baseline` record now keeps
+  a digest per declared read of each project. One filed before keeps the old text, and no refusal depends on the digests.
+
 ## 0.13.0-alpha.138 - 2026-12-28
 
 - feat: a red test run prints the assertion message of each failed test its CTRF report holds, so a log that is all that
