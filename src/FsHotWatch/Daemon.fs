@@ -5518,9 +5518,14 @@ let private performScan
                                             scanRetryBudget
                                             ctx.Pipeline.CheckConcurrencyBound
                                             (fun proj f -> thunks[(proj, f)])
-                                            (function
-                                            | ScanCheck.Published result -> emitChecked result
-                                            | ScanCheck.RecordOnly -> async.Return())
+                                            (fun check ->
+                                                async {
+                                                    match check with
+                                                    | ScanCheck.Published result -> do! emitChecked result
+                                                    | ScanCheck.RecordOnly -> ()
+
+                                                    host.NoteScanProgress()
+                                                })
                                             work
                                         |> CheckCaller.withinBulk "scan"
                                 finally

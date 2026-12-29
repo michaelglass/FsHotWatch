@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.14.0-alpha.178 - 2026-12-29
+
 - feat: a daemon that `test-rerun` starts runs only the tests asked for. The runs it owes, the full suite where there is
   no valid baseline, wait until `check` or `confirm` asks for them, so they neither widen the rerun nor hold it back.
   With an idle window set by `FSHW_IDLE_EXIT_MIN`, a narrowed rerun without a baseline now starts that daemon and leaves
@@ -11,6 +13,9 @@
   (FSHW-221).
 - fix: `test-rerun` waits for the first build of a daemon that has just started. It used to launch over output that
   build had yet to write, and answered that nothing was verified (FSHW-221).
+- fix: when a check's wait on the daemon gives up, the reason in the verdict and in the `-a` envelope names that wait and
+  its limit. A scan wait's reason was "the check ended without publishing a verdict for this invocation", and a verdict
+  wait's was that coverage could not be confirmed (FSHW-222).
 - fix: a `test-rerun` whose build does not compile lists the errors, with file, line and message, and asks the daemon for
   no tests, so no `beforeRun` hook runs over the old output and blames it. It also waits for a build that an edit
   started in a daemon already running. An in-process rerun lists the same errors, where it gave the last five lines of

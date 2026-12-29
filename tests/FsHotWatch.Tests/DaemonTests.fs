@@ -3952,6 +3952,19 @@ let ``a scan whose model is replaced as a result is published starts again on th
         test <@ filesPublishedAbout after fixture = Set.ofList [ "Early.fs"; "Late.fs" ] @>
         test <@ sealedGenerations fixture = [| after |] @>)
 
+/// What a client's wait for the scan is bounded from (FSHW-222).
+[<Fact(Timeout = 90000)>]
+let ``each file a scan checks counts as progress`` () =
+    withPublicationFixture "daemon-scan-progress" (fun fixture ->
+        let daemon = fixture.Daemon
+        let lastPublication = ref DateTime.MinValue
+        daemon.HoldScanPublications(fun _ -> lastPublication.Value <- daemon.Host.AwakeNow())
+
+        daemon.ScanAll() |> Async.RunSynchronously
+
+        test <@ lastPublication.Value > DateTime.MinValue @>
+        test <@ daemon.Host.LastProgressAt() >= lastPublication.Value @>)
+
 [<Fact(Timeout = 90000)>]
 let ``a scan whose model is replaced at every publication fails by name at the attempt limit`` () =
     withPublicationFixture "daemon-scan-publication-storm" (fun fixture ->

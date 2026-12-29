@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.139 - 2026-12-29
+
 - feat: when the box baseline refuses a project because its declared reads moved, the `box-baseline: adopted tree …` line
   names each one that changed, was added or went away: `(declared [CHANGELOG.md changed, docs/a.md added])` (FSHW-213). It
   said `(declared)` alone, so nobody could tell which file made the project run whole. A `test-baseline` record now keeps

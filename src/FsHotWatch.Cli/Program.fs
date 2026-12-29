@@ -1185,12 +1185,16 @@ let internal classifyIpcFaultAt (origin: FaultOrigin) (stackTrace: string option
 /// reconstruction) so `classifyIpcFaultAt` classifies it using the evidence from
 /// where the fault actually happened.
 let private remoteFaultDetails (remote: StreamJsonRpc.RemoteInvocationException) : (exn * string option) option =
+    let timedOut = typeof<TimeoutException>.FullName
+    let waitGaveUp = typeof<FsHotWatch.Ipc.WaitGaveUpException>.FullName
+
     let rec fromCommonErrorData (data: StreamJsonRpc.Protocol.CommonErrorData) =
         match data.TypeName with
+        | name when name = timedOut || name = waitGaveUp ->
+            Some(TimeoutException(data.Message) :> exn, data.StackTrace |> Option.ofObj)
         | "System.OutOfMemoryException" ->
             Some(OutOfMemoryException(data.Message) :> exn, data.StackTrace |> Option.ofObj)
         | "System.OverflowException" -> Some(OverflowException(data.Message) :> exn, data.StackTrace |> Option.ofObj)
-        | "System.TimeoutException" -> Some(TimeoutException(data.Message) :> exn, data.StackTrace |> Option.ofObj)
         | "System.AggregateException" -> data.Inner |> Option.ofObj |> Option.bind fromCommonErrorData
         | _ -> None
 
@@ -1514,7 +1518,8 @@ let internal forceScanAndWait (ipc: IpcOps) (pipeName: string) (invocation: stri
             | _ -> -1L
         | _ -> -1L
 
-    // No client timeout by design: the daemon's RPC seam deadline bounds this wait.
+    // No client timeout by design: the daemon's RPC seam deadline bounds this wait, counted
+    // from the scan's last progress.
     ipc.WaitForScan pipeName afterGeneration |> Async.RunSynchronously
 
 /// How the build that a requested test run needs has ended.

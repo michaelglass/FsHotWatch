@@ -4,6 +4,15 @@
 
 - feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
   (FSHW-225).
+
+## 0.10.0-alpha.141 - 2026-12-29
+
+- fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without
+  progress, no longer that long after the call. Each file the scan checks counts as progress, and so does a plugin's own,
+  such as the build the scan waits for. A cold scan of over an hour was cut off while it was still checking (FSHW-222).
+- feat: `WaitGaveUpException`, a `TimeoutException`, is how a wait that reached its limit in the RPC layer ends. Its
+  message names the wait and the limit (FSHW-222).
+- feat: `PluginHost.NoteScanProgress` (FSHW-222).
 - fix: a file saved while a scan and a build run is checked once, after the build. Its change batch checked it and its
   dependents beside the build, which then replaced the outputs they had read, and the scan checked them again. The batch
   now announces the edit at once and leaves the files to the scan (FSHW-209).
