@@ -1224,6 +1224,22 @@ let rec isVerdictWaitTimeout (ex: exn) : bool =
          && ex.Message.Contains("WaitForComplete timed out", StringComparison.Ordinal))
         || (not (isNull ex.InnerException) && isVerdictWaitTimeout ex.InnerException)
 
+/// The daemon's words when `ex` (walking its inner-exception chain) is a wait that gave up at
+/// its limit (`WaitGaveUpException`): they name the wait and the limit. Recognised by type,
+/// which across the RPC boundary is the remote payload's `TypeName`.
+let rec (|WaitGaveUp|_|) (ex: exn) : string option =
+    match ex with
+    | null -> None
+    | :? FsHotWatch.Ipc.WaitGaveUpException -> Some ex.Message
+    | :? StreamJsonRpc.RemoteInvocationException as remote ->
+        match remote.DeserializedErrorData with
+        | :? StreamJsonRpc.Protocol.CommonErrorData as data when
+            data.TypeName = typeof<FsHotWatch.Ipc.WaitGaveUpException>.FullName
+            ->
+            Some data.Message
+        | _ -> (|WaitGaveUp|_|) ex.InnerException
+    | _ -> (|WaitGaveUp|_|) ex.InnerException
+
 /// True when `ex` (walking its inner-exception chain) is memory exhaustion — in THIS
 /// process or in the daemon.
 ///
@@ -2425,13 +2441,25 @@ let pollAndRenderForInvocation
         // the recovery path.
         // Return the code the verdict FILE records, not a literal.
         let abortExitCode =
-            publishAbort
+            publishAbortFor
+                (Some(ex.GetBaseException().Message))
                 "the escalated confirm aborted before recall could be read"
                 (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed)
 
         UI.fail
             $"Check aborted: %s{ex.Message}\nNo plugin made progress for the verdict deadline, so one is likely wedged — inspect %s{DaemonConfig.DaemonLog.forRepo repoRoot}, then `fshw stop` to reclaim the daemon. If a run is legitimately silent for longer, raise FSHW_VERDICT_DEADLINE_SEC."
 
+        abortExitCode
+    | WaitGaveUp reason ->
+        // The scan wait, or the verdict wait's backstop, reached its limit. The message says
+        // what to do next.
+        let abortExitCode =
+            publishAbortFor
+                (Some reason)
+                "the escalated confirm aborted before recall could be read"
+                (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed)
+
+        UI.fail $"Check aborted: %s{reason}"
         abortExitCode
     | ex when isDaemonShutdownDuringWait ex ->
         // What stopped it: the daemon's own record when it owned work, else what the lost

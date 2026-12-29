@@ -389,8 +389,9 @@ A daemon stops itself, and names the plugin, when a Running plugin has made no p
 wedge bound: `FSHW_PLUGIN_WEDGE_SEC`, else `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) plus five
 minutes. Progress is a finished subtask, a test result, or a minute in which a test host's
 process tree used at least 5% of a core. A run that keeps progressing is never stopped for its
-age. A `check` waits under the same rule: it gives up once no plugin has made progress for
-`FSHW_VERDICT_DEADLINE_SEC`.
+age. A `check` waits under the same rule, for its scan as for its verdict: it gives up once no
+plugin has made progress and the scan has checked no file for `FSHW_VERDICT_DEADLINE_SEC`. Its
+verdict then names the wait that gave up and the limit.
 
 Neither is a cap on a progressing run. A test host that spins forever uses CPU, so what ends it
 is its project's `timeoutSec` (above).

@@ -777,13 +777,14 @@ let private deadlineMessage (quietFor: TimeSpan) =
 
     let config =
         { defaultRpcConfig host with
-            WaitForScanGeneration = fun _ -> TaskCompletionSource<unit>().Task
+            WaitForAllTerminal = fun _ -> TaskCompletionSource<unit>().Task
             WorkQuietFor = fun () -> quietFor }
 
     let target = DaemonRpcTarget(config, deadline = TimeSpan.FromMilliseconds 100.0)
 
     try
-        target.WaitForScan(0L).GetAwaiter().GetResult() |> ignore
+        // The client's own timeout: its limit counts from the call, whatever the work does.
+        target.WaitForComplete(60_000).GetAwaiter().GetResult() |> ignore
         failwith "the deadline should have fired"
     with :? TimeoutException as ex ->
         ex.Message
@@ -1884,7 +1885,7 @@ let ``an RPC whose work never completes faults with TimeoutException at the seam
     let ex = Assert.Throws<AggregateException>(fun () -> target.WaitForScan(-1L).Wait())
 
     let inner = ex.InnerException
-    Assert.IsType<TimeoutException>(inner) |> ignore
+    Assert.IsType<WaitGaveUpException>(inner) |> ignore
     test <@ inner.Message.Contains("WaitForScan") @>
     // The wedge report's inline recovery rides along, so the client knows what to do.
     test <@ inner.Message.Contains("fshw stop") @>
@@ -1928,8 +1929,47 @@ let ``the seam cuts off a check's wait on silence, and a client's own timeout wh
     let _, wait =
         completeWaitPastTheSeam (TimeSpan.FromMilliseconds(float quietMs)) timeoutMs
 
-    Assert.Throws<TimeoutException>(fun () -> wait.GetAwaiter().GetResult() |> ignore)
+    Assert.Throws<WaitGaveUpException>(fun () -> wait.GetAwaiter().GetResult() |> ignore)
     |> ignore
+
+/// `WaitForScan` past a 1 s seam deadline, for a scan that ran for 90 minutes on a hand-moved
+/// host clock and then did `atTheEnd`.
+let private scanWaitAfterNinetyMinutes (atTheEnd: PluginHost -> unit) =
+    let clock = FakeClock.ManualClock()
+
+    let host =
+        PluginHost(Unchecked.defaultof<_>, "/tmp", awakeNow = FsHotWatch.HostClock.awakeUtcOn clock.Clock)
+
+    clock.Advance(TimeSpan.FromMinutes 90.0)
+    atTheEnd host
+    let scanned = TaskCompletionSource<unit>()
+
+    let config =
+        { defaultRpcConfig host with
+            WaitForScanGeneration = fun _ -> scanned.Task }
+
+    let target = DaemonRpcTarget(config, deadline = TimeSpan.FromSeconds 1.0)
+    scanned, target.WaitForScan 0L
+
+// FSHW-222: a cold scan of over an hour was cut off at the hour while it was still checking.
+[<WallClock("negative window: asserts that something does NOT happen while it waits; load only delays events, so it can hide a defect on a slow box but cannot fail a correct one (docs/wall-clock-bounds.md rule 3)")>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a scan still checking files at the deadline is waited for`` () =
+    let scanned, wait = scanWaitAfterNinetyMinutes (fun host -> host.NoteScanProgress())
+    Thread.Sleep 2500
+    test <@ not wait.IsCompleted @>
+    scanned.SetResult()
+    test <@ wait.GetAwaiter().GetResult() = "idle" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a scan that checked nothing for the deadline is given up on, naming the wait and its limit`` () =
+    let _, wait = scanWaitAfterNinetyMinutes ignore
+
+    let gaveUp =
+        Assert.Throws<WaitGaveUpException>(fun () -> wait.GetAwaiter().GetResult() |> ignore)
+
+    test <@ gaveUp.Message.Contains "WaitForScan made no progress for its 1s deadline" @>
+    test <@ gaveUp.Message.Contains "fshw stop" @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``RPC deadline includes a synchronous callback before its task is returned`` () =

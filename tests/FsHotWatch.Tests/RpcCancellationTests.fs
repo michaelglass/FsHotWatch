@@ -35,7 +35,7 @@ let private cancelledLines (lines: ConcurrentQueue<string>) =
 
 /// Serve `config` on a real pipe, make `call`, and return what the client got with the
 /// daemon's log lines about cancelled calls.
-let private callServed (config: DaemonRpcConfig -> DaemonRpcConfig) (call: string -> Async<string>) =
+let callServed (config: DaemonRpcConfig -> DaemonRpcConfig) (call: string -> Async<string>) =
     let lines, sink = capturedLog ()
     use _sink = sink
     let pipeName = $"fshw-{Guid.NewGuid():N}"
