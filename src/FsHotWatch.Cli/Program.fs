@@ -1517,68 +1517,111 @@ let internal forceScanAndWait (ipc: IpcOps) (pipeName: string) (invocation: stri
     // No client timeout by design: the daemon's RPC seam deadline bounds this wait.
     ipc.WaitForScan pipeName afterGeneration |> Async.RunSynchronously
 
-/// How far the build a requested test run needs has got in a daemon that has just started.
+/// How the build that a requested test run needs has ended.
 [<RequireQualifiedAccess>]
-type internal FirstBuild =
+type internal BuildEnd =
+    /// The sources do not compile: the errors that say so. There is nothing to test.
+    | DoesNotCompile of FsHotWatch.ErrorLedger.ErrorEntry list
+    /// Anything else, for the daemon to judge: a build that passed, none to wait for, or one
+    /// that failed without a compile error. Stale outputs are such a failure, and the daemon
+    /// looks at the disk again before it refuses a run over them.
+    | DaemonDecides
+
+/// How far the build a requested test run needs has got.
+[<RequireQualifiedAccess>]
+type internal RerunBuild =
     /// Neither the first scan nor a build is under way.
     | NotBegun
     /// The first scan is discovering or checking, or the build is running.
     | UnderWay
-    /// The build has ended, the scan has, or this daemon has no build to wait for.
-    | Settled
+    | Ended of BuildEnd
 
-/// Read `FirstBuild` from the daemon on `pipeName`. A daemon serves before its first scan has
+/// How the failed build on `pipeName` ended: a compile error is one that names a line.
+let private readBuildFailure (ipc: IpcOps) (pipeName: string) : BuildEnd =
+    let entries =
+        (ipc.GetDiagnostics pipeName "build"
+         |> Async.RunSynchronously
+         |> IpcParsing.parseDiagnosticsResponse)
+            .Files
+        |> Map.toList
+        |> List.collect snd
+        |> List.map IpcParsing.DiagnosticEntry.toErrorEntry
+
+    if
+        entries
+        |> List.exists (fun e -> e.Severity = FsHotWatch.ErrorLedger.DiagnosticSeverity.Error && e.Line > 0)
+    then
+        BuildEnd.DoesNotCompile entries
+    else
+        BuildEnd.DaemonDecides
+
+/// Read `RerunBuild` from the daemon on `pipeName`. A daemon serves before its first scan has
 /// discovered a project, and a run requested then launches over output the build has yet to
 /// write.
 ///
 /// The build is judged on its own status, not on the scan's end: the scan goes on to check
-/// every file, which no test run needs. An answer this build cannot read is not waited on.
-let internal readFirstBuild (ipc: IpcOps) (pipeName: string) : FirstBuild =
-    let buildStatus () =
+/// every file, which no test run needs, and a build that an edit started runs after the scan
+/// has ended. An answer this build cannot read is not waited on.
+let internal readRerunBuild (ipc: IpcOps) (pipeName: string) : RerunBuild =
+    let decides = RerunBuild.Ended BuildEnd.DaemonDecides
+
+    let beforeBuild () =
+        match
+            ipc.ScanStatus pipeName
+            |> Async.RunSynchronously
+            |> FsHotWatch.ScanProgress.parse
+        with
+        | FsHotWatch.ScanProgress.Reading.Unrecognised _ -> decides
+        | FsHotWatch.ScanProgress.Reading.Reported(_, progress) ->
+            match progress with
+            | FsHotWatch.ScanProgress.Progress.Complete _ -> decides
+            | FsHotWatch.ScanProgress.Progress.Idle -> RerunBuild.NotBegun
+            | FsHotWatch.ScanProgress.Progress.Discovering _
+            | FsHotWatch.ScanProgress.Progress.Checking _ -> RerunBuild.UnderWay
+
+    match
         ipc.GetPluginStatus pipeName "build"
         |> Async.RunSynchronously
         |> IpcParsing.parsePluginStatuses
         |> Result.map (Map.tryFind "build" >> Option.map _.Status)
-
-    let beforeBuild (scan: FirstBuild) =
-        match buildStatus () with
-        | Ok(Some RunOnceOutput.StatusView.Idle) -> scan
-        | Ok(Some(RunOnceOutput.StatusView.Running _)) -> FirstBuild.UnderWay
-        | Ok(Some(RunOnceOutput.StatusView.Completed _ | RunOnceOutput.StatusView.Failed _ | RunOnceOutput.StatusView.Unreadable _))
-        | Ok None
-        | Result.Error _ -> FirstBuild.Settled
-
-    match
-        ipc.ScanStatus pipeName
-        |> Async.RunSynchronously
-        |> FsHotWatch.ScanProgress.parse
     with
-    | FsHotWatch.ScanProgress.Reading.Unrecognised _ -> FirstBuild.Settled
-    | FsHotWatch.ScanProgress.Reading.Reported(_, progress) ->
-        match progress with
-        | FsHotWatch.ScanProgress.Progress.Complete _ -> FirstBuild.Settled
-        | FsHotWatch.ScanProgress.Progress.Idle -> beforeBuild FirstBuild.NotBegun
-        | FsHotWatch.ScanProgress.Progress.Discovering _
-        | FsHotWatch.ScanProgress.Progress.Checking _ -> beforeBuild FirstBuild.UnderWay
+    | Ok(Some RunOnceOutput.StatusView.Idle) -> beforeBuild ()
+    | Ok(Some(RunOnceOutput.StatusView.Running _)) -> RerunBuild.UnderWay
+    | Ok(Some(RunOnceOutput.StatusView.Failed _)) -> RerunBuild.Ended(readBuildFailure ipc pipeName)
+    | Ok(Some(RunOnceOutput.StatusView.Completed _ | RunOnceOutput.StatusView.Unreadable _))
+    | Ok None
+    | Result.Error _ -> decides
 
 /// How long a daemon that serves may take to begin its first scan. It begins at once, so a
 /// daemon still idle after this has a scan that failed, and no build is coming.
 let internal FirstScanBeginsWithin = TimeSpan.FromSeconds 60.0
 
-/// Wait until the daemon's first build has settled (`readFirstBuild`). What is under way is
-/// waited for without a bound of this command's own, as an in-process rerun waits for its
-/// build: `--wait-sec` bounds the test run, not the build before it.
-let internal awaitFirstBuildOn (now: unit -> DateTime) (sleep: int -> unit) (ipc: IpcOps) (pipeName: string) : unit =
-    let beginsBy = now () + FirstScanBeginsWithin
+/// How long the watcher may take to start a build for a file just saved: it holds a change
+/// for half a second. A compile error found on arrival may already be fixed on disk, so it is
+/// the answer only once this has passed and no build has begun.
+let internal WatcherBuildsWithin = TimeSpan.FromSeconds 5.0
 
-    let waits () =
-        match readFirstBuild ipc pipeName with
-        | FirstBuild.Settled -> false
-        | FirstBuild.UnderWay -> true
-        | FirstBuild.NotBegun -> now () < beginsBy
+/// Wait until the build that a requested test run needs has ended (`readRerunBuild`), and
+/// answer how. What is under way is waited for without a bound of this command's own, as an
+/// in-process rerun waits for its build: `--wait-sec` bounds the test run, not the build
+/// before it.
+let internal awaitBuildOn (now: unit -> DateTime) (sleep: int -> unit) (ipc: IpcOps) (pipeName: string) : BuildEnd =
+    let arrived = now ()
 
-    while waits () do
-        sleep 100
+    let rec wait (sawItRun: bool) =
+        let again sawItRun =
+            sleep 100
+            wait sawItRun
+
+        match readRerunBuild ipc pipeName with
+        | RerunBuild.UnderWay -> again true
+        | RerunBuild.NotBegun when now () < arrived + FirstScanBeginsWithin -> again sawItRun
+        | RerunBuild.NotBegun -> BuildEnd.DaemonDecides
+        | RerunBuild.Ended(BuildEnd.DoesNotCompile _) when not sawItRun && now () < arrived + WatcherBuildsWithin ->
+            again sawItRun
+        | RerunBuild.Ended ended -> ended
+
+    wait false
 
 let private ensureAndQueryErrors
     (mode: ProgressRenderer.RenderMode)
@@ -4729,12 +4772,18 @@ let private executeCommandRendered
                     finally
                         releaseUnlessShared repoRoot link.Release
 
+            let sayBuildFailed (causes: string list) =
+                eprintfn "fshw test-rerun: the build failed, so no tests were run:"
+                causes |> List.iter (eprintfn "%s")
+
             let rerun () =
                 try
                     withDaemon (fun () ->
                         let request () =
-                            awaitFirstBuildOn FsHotWatch.HostClock.awakeUtc Thread.Sleep ipc pipeName
-                            ipc.RunCommand pipeName "run-tests" runArgsJson |> Async.RunSynchronously
+                            match awaitBuildOn FsHotWatch.HostClock.awakeUtc Thread.Sleep ipc pipeName with
+                            | BuildEnd.DoesNotCompile errors -> Result.Error errors
+                            | BuildEnd.DaemonDecides ->
+                                ipc.RunCommand pipeName "run-tests" runArgsJson |> Async.RunSynchronously |> Ok
 
                         let result =
                             if UI.isInteractive then
@@ -4743,7 +4792,26 @@ let private executeCommandRendered
                                 eprintfn "  Rerunning tests..."
                                 request ()
 
-                        IpcOutput.renderIpcResult mode (renderLines mode (not noWarnFail)) noWarnFail result)
+                        match result with
+                        | Result.Error errors ->
+                            sayBuildFailed (RunOnceOutput.buildErrorLines errors)
+                            1
+                        | Ok reply ->
+                            let exitCode =
+                                IpcOutput.renderIpcResult mode (renderLines mode (not noWarnFail)) noWarnFail reply
+
+                            // An edit saved just before the request: its build ran inside the
+                            // daemon, whose refusal gives only a count of the errors.
+                            if exitCode <> 0 then
+                                match readRerunBuild ipc pipeName with
+                                | RerunBuild.Ended(BuildEnd.DoesNotCompile errors) ->
+                                    eprintfn "The daemon's latest build failed:"
+                                    RunOnceOutput.buildErrorLines errors |> List.iter (eprintfn "%s")
+                                | RerunBuild.Ended BuildEnd.DaemonDecides
+                                | RerunBuild.NotBegun
+                                | RerunBuild.UnderWay -> ()
+
+                            exitCode)
                 finally
                     releaseStarted ()
 
@@ -4767,7 +4835,14 @@ let private executeCommandRendered
                     // runs none.
                     match Map.tryFind "build" statuses with
                     | Some(FsHotWatch.Events.PluginStatus.Failed(error, _, _)) ->
-                        eprintfn "fshw test-rerun: the build failed, so no tests were run:\n%s" error
+                        let entries =
+                            daemon.Host.GetErrorsByPlugin "build" |> Map.toList |> List.collect snd
+
+                        // A build that never ran, over a failed dependency, reports no entry.
+                        match RunOnceOutput.buildErrorLines entries with
+                        | [] -> sayBuildFailed [ error ]
+                        | causes -> sayBuildFailed causes
+
                         1
                     | _ ->
                         let result =

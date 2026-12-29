@@ -223,6 +223,34 @@ let formatErrors (errors: Map<string, (string * ErrorEntry) list>) : string =
         sb.Append($"%s{summary} in %d{fileCount} file(s)") |> ignore
         sb.ToString().TrimEnd('\n', '\r')
 
+/// The most build errors `test-rerun` lists. An agent envelope carries 40 lines, and a
+/// rerun's notices come before these.
+[<Literal>]
+let MaxListedBuildErrors = 20
+
+/// Where the build plugin's errors are on disk, relative to the repository root.
+let BuildErrorsRelativePath =
+    ".fshw/errors/" + FsHotWatch.FileErrorReporter.errorFileName "build" "<build>"
+
+/// The errors of a failed build, one line each as the build printed them, then their count
+/// and the file that holds them all when the list is cut. MSBuild prints an error once as it
+/// happens and again in its summary, so repeats are dropped.
+let buildErrorLines (entries: ErrorEntry list) : string list =
+    let errors =
+        entries
+        |> List.filter (fun e -> e.Severity = DiagnosticSeverity.Error)
+        |> List.map (fun e -> e.Detail |> Option.defaultValue e.Message)
+        |> List.distinct
+
+    let shown =
+        errors |> List.truncate MaxListedBuildErrors |> List.map (fun e -> $"  %s{e}")
+
+    if errors.Length > MaxListedBuildErrors then
+        shown
+        @ [ $"  %d{MaxListedBuildErrors} of %d{errors.Length} errors listed; %s{BuildErrorsRelativePath} holds them all" ]
+    else
+        shown
+
 /// Verify at least one discoverable `.fsproj` exists before any expensive
 /// daemon work. Returns `Some 2` (config-error exit code) and emits a
 /// clear stderr message when no project would be discovered — the caller

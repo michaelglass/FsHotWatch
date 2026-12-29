@@ -6,7 +6,8 @@ open FsHotWatch.ErrorLedger
 
 let private sanitizeFileName = FsHotWatch.StringHelpers.sanitizeFileName
 
-let private errorFileName (plugin: string) (file: string) =
+/// The file in the errors directory that holds what `plugin` reported against `file`.
+let errorFileName (plugin: string) (file: string) =
     $"%s{plugin}--%s{sanitizeFileName file}.json"
 
 let private jsonOptions = JsonSerializerOptions(WriteIndented = true)

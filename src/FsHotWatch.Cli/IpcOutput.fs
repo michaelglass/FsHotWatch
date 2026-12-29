@@ -104,16 +104,7 @@ let formatDiagnosticsResponse
 
         let errorMap =
             resp.Files
-            |> Map.map (fun _ entries ->
-                entries
-                |> List.map (fun d ->
-                    d.Plugin,
-                    { Message = d.Message
-                      Severity = d.Severity
-                      Line = d.Line
-                      Column = d.Column
-                      Code = None
-                      Detail = d.Detail }))
+            |> Map.map (fun _ entries -> entries |> List.map (fun d -> d.Plugin, DiagnosticEntry.toErrorEntry d))
 
         sb.Append(RunOnceOutput.formatErrors errorMap) |> ignore
         sb.ToString().TrimEnd('\n', '\r')

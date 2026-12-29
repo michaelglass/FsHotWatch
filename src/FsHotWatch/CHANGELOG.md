@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
+  (FSHW-225).
 - fix: a file saved while a scan and a build run is checked once, after the build. Its change batch checked it and its
   dependents beside the build, which then replaced the outputs they had read, and the scan checked them again. The batch
   now announces the edit at once and leaves the files to the scan (FSHW-209).
