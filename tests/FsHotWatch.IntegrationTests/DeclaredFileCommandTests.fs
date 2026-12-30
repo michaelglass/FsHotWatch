@@ -140,32 +140,42 @@ let ``an edit to a declared file outside the roots runs only its class, with no 
             |> Array.map Path.GetFileName
             |> Set.ofArray
 
-        /// The classes that ran since `before`, once per run.
+        /// The classes that ran since `before`, however often each did.
         let ranSince (before: Set<string>) =
             Set.difference (receipts ()) before
+            |> Set.map (fun receipt -> receipt.Split('.')[0])
             |> Set.toList
-            |> List.map (fun receipt -> receipt.Split('.')[0])
 
         withDaemon clock root (fun cli ->
             assertGreen (check clock root cli)
             Assert.Equal<string list>([ "DataTests"; "GlobTests"; "OtherTests" ], ranSince Set.empty)
 
-            /// The classes that run after an edit nothing but the watcher reports.
+            /// The classes that run after edits nothing but the watcher reports. One edit is not
+            /// enough: on a loaded machine macOS can lose a single FSEvents event for good
+            /// (FSHW-237). So the file is edited every 2 s, with new content each time, until a
+            /// class has run; a class may then run more than once.
             let ranAfterEditing (rel: string) =
                 let before = receipts ()
-                write root rel "edited"
 
                 Assert.True(
-                    FileEventControl.waitForFileEvent
+                    FileEventControl.writeUntilEvent
+                        (fun n -> write root rel $"edited %d{n}")
                         (fun () -> not (List.isEmpty (ranSince before)))
                         (remaining clock deliveryWaitMs),
                     $"no test ran after %s{rel} was edited. Whether macOS delivered any file event is in the daemon's [fsevents] lines below"
                 )
 
-                // The verdict covers the edited tree without running anything more.
+                // The verdict covers the last edit too, and says the declaration selected the run.
                 let _, _, verdict as checkedTree = check clock root cli
                 assertGreen checkedTree
                 Assert.Equal("filtered", verdict.GetProperty("scope").GetProperty("kind").GetString())
+
+                Assert.Contains(
+                    TestPrune.SelectionCause.token TestPrune.SelectionCause.DeclaredFileEdit,
+                    [ for project in verdict.GetProperty("scope").GetProperty("selectedBy").EnumerateArray() do
+                          for cause in project.GetProperty("causes").EnumerateArray() -> cause.GetString() ]
+                )
+
                 ranSince before
 
             Assert.Equal<string list>([ "DataTests" ], ranAfterEditing "data/x.json")
