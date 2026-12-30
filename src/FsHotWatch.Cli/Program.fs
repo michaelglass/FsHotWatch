@@ -411,9 +411,10 @@ type Command =
     | [<CmdExample("", "--json --wait");
         Cmd("The warm daemon's analyzer findings, with codes, as an answer about the tree on disk or not at all. Never starts a daemon (exit 5), never triggers a run; refuses a stale answer (exit 4) or an incomplete one (exit 2). Exit 0 clean, 1 failing findings, 6 refused")>] Findings of
         FindingsFlag list
+    | [<Cmd("Run only the configured analyzers on the tree on disk, as strictly as check does: no build, no test, no daemon. Exit 0 clean, 1 with each finding (file, line, code), anything else when it could not finish. Refused beside a running daemon (exit 2)")>] Analyze
     | [<Cmd("Invalidate cached task results without stopping the daemon")>] Invalidate
     | [<CmdArg("plugin name");
-        CmdExample("build", "test-prune", "analyzers");
+        CmdExample("build", "test-prune");
         Cmd("Force a plugin to re-run, clearing its cached state")>] Rerun of pluginName: string
     | [<Cmd("Generate initial config")>] Init
     | [<Cmd("Configuration commands")>] Config of ConfigCommand
@@ -490,6 +491,7 @@ let internal agentGateFor (command: Command) : AgentGate =
     | Command.Format _
     | Command.Status _
     | Command.Scan
+    | Command.Analyze
     | Command.Invalidate
     | Command.Rerun _
     | Command.Config _
@@ -521,6 +523,7 @@ let internal commandToken (command: Command) : string =
     | Command.Status _ -> "status"
     | Command.Scan -> "scan"
     | Command.Findings _ -> "findings"
+    | Command.Analyze -> "analyze"
     | Command.Invalidate -> "invalidate"
     | Command.Rerun _ -> "rerun"
     | Command.Init -> "init"
@@ -754,6 +757,7 @@ module EnsureOutcome =
 /// `window` is the idle window the environment gave the daemon (`DaemonLink.EnvironmentWindow`).
 /// With one, `test-rerun`, `format` and `rerun` leave the daemon to it: whoever set it asked
 /// for a warm daemon between commands, and it or the pressure floor ends the daemon (FSHW-214).
+/// A `rerun` the daemon refused passes `None`: it leaves no daemon it started (FSHW-217).
 let internal releasesDaemon
     (window: FsHotWatch.IdleExit.PositiveMinutes option)
     (command: Command)
@@ -801,6 +805,7 @@ let internal runModeFor (command: Command) : Daemon.RunMode =
     // The only host `test-rerun` builds in-process is a one-shot one (`RunRequestedOnly`);
     // otherwise it talks to a daemon started by its own `start`.
     | TestRerun _ -> Daemon.RunMode.OneShot
+    | Analyze -> Daemon.RunMode.OneShot
     | _ -> Daemon.RunMode.Watching
 
 /// The log sink this process installs before any work, so its lines and every
@@ -4210,6 +4215,7 @@ let private executeCommandRendered
         | Confirm _
         | TestRerun _
         | Format _
+        | Analyze
         | Rerun _ -> true
         // `verdict` is a pure read of `.fshw/verdict.json`. It starts nothing and
         // asks the daemon nothing, so a workspace with zero projects is not an
@@ -4252,6 +4258,7 @@ let private executeCommandRendered
         | Check flags when isRunOnce flags -> RunOnceBesideDaemon.refuseBesideLiveDaemon daemonPidAlive "check" repoRoot
         | Confirm flags when confirmsRunOnce flags ->
             RunOnceBesideDaemon.refuseBesideLiveDaemon daemonPidAlive "confirm" repoRoot
+        | Analyze -> RunOnceBesideDaemon.refuseAnalyzeBesideLiveDaemon daemonPidAlive repoRoot
         | _ -> None
 
     match besideDaemonExit |> Option.orElseWith zeroProjectsExit with
@@ -4345,13 +4352,21 @@ let private executeCommandRendered
         let withDaemonAndIpc (action: unit -> int) : int = withDaemon (fun () -> withIpc action)
 
         /// `withDaemon` for a verb that answers one request and returns: a daemon it had
-        /// to start is stopped once the reply is in (`releasesDaemon`).
-        let withDaemonReleased (withD: (unit -> int) -> int) (action: unit -> int) : int =
+        /// to start is stopped once the reply is in (`releasesDaemon`). `window` is read then:
+        /// the idle window that daemon is left to.
+        let withDaemonReleasedIn
+            (window: unit -> FsHotWatch.IdleExit.PositiveMinutes option)
+            (withD: (unit -> int) -> int)
+            (action: unit -> int)
+            : int =
             try
                 withD action
             finally
-                if releasesDaemon (link.EnvironmentWindow()) command cameBy.Value then
+                if releasesDaemon (window ()) command cameBy.Value then
                     releaseUnlessShared repoRoot link.Release
+
+        /// `withDaemonReleasedIn` the window the environment gives.
+        let withDaemonReleased = withDaemonReleasedIn link.EnvironmentWindow
 
         match command with
         | Start ->
@@ -4615,10 +4630,11 @@ let private executeCommandRendered
             if List.contains FindingsFlag.Json flags then
                 printfn "%s" (FsHotWatch.Cli.Findings.toJson repoRoot answer)
             else
-                for line in FsHotWatch.Cli.Findings.render repoRoot answer do
+                for line in FsHotWatch.Cli.Findings.render "findings" repoRoot answer do
                     printfn "%s" line
 
             FsHotWatch.Cli.Findings.Outcome.exitCode answer.Outcome
+        | Analyze -> FsHotWatch.Cli.AnalyzeOnce.run createDaemon (not noWarnFail) repoRoot config
         | Status(_, flags) when List.contains Repository flags ->
             repositoryStatus (mode = ProgressRenderer.Agent) repoRoot
         | Status(pluginName, _) ->
@@ -4831,7 +4847,14 @@ let private executeCommandRendered
 
                 IpcOutput.renderIpcResult mode (renderLines mode (not noWarnFail)) noWarnFail result)
         | Rerun pluginName ->
-            withDaemonReleased withDaemonAndIpc (fun () ->
+            // A refused re-run leaves nothing warm worth its idle window: the daemon it had to
+            // start would only go on to run its warm-up tests (FSHW-217).
+            let refused = ref false
+
+            let window () =
+                if refused.Value then None else link.EnvironmentWindow()
+
+            withDaemonReleasedIn window withDaemonAndIpc (fun () ->
                 let result =
                     if UI.isInteractive then
                         UI.withSpinner $"Running %s{pluginName}" (fun () ->
@@ -4839,6 +4862,11 @@ let private executeCommandRendered
                     else
                         eprintfn "  Running %s..." pluginName
                         ipc.RerunPlugin pipeName pluginName |> Async.RunSynchronously
+
+                match FsHotWatch.Ipc.CommandReply.parse result with
+                | FsHotWatch.Ipc.ReplyReading.Tagged(FsHotWatch.Ipc.CommandReply.Refused _) -> refused.Value <- true
+                | FsHotWatch.Ipc.ReplyReading.Tagged _
+                | FsHotWatch.Ipc.ReplyReading.Unrecognised _ -> ()
 
                 IpcOutput.renderIpcResult mode (renderLines mode (not noWarnFail)) noWarnFail result)
         | Init ->
@@ -5643,6 +5671,8 @@ let internal needsDaemon (command: Command) : bool =
     | Status _
     // A reader of the daemon that is there: it never brings one up.
     | Findings _
+    // Analyzes in its own process, whether or not a daemon runs.
+    | Analyze
     | Stop _
     | Verdict
     | Init

@@ -247,7 +247,7 @@ let ``the JSON answer is versioned and carries the tree, the analyzer set, the s
 [<Fact>]
 let ``the human answer prints each finding in lint's file(line,col) form with its code`` () =
     let fake = Fake(true, [ replyJson "a" [ finding "FL0065" ] ], "a")
-    let lines = render "/repo" (answer fake.Seams waiting)
+    let lines = render "findings" "/repo" (answer fake.Seams waiting)
 
     test
         <@
@@ -310,7 +310,13 @@ let ``an analyzer set with no identity is refused, with the reason`` () =
     let root = System.Text.Json.Nodes.JsonNode.Parse(toJson "/repo" answered)
     test <@ isNull root["analyzerSet"] @>
     test <@ root["analyzerSetRefusal"].GetValue<string>() = "x.dll: no portable PDB" @>
-    test <@ render "/repo" answered |> List.head |> (fun h -> h.Contains "set unidentified") @>
+
+    test
+        <@
+            render "findings" "/repo" answered
+            |> List.head
+            |> (fun h -> h.Contains "set unidentified")
+        @>
 
 [<Fact>]
 let ``a refusal with no reply renders its reason and carries no tree`` () =
@@ -319,8 +325,8 @@ let ``a refusal with no reply renders its reason and carries no tree`` () =
 
     test
         <@
-            render "/repo" refusal = [ "findings: refused — no answer about the tree on disk"
-                                       "  the daemon went away" ]
+            render "findings" "/repo" refusal = [ "findings: refused — no answer about the tree on disk"
+                                                  "  the daemon went away" ]
         @>
 
     let root = System.Text.Json.Nodes.JsonNode.Parse(toJson "/repo" refusal)
@@ -346,7 +352,7 @@ let ``a clean answer says so, and a non-failing finding is still listed`` () =
 
     test <@ answered.Outcome = Clean @>
     test <@ Outcome.token answered.Outcome = "clean" @>
-    let lines = render "/repo" answered
+    let lines = render "findings" "/repo" answered
     test <@ (List.head lines).StartsWith "findings: clean" @>
     // No rule produced it: no code in the line.
     test
@@ -371,7 +377,7 @@ let ``an incomplete answer names the missing files, and a path outside the repos
                     Entries = [] } ] }
 
     let answered = answer (Fake(true, [ json ], "a")).Seams waiting
-    test <@ render "/repo" answered |> List.contains "  missing: /elsewhere/B.fs" @>
+    test <@ render "findings" "/repo" answered |> List.contains "  missing: /elsewhere/B.fs" @>
 
     let root = System.Text.Json.Nodes.JsonNode.Parse(toJson "/repo" answered)
     test <@ root["missingFiles"].AsArray() |> Seq.map _.GetValue<string>() |> Seq.toList = [ "/elsewhere/B.fs" ] @>

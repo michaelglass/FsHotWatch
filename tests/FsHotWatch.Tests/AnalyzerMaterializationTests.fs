@@ -13,8 +13,9 @@ open Swensen.Unquote
 open FsHotWatch.Tests.RepoTasks
 
 /// Every mise task that ends in `dotnet run ... -- <daemon verb>`: each one starts
-/// the daemon, and the daemon loads the analyzers before any plugin runs.
-let daemonBackedTasks = [ "format"; "status"; "check"; "run" ]
+/// the daemon, and the daemon loads the analyzers before any plugin runs. `analyze` starts
+/// none and loads them itself.
+let daemonBackedTasks = [ "format"; "status"; "check"; "analyze"; "run" ]
 
 let private buildsInClosure mise taskName =
     dependencyClosure mise taskName

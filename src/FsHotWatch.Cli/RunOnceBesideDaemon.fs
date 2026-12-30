@@ -41,11 +41,24 @@ let refusalLines (verb: string) (pid: int) : string list =
       "  would depend on what that daemon is doing. Nothing was run and nothing is claimed."
       $"  Stop it with `fshw stop` (or `kill %d{pid}`), then run the gate again." ]
 
-/// `Some RefusedExitCode` after printing the refusal to stderr when a live daemon is
-/// registered for `repoRoot`; `None` when the gate may run.
-let refuseBesideLiveDaemon (processAlive: int -> bool) (verb: string) (repoRoot: string) : int option =
+/// `fshw analyze`'s refusal. The daemon already holds the findings, so it names the reader.
+let analyzeRefusalLines (pid: int) : string list =
+    [ $"fshw analyze refused: a daemon (pid %d{pid}) is running on this workspace. Nothing was analyzed."
+      "  Read that daemon's findings with `fshw findings --wait`,"
+      "  or stop it with `fshw stop` and run `fshw analyze` again." ]
+
+let private refuseWith (lines: int -> string list) (processAlive: int -> bool) (repoRoot: string) : int option =
     match inspect processAlive repoRoot with
     | NoLiveDaemon -> None
     | LiveDaemon pid ->
-        refusalLines verb pid |> List.iter (eprintfn "%s")
+        lines pid |> List.iter (eprintfn "%s")
         Some RefusedExitCode
+
+/// `Some RefusedExitCode` after printing the refusal to stderr when a live daemon is
+/// registered for `repoRoot`; `None` when the gate may run.
+let refuseBesideLiveDaemon (processAlive: int -> bool) (verb: string) (repoRoot: string) : int option =
+    refuseWith (refusalLines verb) processAlive repoRoot
+
+/// `refuseBesideLiveDaemon` for `fshw analyze`.
+let refuseAnalyzeBesideLiveDaemon (processAlive: int -> bool) (repoRoot: string) : int option =
+    refuseWith analyzeRefusalLines processAlive repoRoot

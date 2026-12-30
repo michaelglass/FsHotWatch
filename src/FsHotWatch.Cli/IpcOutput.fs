@@ -895,7 +895,7 @@ module PluginReplies =
                   let root =
                       reply.ScopeRoot |> Option.defaultWith System.IO.Directory.GetCurrentDirectory
 
-                  for line in Findings.render root answer do
+                  for line in Findings.render "findings" root answer do
                       printfn "%s" line
 
                   Findings.Outcome.exitCode answer.Outcome)) ]
