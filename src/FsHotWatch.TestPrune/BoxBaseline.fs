@@ -130,15 +130,16 @@ let nearest
     : Result<TestBaseline.CheckoutRecord * BoxDistance, (string * string) list> =
     let found = readings store
 
-    match choose (gitIgnores root) (readable found) current with
-    | Some chosen -> Ok chosen
-    | None ->
+    let unreadable =
         found
         |> List.choose (fun (tree, reading) ->
             match reading with
             | Ok _ -> None
             | Error why -> Some(tree, why))
-        |> Error
+
+    match choose (gitIgnores root) (readable found) current with
+    | Some chosen -> Ok chosen
+    | None -> Error unreadable
 
 /// The K_P labels that digest only the verdict tree's file contents: the files under the
 /// closure's project directories, under no project, and under other projects. A move in any

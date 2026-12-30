@@ -1078,11 +1078,19 @@ let ``evidence is carried to a new generation only while that generation's model
         let identity = owner.AdmitEvent()
         let proof = fullRun (Guid.NewGuid()) |> earn (Some 1L) (Some 1L) [] None
         owner.CommitEvent(identity, { Proof = proof })
-        store.PublishProjectModelWithInputs(observation, Set.empty, Some(Map.ofList [ "Tests.fsproj", "t" ]))
+
+        store.PublishProjectModelWithInputs(
+            observation,
+            Set.empty,
+            Some(Map.ofList [ "Tests.fsproj", "t" ]),
+            options = [ fixtureOptions () ]
+        )
+
         let snapshot = store.Snapshot
 
         // No current model: nothing to carry the evidence to, so it keeps the generation it was earned under.
         test <@ snapshot.ProjectModelInputs = None @>
+        test <@ snapshot.ProjectModelOptions.IsNone @>
         test <@ snapshot.Evidence |> List.map (fun evidence -> evidence.Generation) = [ 1L ] @>
 
 // ---------------------------------------------------------------------------
