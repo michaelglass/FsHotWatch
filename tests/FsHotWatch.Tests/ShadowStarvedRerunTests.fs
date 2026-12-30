@@ -157,7 +157,7 @@ let ``a starvation re-run that failed names the failed test, and a later run tha
         leaveRunDirectory repo 0 RerunEnd.Failed
         let failing = failingCheck repo GradedScope.FullSuite
         // POSITIVE CONTROL: the suite under test is one the verdict says was re-run alone.
-        test <@ (Verdict.suiteVerdicts repo (Some failRun)).Head.StarvedRerun.IsSome @>
+        test <@ (Verdict.suiteVerdicts repo (Some failRun)).Head.Rerun.IsSome @>
         test <@ observe repo store failing = red @>
         test <@ TestFailureClearance.failedTestsOf (outputsAt store failing "full") = Some [ "A.C.x" ] @>
 

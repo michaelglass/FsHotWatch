@@ -650,7 +650,7 @@ let ``verdict round-trips through the file — the CLI reads what it wrote`` () 
                             Failed = 3
                             Skipped = 0
                             ReusedFrom = None
-                            StarvedRerun = None } ] }
+                            Rerun = None } ] }
 
         Verdict.write root written
 
@@ -683,7 +683,7 @@ let ``a reused suite round-trips naming the run that earned it, and an executed 
               Failed = 0
               Skipped = 0
               ReusedFrom = from
-              StarvedRerun = None }
+              Rerun = None }
 
         let written =
             build
@@ -1160,7 +1160,7 @@ let private reportedVerdict (runs: (Guid option * string list) list) =
                               Failed = 0
                               Skipped = 0
                               ReusedFrom = None
-                              StarvedRerun = None }) }) }
+                              Rerun = None }) }) }
 
 [<Fact>]
 let ``a verdict naming reports in an ABSENT run directory says they are missing, not where they are`` () =
@@ -1661,7 +1661,7 @@ let ``the agent hint names the verdict file and THIS run's real CTRF paths`` () 
                     Failed = 0
                     Skipped = 0
                     ReusedFrom = None
-                    StarvedRerun = None }
+                    Rerun = None }
                   { Project = "Intelligence.Tests.Integration"
                     Ctrf = ".fshw/test-runs/Intelligence.Tests.Integration-7134d9cfbee943df9cdf24d622dc31ca.ctrf.json"
                     Total = 210
@@ -1669,7 +1669,7 @@ let ``the agent hint names the verdict file and THIS run's real CTRF paths`` () 
                     Failed = 0
                     Skipped = 0
                     ReusedFrom = None
-                    StarvedRerun = None } ] }
+                    Rerun = None } ] }
 
     let lines = hintsFor v
     let text = String.concat "\n" lines
@@ -1811,7 +1811,7 @@ let ``a no-suite run names the prior verdict that DID verify this same tree`` ()
                         Failed = 0
                         Skipped = 0
                         ReusedFrom = None
-                        StarvedRerun = None } ] }
+                        Rerun = None } ] }
 
     // THIS run selected nothing, over the SAME tree.
     let current =
@@ -1844,7 +1844,7 @@ let ``a no-suite run does NOT name a prior verdict from a different tree`` () =
                         Failed = 0
                         Skipped = 0
                         ReusedFrom = None
-                        StarvedRerun = None } ] }
+                        Rerun = None } ] }
 
     let current =
         build
@@ -1875,7 +1875,7 @@ let ``a no-suite run names the CHANGE that triggered the prior run`` () =
                         Failed = 0
                         Skipped = 0
                         ReusedFrom = None
-                        StarvedRerun = None } ]
+                        Rerun = None } ]
                 Seeds = [ "Lib.Config.deployVars" ] }
 
     let current =
@@ -1907,7 +1907,7 @@ let ``a truncated trigger says how many seeds it is not showing`` () =
                         Failed = 0
                         Skipped = 0
                         ReusedFrom = None
-                        StarvedRerun = None } ]
+                        Rerun = None } ]
                 Seeds = [ "Lib.A.one"; "Lib.B.two" ]
                 SeedTotal = 5 }
 
@@ -3303,7 +3303,7 @@ let ``a confirm that ran the full suite is told nothing extra — the hint is a 
                     Failed = 0
                     Skipped = 0
                     ReusedFrom = None
-                    StarvedRerun = None } ] }
+                    Rerun = None } ] }
 
     let lines = hintsFor v
     let text = String.concat "\n" lines
@@ -3817,7 +3817,7 @@ let ``a full-suite green over THIS tree, from THIS binary, still applies`` () =
                         Failed = 0
                         Skipped = 0
                         ReusedFrom = None
-                        StarvedRerun = None } ] }
+                        Rerun = None } ] }
 
         match Verdict.priorConfirmation root [] with
         | Verdict.PriorConfirmation.StillApplies(v, covered) ->
@@ -4128,7 +4128,7 @@ let private allSuitesGreen: Verdict.SuiteVerdict list =
         Failed = 0
         Skipped = 0
         ReusedFrom = None
-        StarvedRerun = None }
+        Rerun = None }
       { Project = "Intelligence.Tests.Integration"
         Ctrf = ".fshw/test-runs/x/Intelligence.Tests.Integration.ctrf.json"
         Total = 575
@@ -4136,7 +4136,7 @@ let private allSuitesGreen: Verdict.SuiteVerdict list =
         Failed = 0
         Skipped = 0
         ReusedFrom = None
-        StarvedRerun = None } ]
+        Rerun = None } ]
 
 [<Fact>]
 let ``a red run with every suite green NAMES the failing plugin — the test table alone reads as a pass`` () =
@@ -7245,7 +7245,7 @@ let private executedSuite (project: string) (total: int) : Verdict.SuiteVerdict 
       Failed = 0
       Skipped = 0
       ReusedFrom = None
-      StarvedRerun = None }
+      Rerun = None }
 
 /// Suites whose reports held these classes, with this many tests each, and the class
 /// counts a spec hands `create`.
@@ -7676,8 +7676,7 @@ let ``a suite re-run under starvation carries its record, and a clean suite carr
         let suites = Verdict.suiteVerdicts root (Some runId)
 
         let starved =
-            suites
-            |> List.map (fun s -> s.Project, s.StarvedRerun |> Option.map _.PassedAlone)
+            suites |> List.map (fun s -> s.Project, s.Rerun |> Option.map _.Passed)
 
         test <@ starved = [ "Quick.Tests", None; "Slow.Tests", Some true ] @>
 
@@ -7720,7 +7719,7 @@ let ``a green that still applies names the suites that passed only alone, after 
               Failed = 0
               Skipped = 0
               ReusedFrom = None
-              StarvedRerun = starved }
+              Rerun = starved |> Option.map Verdict.Rerun.OfProject }
 
         let passedAlone: FsHotWatch.TestPrune.Starvation.Stored =
             { PassedAlone = true
@@ -7739,6 +7738,54 @@ let ``a green that still applies names the suites that passed only alone, after 
             let described = Verdict.describeStillApplies v covered
             test <@ described.Contains "1 starved, then passed alone: Slow.Tests" @>
             test <@ not (described.Contains "Quick.Tests") @>
+        | Verdict.PriorConfirmation.MustEarn -> failwith "a full-suite green over this very tree must still apply")
+
+[<Fact>]
+let ``a verdict names each test that needed a second run, with both durations and the load`` () =
+    withTempDir "verdict-timeout-rerun" (fun root ->
+        makeRepo root
+        let runId = Guid.NewGuid()
+        writeReport root runId "Slow.Tests" 12 0 |> ignore
+
+        let record: FsHotWatch.TestPrune.TimeoutRerun.Record =
+            { Passed = true
+              Load = "load 9.0–31.5 on 12 cores"
+              Tests =
+                [ { Name = "A.Slow.one"
+                    First = TimeSpan.FromSeconds 60.0
+                    Second = FsHotWatch.TestPrune.TimeoutRerun.SecondRun.Passed(TimeSpan.FromSeconds 1.5) } ] }
+
+        FsHotWatch.TestPrune.TimeoutRerun.write (Ctrf.runDir root runId) "Slow.Tests" record
+        let suites = Verdict.suiteVerdicts root (Some runId)
+        test <@ suites |> List.map _.Rerun = [ Some(Verdict.Rerun.OfTests record) ] @>
+
+        let tree = TreeHash.compute root []
+
+        let written =
+            build
+                { greenVerdict tree.Hash tree.FileCount with
+                    Scope = FullSuite(1, None)
+                    Suites = suites }
+
+        Verdict.write root written
+
+        match Verdict.read root with
+        | Verdict.Reading.Found v -> test <@ v = written @>
+        | other -> failwith $"expected a readable verdict, got %A{other}"
+
+        let rerun =
+            (Nodes.JsonNode.Parse(Verdict.serialize written)).["suites"].[0].["timeoutRerun"]
+
+        let rerunTest = rerun.["tests"].[0]
+        test <@ rerun.["load"].GetValue<string>() = "load 9.0–31.5 on 12 cores" @>
+        test <@ rerunTest.["name"].GetValue<string>() = "A.Slow.one" @>
+        test <@ rerunTest.["firstMs"].GetValue<int64>() = 60_000L @>
+        test <@ rerunTest.["secondMs"].GetValue<int64>() = 1_500L @>
+
+        match Verdict.priorConfirmation root [] with
+        | Verdict.PriorConfirmation.StillApplies(v, covered) ->
+            let described = Verdict.describeStillApplies v covered
+            test <@ described.Contains "1 test(s) timed out, then passed alone: A.Slow.one" @>
         | Verdict.PriorConfirmation.MustEarn -> failwith "a full-suite green over this very tree must still apply")
 
 [<Fact>]

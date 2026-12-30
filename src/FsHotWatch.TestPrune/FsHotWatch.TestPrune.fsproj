@@ -62,6 +62,7 @@
     <Compile Include="ShadowIndexSnapshot.fs" />
     <Compile Include="TimeoutMarker.fs" />
     <Compile Include="Starvation.fs" />
+    <Compile Include="TimeoutRerun.fs" />
     <Compile Include="Profile.fs" />
     <Compile Include="Insights.fs" />
     <Compile Include="SelectionPrice.fs" />

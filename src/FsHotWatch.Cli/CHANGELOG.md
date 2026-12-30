@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat: the verdict names each test that timed out and was run again by itself: a suite's `timeoutRerun` holds its name,
+  both durations and the load during the first attempt (`starvation.onTimeout: "rerun-tests"`, FSHW-231).
+- BREAKING (API): `SuiteVerdict.StarvedRerun` is `SuiteVerdict.Rerun`, a `Verdict.Rerun option`. The verdict file's
+  `starvedRerun` is unchanged. `TestProjectConfig.Starvation` is a `Starvation.Declared option`.
+
 ## 0.14.0-alpha.178 - 2026-12-29
 
 - feat: a daemon that `test-rerun` starts runs only the tests asked for. The runs it owes, the full suite where there is

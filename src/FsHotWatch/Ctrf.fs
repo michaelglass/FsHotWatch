@@ -413,6 +413,61 @@ let tryReadTestNames (path: string) : TestNames option =
     | :? IOException
     | :? UnauthorizedAccessException -> None
 
+/// `first` with every row a later attempt also ran replaced by that attempt's rows, and the
+/// summary counted again from the rows. For a report whose summary counts no failure without a
+/// row: such a failure would be lost here. `None` when either report has no rows and summary to
+/// read, or a row of either has no name.
+let withRowsOf (first: string) (later: string) : string option =
+    let read (json: string) =
+        match parseReport json |> objectOf with
+        | None -> None
+        | Some root ->
+            let body =
+                match root.["results"] with
+                | null -> Some root
+                | results -> objectOf results
+
+            match body with
+            | None -> None
+            | Some body ->
+                match objectOf body.["summary"], body.["tests"] with
+                | Some summary, (:? JsonArray as rows) when rows |> Seq.forall (rowName >> Option.isSome) ->
+                    Some(root, body, summary, List.ofSeq rows)
+                | _ -> None
+
+    try
+        match read first, read later with
+        | Some(root, body, summary, firstRows), Some(_, _, _, laterRows) ->
+            let rerun = laterRows |> List.choose rowName |> Set.ofList
+
+            let rows =
+                (firstRows
+                 |> List.filter (fun row -> rowName row |> Option.exists (fun name -> not (rerun.Contains name))))
+                @ laterRows
+
+            let tests = JsonArray(rows |> List.map _.DeepClone() |> Array.ofList)
+            let known = [ "passed"; "failed"; "pending"; "skipped" ]
+
+            let count (matches: string option -> bool) =
+                rows |> List.filter (rowStatus >> matches) |> List.length
+
+            for status in known do
+                summary[status] <- JsonValue.Create(count ((=) (Some status)))
+
+            summary["other"] <- JsonValue.Create(count (Option.forall (fun s -> not (List.contains s known))))
+            summary["tests"] <- JsonValue.Create rows.Length
+            body["tests"] <- tests
+            Some(root.ToJsonString())
+        | _ -> None
+    with
+    | :? JsonException
+    | :? InvalidOperationException
+    | :? ArgumentException -> None
+
+/// Where a run keeps what the re-run of a project's timed-out tests wrote (FSHW-231): a
+/// subdirectory, so no reader of the run's own reports counts it twice.
+let timeoutRerunDir (runDir: string) : string = Path.Combine(runDir, "timeout-rerun")
+
 /// Did this run happen at all? The run-dir is created before anything executes, so its
 /// existence records that a run took place, whether or not it produced a report.
 let runExists (repoRoot: string) (runId: Guid) : bool = Directory.Exists(runDir repoRoot runId)

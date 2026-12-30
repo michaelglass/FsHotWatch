@@ -4507,7 +4507,7 @@ let ``every step after the last test host exits logs its start and end in order`
         // The run's own steps, up to "Tests complete" (`executeTests`), with the coverage
         // ingest's sub-steps nested inside it.
         let runSteps =
-            around "starvation re-run"
+            around "timeout re-run"
             @ around "evidence reconcile"
             @ [ "coverage ingest", "start" ]
             @ around "coverage receipt invalidation"

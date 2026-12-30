@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
+  `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+
 ## 0.10.0-alpha.141 - 2026-12-29
 
 - fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without
