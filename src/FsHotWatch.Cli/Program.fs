@@ -1606,29 +1606,30 @@ let internal readRerunBuild (ipc: IpcOps) (pipeName: string) : RerunBuild =
 /// daemon still idle after this has a scan that failed, and no build is coming.
 let internal FirstScanBeginsWithin = TimeSpan.FromSeconds 60.0
 
-/// How long the watcher may take to start a build for a file just saved: it holds a change
-/// for half a second. A compile error found on arrival may already be fixed on disk, so it is
-/// the answer only once this has passed and no build has begun.
-let internal WatcherBuildsWithin = TimeSpan.FromSeconds 5.0
-
 /// Wait until the build that a requested test run needs has ended (`readRerunBuild`), and
 /// answer how. What is under way is waited for without a bound of this command's own, as an
 /// in-process rerun waits for its build: `--wait-sec` bounds the test run, not the build
 /// before it.
+///
+/// A compile error found on arrival may already be fixed on disk, and the watcher may be late
+/// to say so. A forced scan gives the build every source on disk and ends after that build, so
+/// the error is the answer only if it is still there then.
 let internal awaitBuildOn (now: unit -> DateTime) (sleep: int -> unit) (ipc: IpcOps) (pipeName: string) : BuildEnd =
     let arrived = now ()
 
-    let rec wait (sawItRun: bool) =
-        let again sawItRun =
-            sleep 100
-            wait sawItRun
-
+    // `current`: the build was seen running, or a scan has read the disk since we arrived.
+    let rec wait (current: bool) =
         match readRerunBuild ipc pipeName with
-        | RerunBuild.UnderWay -> again true
-        | RerunBuild.NotBegun when now () < arrived + FirstScanBeginsWithin -> again sawItRun
+        | RerunBuild.UnderWay ->
+            sleep 100
+            wait true
+        | RerunBuild.NotBegun when now () < arrived + FirstScanBeginsWithin ->
+            sleep 100
+            wait current
         | RerunBuild.NotBegun -> BuildEnd.DaemonDecides
-        | RerunBuild.Ended(BuildEnd.DoesNotCompile _) when not sawItRun && now () < arrived + WatcherBuildsWithin ->
-            again sawItRun
+        | RerunBuild.Ended(BuildEnd.DoesNotCompile _) when not current ->
+            forceScanAndWait ipc pipeName None |> ignore
+            wait true
         | RerunBuild.Ended ended -> ended
 
     wait false

@@ -2428,9 +2428,14 @@ let ``--hold-owed-runs start holds that daemon's owed runs`` () =
 
 /// `awaitBuildOn` against a daemon that answers each poll with the next of `answers`, a
 /// scan progress and the `build` plugin's status map, then repeats the last. The clock moves
-/// only as the wait sleeps. `diagnostics` is the build's error ledger. How the build ended,
-/// and how long the wait took.
-let private awaitedBuild (diagnostics: string) (answers: (string * string) list) : BuildEnd * TimeSpan =
+/// only as the wait sleeps. A forced scan makes it answer from `afterScan` instead, once that
+/// scan is waited for. `diagnostics` is the build's error ledger. How the build ended, and how
+/// long the wait took.
+let private awaitedBuildRescanning
+    (afterScan: (string * string) list)
+    (diagnostics: string)
+    (answers: (string * string) list)
+    : BuildEnd * TimeSpan =
     let start = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
     let now = ref start
     let left = ref answers
@@ -2439,7 +2444,15 @@ let private awaitedBuild (diagnostics: string) (answers: (string * string) list)
         { fakeIpc () with
             ScanStatus = fun _ -> async { return fst left.Value.Head }
             GetPluginStatus = fun _ _ -> async { return snd left.Value.Head }
-            GetDiagnostics = fun _ _ -> async { return diagnostics } }
+            GetDiagnostics = fun _ _ -> async { return diagnostics }
+            Scan = fun _ _ -> async { return "scan started:4" }
+            WaitForScan =
+                fun _ after ->
+                    async {
+                        test <@ after = 4L @>
+                        left.Value <- afterScan
+                        return "idle"
+                    } }
 
     let ended =
         awaitBuildOn
@@ -2454,6 +2467,10 @@ let private awaitedBuild (diagnostics: string) (answers: (string * string) list)
             "pipe"
 
     ended, now.Value - start
+
+/// `awaitedBuildRescanning` where a scan finds nothing new.
+let private awaitedBuild (diagnostics: string) (answers: (string * string) list) : BuildEnd * TimeSpan =
+    awaitedBuildRescanning [ List.last answers ] diagnostics answers
 
 let private noDiagnostics = """{"count": 0, "files": {}}"""
 
@@ -2539,16 +2556,28 @@ let ``a rerun waits for the build an edit started after the scan, and hears that
     test <@ doesNotCompile ended @>
     test <@ waited = TimeSpan.FromMilliseconds 100.0 @>
 
+/// The watcher may be late on a busy machine, so no wait for it can tell. A scan reads the disk.
 [<Fact>]
-let ``a compile error found on arrival is the answer only once the watcher had time to build a fix`` () =
-    let standing, waited = awaitedBuild (oneBuildError 3) [ scanDone, buildFailed ]
-    test <@ doesNotCompile standing @>
-    test <@ waited = WatcherBuildsWithin @>
+let ``a compile error found on arrival is the answer only once a scan has read the disk`` () =
+    let onArrival = [ scanDone, buildFailed ]
 
+    let standing, waited =
+        awaitedBuildRescanning [ scanDone, buildFailed ] (oneBuildError 3) onArrival
+
+    test <@ doesNotCompile standing @>
+    test <@ waited = TimeSpan.Zero @>
+
+    // Fixed on disk, and the watcher has not said so.
     let mended, _ =
-        awaitedBuild (oneBuildError 3) [ scanDone, buildFailed; scanDone, buildRunning; scanDone, buildPassed ]
+        awaitedBuildRescanning [ scanDone, buildPassed ] (oneBuildError 3) onArrival
 
     test <@ mended = BuildEnd.DaemonDecides @>
+
+    // The scan's build is waited for, should it still run.
+    let slow, _ =
+        awaitedBuildRescanning [ scanDone, buildRunning; scanDone, buildPassed ] (oneBuildError 3) onArrival
+
+    test <@ slow = BuildEnd.DaemonDecides @>
 
 /// Stale outputs are filed at no line. A compile outside fshw mends them, and only the daemon
 /// looks at the disk again.
