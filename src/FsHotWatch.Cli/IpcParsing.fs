@@ -701,12 +701,26 @@ let private readAdmissionWait (el: JsonElement) : Result<AdmissionWait option, s
     let unreadable =
         Result.Error "a `running` status whose `awaitingAdmission` cannot be read"
 
+    // Absent from a daemon older than FSHW-238, which reports only a run's own wait.
+    let awaited (wait: JsonElement) =
+        match wait.TryGetProperty "behind" with
+        | false, _ -> Some AwaitedRun.Itself
+        | true, v when v.ValueKind = JsonValueKind.Null -> Some AwaitedRun.Itself
+        | true, v when v.ValueKind = JsonValueKind.String -> Some(AwaitedRun.HeldBy(v.GetString()))
+        | true, _ -> None
+
     match el.TryGetProperty "awaitingAdmission" with
     | false, _ -> Ok None
     | true, v when v.ValueKind = JsonValueKind.Null -> Ok None
     | true, v when v.ValueKind = JsonValueKind.Object ->
-        match Json.tryString v "since" |> Option.bind tryParseUtcOpt, readAwakeMs "awakeElapsedMs" v with
-        | Some since, Ok(Some waitedFor) -> Ok(Some { Since = since; WaitedFor = waitedFor })
+        match awaited v, Json.tryString v "since" |> Option.bind tryParseUtcOpt, readAwakeMs "awakeElapsedMs" v with
+        | Some awaited, Some since, Ok(Some waitedFor) ->
+            Ok(
+                Some
+                    { Awaited = awaited
+                      Since = since
+                      WaitedFor = waitedFor }
+            )
         | _ -> unreadable
     | true, _ -> unreadable
 

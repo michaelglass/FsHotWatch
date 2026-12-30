@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: `fshw status` and a check's progress lines say when a test run waits for a build that is itself waiting in
+  heavy-run's queue, and the daemon no longer stops itself over that wait (FSHW-238).
+
 ## 0.14.0-alpha.178 - 2026-12-29
 
 - feat: a daemon that `test-rerun` starts runs only the tests asked for. The runs it owes, the full suite where there is

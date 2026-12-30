@@ -81,6 +81,7 @@ let ``shared run scheduler hands ownership to waiters in FIFO order`` () =
     test
         <@
             scheduler.ClaimOrQueue(
+                "plugin",
                 "artifacts",
                 fun _ ->
                     order.Add "owner"
@@ -91,6 +92,7 @@ let ``shared run scheduler hands ownership to waiters in FIFO order`` () =
     test
         <@
             scheduler.ClaimOrQueue(
+                "plugin",
                 "artifacts",
                 fun _ ->
                     order.Add "second"
@@ -101,6 +103,7 @@ let ``shared run scheduler hands ownership to waiters in FIFO order`` () =
     test
         <@
             scheduler.ClaimOrQueue(
+                "plugin",
                 "artifacts",
                 fun _ ->
                     order.Add "third"
@@ -113,32 +116,37 @@ let ``shared run scheduler hands ownership to waiters in FIFO order`` () =
     scheduler.Release("artifacts", Ready)
     test <@ List.ofSeq order = [ "second"; "third" ] @>
     scheduler.Release("artifacts", Ready)
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
 
 [<Fact>]
 let ``shared run scheduler preserves invalid idle state until a later owner repairs it`` () =
     let scheduler = SharedRunScheduler()
 
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
     scheduler.Release("artifacts", Invalid(Unusable.Failed "failed build"))
 
     test
-        <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(Invalid(Unusable.Failed "failed build")) @>
+        <@
+            scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some(
+                Invalid(Unusable.Failed "failed build")
+            )
+        @>
 
     scheduler.Release("artifacts", Ready)
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
 
 [<Fact>]
 let ``throwing middle shared waiter cannot strand the tail`` () =
     let scheduler = SharedRunScheduler()
     let tailStates = ResizeArray<SharedResourceState>()
 
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> failwith "middle start fault") = None @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> failwith "middle start fault") = None @>
 
     test
         <@
             scheduler.ClaimOrQueue(
+                "plugin",
                 "artifacts",
                 fun state ->
                     tailStates.Add state
@@ -151,7 +159,7 @@ let ``throwing middle shared waiter cannot strand the tail`` () =
     test <@ List.ofSeq tailStates = [ Ready ] @>
 
     scheduler.Release("artifacts", Ready)
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
 
 type private SharedWakeMsg =
     | SharedFinished
@@ -245,7 +253,7 @@ let ``shared executor start failure leaves the lease as it was handed`` (handedR
         else
             Invalid(Unusable.Failed "build output is invalid")
 
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some Ready @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some Ready @>
     scheduler.Release("artifacts", handed)
 
     let statuses = System.Collections.Concurrent.ConcurrentBag<PluginStatus>()
@@ -255,7 +263,7 @@ let ``shared executor start failure leaves the lease as it was handed`` (handedR
             StartAsync = fun _ -> raise (System.InvalidOperationException("start fault"))
             ReportStatus = fun _ status -> statuses.Add(status)
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun = fun key resourceState -> scheduler.Release(key, resourceState) }
 
     let registration =
@@ -273,7 +281,7 @@ let ``shared executor start failure leaves the lease as it was handed`` (handedR
 
     waitUntil (fun () -> not (registration.IsBusy())) 5000
 
-    test <@ scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some handed @>
+    test <@ scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some handed @>
 
 /// Control: a run that did start and judged the resource unusable still makes that
 /// verdict stick for the next claimant.
@@ -284,7 +292,7 @@ let ``shared run that finds the resource unusable still invalidates the lease`` 
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun = fun key resourceState -> scheduler.Release(key, resourceState) }
 
     let registration =
@@ -297,7 +305,7 @@ let ``shared run that finds the resource unusable still invalidates the lease`` 
 
     test
         <@
-            scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted) = Some(
+            scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted) = Some(
                 Invalid(Unusable.Failed "build output is invalid")
             )
         @>
@@ -312,7 +320,7 @@ let ``faulted shared owner releases its lease and wakes an accounted waiter`` ()
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun = fun key resourceState -> scheduler.Release(key, resourceState) }
 
     let owner =
@@ -361,7 +369,7 @@ let ``shared work factory exception releases local and shared ownership`` () =
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun = fun key resourceState -> scheduler.Release(key, resourceState) }
 
     let owner =
@@ -405,7 +413,7 @@ let ``shared result classifier exception invalidates resource and wakes waiter``
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun = fun key resourceState -> scheduler.Release(key, resourceState) }
 
     let owner =
