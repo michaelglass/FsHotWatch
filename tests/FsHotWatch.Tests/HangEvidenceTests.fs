@@ -89,6 +89,15 @@ let ``a capture lists a live child, takes its stacks, and keeps the named logs``
                     |> Array.exists (fun f -> f.EndsWith("Lib.Tests.output.log", StringComparison.Ordinal))
                 @>
 
+            // SKIPPED-until FSHW-239: on a machine where macOS `sample` itself hangs (seen
+            // blocked for over 60 s without using CPU), this says nothing about the capture,
+            // and it turned every check there red. Any other failed stack step still fails.
+            if
+                errors
+                |> List.exists (fun e -> e.StartsWith($"sample %d{child.Id}: TimedOut", StringComparison.Ordinal))
+            then
+                Assert.Skip "macOS sample ran out of its 20 s on this machine; its tree and logs were checked"
+
             // Before the sample file, so a stack step that failed for this child says why.
             test <@ errors |> List.forall (fun e -> not (e.Contains $" %d{child.Id}:")) @>
 
