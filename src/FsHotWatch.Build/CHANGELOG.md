@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a compile error's ledger entry holds in `detail` the line the build printed, which names the source file. The
+  entry is filed under `<build>`, so nothing named it before (FSHW-225).
+
 ## 0.7.0-alpha.66 - 2026-12-29
 
 - fix: a build tells the daemon while it waits in heavy-run's queue, so the daemon does not stop itself over it. A build

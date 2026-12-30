@@ -19,6 +19,15 @@ type DiagnosticEntry =
       Column: int
       Detail: string option }
 
+module DiagnosticEntry =
+    let toErrorEntry (entry: DiagnosticEntry) : ErrorEntry =
+        { Message = entry.Message
+          Severity = entry.Severity
+          Line = entry.Line
+          Column = entry.Column
+          Code = None
+          Detail = entry.Detail }
+
 type ParsedPluginStatus = RunOnceOutput.ParsedPluginStatus
 
 /// Whether the daemon has fully checked every file it's responsible for, as of

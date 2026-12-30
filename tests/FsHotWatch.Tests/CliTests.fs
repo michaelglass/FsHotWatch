@@ -2152,7 +2152,13 @@ type private RerunObservation =
 /// `seed` writes one — no full-suite baseline. `daemonRunning` is whether a daemon is
 /// already answering; when it is not, the fake `LaunchDaemon` brings one up. A host the
 /// command builds in-process is the CLI's own one-shot host, minus the FCS checker.
-let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunFlag list) : RerunObservation =
+/// `brokenBuild` is the error line of the build that failed in the daemon it reaches.
+let private runRerunBuilding
+    (brokenBuild: string option)
+    (daemonRunning: bool)
+    (seed: string -> unit)
+    (flags: RerunFlag list)
+    : RerunObservation =
     withTempDir "cli-rerun-scope" (fun repoRoot ->
         let projDir = Path.Combine(repoRoot, "src", "Acme")
         Directory.CreateDirectory(projDir) |> ignore
@@ -2197,6 +2203,32 @@ let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunF
                             calls.Add "shutdown"
                             running <- false
                             return "shutting down"
+                        }
+                GetPluginStatus =
+                    fun _ _ ->
+                        async {
+                            return
+                                match brokenBuild with
+                                | None -> "{}"
+                                | Some _ ->
+                                    """{"build": {"status": {"tag":"failed","error":"Build failed","at":"2026-01-01T00:00:00Z"}}}"""
+                        }
+                GetDiagnostics =
+                    fun _ _ ->
+                        async {
+                            let entries =
+                                [ for error in Option.toList brokenBuild ->
+                                      {| plugin = "build"
+                                         message = error
+                                         severity = "error"
+                                         line = 3
+                                         column = 9
+                                         detail = error |} ]
+
+                            return
+                                System.Text.Json.JsonSerializer.Serialize
+                                    {| count = entries.Length
+                                       files = Map.ofList [ "<build>", entries ] |}
                         }
                 WaitForComplete =
                     fun _ _ ->
@@ -2250,6 +2282,8 @@ let private runRerun (daemonRunning: bool) (seed: string -> unit) (flags: RerunF
                 []
           Baseline = FsHotWatch.TestPrune.FullSuiteBaseline.load repoRoot
           VerdictWritten = File.Exists(Path.Combine(repoRoot, FsHotWatch.Cli.Verdict.RelativePath)) })
+
+let private runRerun = runRerunBuilding None
 
 let private noBaseline (_: string) = ()
 
@@ -2392,10 +2426,11 @@ let ``--hold-owed-runs start holds that daemon's owed runs`` () =
 
 // --- a rerun waits for the first build of the daemon it reached (FSHW-221) ---
 
-/// `awaitFirstBuildOn` against a daemon that answers each poll with the next of `answers`, a
+/// `awaitBuildOn` against a daemon that answers each poll with the next of `answers`, a
 /// scan progress and the `build` plugin's status map, then repeats the last. The clock moves
-/// only as the wait sleeps. How long it waited.
-let private waitedForBuild (answers: (string * string) list) : TimeSpan =
+/// only as the wait sleeps. `diagnostics` is the build's error ledger. How the build ended,
+/// and how long the wait took.
+let private awaitedBuild (diagnostics: string) (answers: (string * string) list) : BuildEnd * TimeSpan =
     let start = DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)
     let now = ref start
     let left = ref answers
@@ -2403,20 +2438,27 @@ let private waitedForBuild (answers: (string * string) list) : TimeSpan =
     let ipc =
         { fakeIpc () with
             ScanStatus = fun _ -> async { return fst left.Value.Head }
-            GetPluginStatus = fun _ _ -> async { return snd left.Value.Head } }
+            GetPluginStatus = fun _ _ -> async { return snd left.Value.Head }
+            GetDiagnostics = fun _ _ -> async { return diagnostics } }
 
-    awaitFirstBuildOn
-        (fun () -> now.Value)
-        (fun ms ->
-            now.Value <- now.Value.AddMilliseconds(float ms)
+    let ended =
+        awaitBuildOn
+            (fun () -> now.Value)
+            (fun ms ->
+                now.Value <- now.Value.AddMilliseconds(float ms)
 
-            match left.Value with
-            | _ :: next :: rest -> left.Value <- next :: rest
-            | _ -> ())
-        ipc
-        "pipe"
+                match left.Value with
+                | _ :: next :: rest -> left.Value <- next :: rest
+                | _ -> ())
+            ipc
+            "pipe"
 
-    now.Value - start
+    ended, now.Value - start
+
+let private noDiagnostics = """{"count": 0, "files": {}}"""
+
+let private waitedForBuild (answers: (string * string) list) : TimeSpan =
+    awaitedBuild noDiagnostics answers |> snd
 
 let private scanning (progress: FsHotWatch.ScanProgress.Progress) =
     FsHotWatch.ScanProgress.toJson None progress
@@ -2462,6 +2504,83 @@ let ``a rerun waits for no build where none is coming`` () =
     test <@ waitedForBuild [ "idle", notStarted ] = TimeSpan.Zero @>
     // A first scan that failed leaves the daemon idle.
     test <@ waitedForBuild [ idle, notStarted ] = FirstScanBeginsWithin @>
+
+// --- a rerun whose build does not compile (FSHW-225) ---
+
+let private scanDone =
+    scanning (FsHotWatch.ScanProgress.Progress.Complete(5, 0, TimeSpan.Zero))
+
+let private buildRunning =
+    buildIs """{"tag":"running","since":"2026-01-01T00:00:00Z"}"""
+
+let private buildPassed =
+    buildIs """{"tag":"completed","at":"2026-01-01T00:00:00Z"}"""
+
+let private buildFailed =
+    buildIs """{"tag":"failed","error":"Build failed","at":"2026-01-01T00:00:00Z"}"""
+
+let private brokenLine =
+    "/repo/src/Acme/Lib.fs(3,9): error FS0039: The value 'nope' is not defined."
+
+/// A build ledger of one error at `line`.
+let private oneBuildError (line: int) =
+    $"""{{"count": 1, "files": {{"<build>": [{{"plugin": "build", "message": "FS0039: nope", "severity": "error", "line": %d{line}, "column": 9, "detail": "%s{brokenLine}"}}]}}}}"""
+
+let private doesNotCompile (ended: BuildEnd) =
+    match ended with
+    | BuildEnd.DoesNotCompile errors -> errors |> List.map _.Detail = [ Some brokenLine ]
+    | BuildEnd.DaemonDecides -> false
+
+[<Fact>]
+let ``a rerun waits for the build an edit started after the scan, and hears that it does not compile`` () =
+    let ended, waited =
+        awaitedBuild (oneBuildError 3) [ scanDone, buildRunning; scanDone, buildFailed ]
+
+    test <@ doesNotCompile ended @>
+    test <@ waited = TimeSpan.FromMilliseconds 100.0 @>
+
+[<Fact>]
+let ``a compile error found on arrival is the answer only once the watcher had time to build a fix`` () =
+    let standing, waited = awaitedBuild (oneBuildError 3) [ scanDone, buildFailed ]
+    test <@ doesNotCompile standing @>
+    test <@ waited = WatcherBuildsWithin @>
+
+    let mended, _ =
+        awaitedBuild (oneBuildError 3) [ scanDone, buildFailed; scanDone, buildRunning; scanDone, buildPassed ]
+
+    test <@ mended = BuildEnd.DaemonDecides @>
+
+/// Stale outputs are filed at no line. A compile outside fshw mends them, and only the daemon
+/// looks at the disk again.
+[<Fact>]
+let ``a build that failed without a compile error is left to the daemon at once`` () =
+    test <@ awaitedBuild (oneBuildError 0) [ scanDone, buildFailed ] = (BuildEnd.DaemonDecides, TimeSpan.Zero) @>
+
+[<Fact>]
+let ``a long list of build errors is cut, with its count and the file that holds them all`` () =
+    let error n =
+        { FsHotWatch.ErrorLedger.ErrorEntry.error $"FS0039: e%d{n}" with
+            Detail = Some $"/repo/Lib.fs(%d{n},1): error FS0039: e%d{n}" }
+
+    let errors n = [ for i in 1..n -> error i ]
+
+    // MSBuild prints each error twice.
+    let whole = FsHotWatch.Cli.RunOnceOutput.buildErrorLines (errors 20 @ errors 20)
+    test <@ whole.Length = 20 @>
+    test <@ whole.Head = "  /repo/Lib.fs(1,1): error FS0039: e1" @>
+
+    let cut = FsHotWatch.Cli.RunOnceOutput.buildErrorLines (errors 21)
+    test <@ cut.Length = 21 @>
+    test <@ List.last cut = "  20 of 21 errors listed; .fshw/errors/build--_build_.json holds them all" @>
+
+[<Fact(Timeout = 60000)>]
+let ``a rerun over a daemon whose sources do not compile requests no tests`` () =
+    let o =
+        runRerunBuilding (Some brokenLine) true noBaseline [ FilterClass "*CryptoTests*" ]
+
+    test <@ o.Exit = 1 @>
+    test <@ List.isEmpty o.DaemonCalls @>
+    test <@ o.Stderr.Contains brokenLine @>
 
 /// The warm-up is waited for only so that stopping the daemon does not discard it.
 [<Fact(Timeout = 60000)>]
