@@ -3974,6 +3974,7 @@ type Daemon
             { ObserveModel = fun () -> host.WorkSnapshot.ProjectModel
               ObserveCheckableFiles = fun () -> host.WorkSnapshot.ProjectModelFiles
               ObserveProjectInputs = fun () -> host.WorkSnapshot.ProjectModelInputs
+              ObserveProjectOptions = fun () -> host.WorkSnapshot.ProjectModelOptions
               GetAllProjects = fun () -> graph.GetAllProjects() |> List.map AbsProjectPath.value
               GetTransitiveDependentProjects =
                 fun fsproj ->
@@ -6461,10 +6462,12 @@ module Daemon =
                                 | ProjectModel.Observation.Rediscovering _
                                 | ProjectModel.Observation.Unavailable _ -> None
 
+                            // Read whatever the observation: an unavailable model's are not published.
                             host.WorkStore.PublishProjectModelWithInputs(
                                 observation,
                                 pipeline.GetAllRegisteredFiles() |> Set.ofList,
-                                inputs
+                                inputs,
+                                options = (pipeline.GetRegisteredProjects() |> List.choose pipeline.GetProjectOptions)
                             )
                 )
 

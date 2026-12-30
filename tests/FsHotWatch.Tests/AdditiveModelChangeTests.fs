@@ -290,22 +290,6 @@ let ``two checkouts compiling the same project read the same shape`` () =
         @>
 
 [<Fact>]
-let ``a project's shape is read once per model generation, and again under a new one or with no generation`` () =
-    let first = libOptions "/repo" (baseOthers "/repo")
-
-    let grown =
-        optionsAt "/repo" [ "src/Lib/B.fs"; "src/Lib/New.fs"; "src/Lib/A.fs" ] (baseOthers "/repo")
-
-    let seen = ObservedShapes.observe "/repo" (Some 1L) first Map.empty
-    let sameGeneration = ObservedShapes.observe "/repo" (Some 1L) grown seen
-    let nextGeneration = ObservedShapes.observe "/repo" (Some 2L) grown seen
-    let noGeneration = ObservedShapes.observe "/repo" None grown seen
-
-    test <@ (Map.find "Lib" (ObservedShapes.current sameGeneration)).CompileItems.Length = 2 @>
-    test <@ (Map.find "Lib" (ObservedShapes.current nextGeneration)).CompileItems.Length = 3 @>
-    test <@ (Map.find "Lib" (ObservedShapes.current noGeneration)).CompileItems.Length = 3 @>
-
-[<Fact>]
 let ``a file's symbol uses are its dependency edges, without their source stamp`` () =
     let analysis =
         AnalysisResult.Create(

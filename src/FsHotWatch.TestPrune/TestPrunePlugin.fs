@@ -70,7 +70,7 @@ open FsHotWatch.TestPrune.PluginStartup
 /// need a `RouteStore`/`SymbolStore` derive it from the same DB the plugin
 /// queries against — structurally prevents the caller from wiring an extension
 /// to a different DB than the plugin's. `queriesOf` builds the impact queries over that
-/// same DB. `observeShadow` decides the additive-model shadow line a launch with an evidence
+/// same DB. `observeShadow` decides the additive-model shadow line a run with an evidence
 /// gap logs (`AdditiveShadow.observe` in production); it reaches no selection.
 let internal createWithShadow
     (observeShadow: AdditiveShadow.Env -> AdditiveShadow.Outcome)
@@ -470,16 +470,6 @@ let internal createWithShadow
               ObserveModelGeneration = observeModelGeneration
               ObserveTestInputs = observeTestInputs
               TracesFor = tracesFor
-              AdditiveShadow =
-                fun ctx inputs ->
-                    AdditiveShadow.lineWith observeShadow (fun () ->
-                        { Store = evidence |> Option.bind (fun wiring -> wiring.Outcomes) |> Option.map _.Store
-                          Root = repoRoot
-                          Current = ReceiptInputTree.readTree repoRoot
-                          ShapesNow = inputs.ObservedShapes
-                          Dependents = AdditiveShadow.dependentsIn ctx.ProjectGraph
-                          FileKeys = db.GetFileKeys()
-                          UsesNow = fun path -> AdditiveShadow.coreUses (db.GetDependenciesFromFile path) })
               KpFailures =
                 fun ctx ->
                     match evidence |> Option.bind (fun wiring -> wiring.Outcomes) with
@@ -644,6 +634,16 @@ let internal createWithShadow
           EndRun = endRun
           DrainAbsentCoverers = drainAbsentCoverers
           ObserveModelGeneration = observeModelGeneration
+          AdditiveShadow =
+            fun ctx current ->
+                AdditiveShadow.lineWith observeShadow (fun () ->
+                    { Store = evidence |> Option.bind (fun wiring -> wiring.Outcomes) |> Option.map _.Store
+                      Root = repoRoot
+                      Current = current
+                      ShapesNow = AdditiveShadow.shapesIn repoRoot ctx.ProjectGraph
+                      Dependents = AdditiveShadow.dependentsIn ctx.ProjectGraph
+                      FileKeys = db.GetFileKeys()
+                      UsesNow = fun path -> AdditiveShadow.coreUses (db.GetDependenciesFromFile path) })
           FileBaseline =
             fileBaselineIn
                 evidence
@@ -702,6 +702,7 @@ let internal createWithShadow
 
     let batchCheckedEnv: BatchCheckedEnv =
         { PublishRestartSelection = publishRestartSelection
+          AdditiveShadow = runFinishedEnv.AdditiveShadow
           RepoRoot = repoRoot
           TestConfigs = testConfigs
           RunnableProjects = runnableProjects

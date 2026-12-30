@@ -149,6 +149,9 @@ type HostSnapshot =
             /// generation of its own: it is only ever published together with `Model`, so it
             /// is always about the model beside it.
             ModelInputs: Map<string, string> option
+            /// The compiler options of every project of the available model, when known.
+            /// Published together with `Model`, as `ModelInputs` is.
+            ModelOptions: FSharp.Compiler.CodeAnalysis.FSharpProjectOptions list option
         }
 
     /// Increases by one with every publication.
@@ -251,6 +254,17 @@ type HostSnapshot =
         match this.Model with
         | ProjectModel.Observation.Available model ->
             this.ModelInputs |> Option.map (fun inputs -> model.Generation, inputs)
+        | ProjectModel.Observation.Unobserved
+        | ProjectModel.Observation.Rediscovering _
+        | ProjectModel.Observation.Unavailable _ -> None
+
+    /// The compiler options of every project of the available model, paired with its
+    /// generation: the whole model or nothing, never the part of it checked so far. `None`
+    /// whenever the model is not available, or was published without them.
+    member this.ProjectModelOptions =
+        match this.Model with
+        | ProjectModel.Observation.Available model ->
+            this.ModelOptions |> Option.map (fun options -> model.Generation, options)
         | ProjectModel.Observation.Unobserved
         | ProjectModel.Observation.Rediscovering _
         | ProjectModel.Observation.Unavailable _ -> None
@@ -367,7 +381,8 @@ type Store(runtime: AsyncRuntime.Runtime, onPublished: HostSnapshot -> unit) =
           Observers = Set.empty
           Model = ProjectModel.Observation.Unobserved
           ModelFiles = None
-          ModelInputs = None }
+          ModelInputs = None
+          ModelOptions = None }
 
     let queueGate = Lock()
     let queued = Collections.Generic.Queue<Mutation>()
@@ -525,7 +540,8 @@ type Store(runtime: AsyncRuntime.Runtime, onPublished: HostSnapshot -> unit) =
             { snapshot with
                 Model = observation
                 ModelFiles = None
-                ModelInputs = None },
+                ModelInputs = None
+                ModelOptions = None },
             ())
 
     /// Publish a model observation and, when it is available, its checkable files. Both
@@ -534,11 +550,15 @@ type Store(runtime: AsyncRuntime.Runtime, onPublished: HostSnapshot -> unit) =
         this.PublishProjectModelWithInputs(observation, files, None)
 
     /// Publish a model observation with its checkable files and, when known, each
-    /// project's compile-input identity (`ProjectModel.ProjectInputs`). All three change
-    /// in one publication.
+    /// project's compile-input identity (`ProjectModel.ProjectInputs`) and every project's
+    /// compiler options. All of them change in one publication.
     member _.PublishProjectModelWithInputs
-        (observation: ProjectModel.Observation, files: Set<Events.AbsFilePath>, inputs: Map<string, string> option)
-        =
+        (
+            observation: ProjectModel.Observation,
+            files: Set<Events.AbsFilePath>,
+            inputs: Map<string, string> option,
+            ?options: FSharp.Compiler.CodeAnalysis.FSharpProjectOptions list
+        ) =
         let generation =
             match observation with
             | ProjectModel.Observation.Available model -> Some model.Generation
@@ -550,7 +570,8 @@ type Store(runtime: AsyncRuntime.Runtime, onPublished: HostSnapshot -> unit) =
             { snapshot with
                 Model = observation
                 ModelFiles = generation |> Option.map (fun generation -> generation, files)
-                ModelInputs = generation |> Option.bind (fun _ -> inputs) },
+                ModelInputs = generation |> Option.bind (fun _ -> inputs)
+                ModelOptions = generation |> Option.bind (fun _ -> options) },
             ())
 
     /// Changes posted but not yet published. A diagnostic, and a witness for tests that

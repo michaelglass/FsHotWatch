@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
+  available model, as soon as the model is discovered (FSHW-229).
+
 ## 0.10.0-alpha.141 - 2026-12-29
 
 - fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without

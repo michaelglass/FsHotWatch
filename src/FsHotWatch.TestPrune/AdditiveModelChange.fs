@@ -104,39 +104,6 @@ module ProjectShape =
           References = digest references
           Options = digest others }
 
-/// A project's shape as the check results of one model generation carried it.
-type ObservedShape =
-    { Generation: int64 option
-      Shape: ProjectShape }
-
-/// Each project's shape under the model the plugin's check results came from, by project name:
-/// what a test-baseline record files as its tree's compile model, and the "now" side of the
-/// shadow decision (`AdditiveShadow`).
-module ObservedShapes =
-    /// `shapes` with the project `options` describe read again, unless it was already read
-    /// under `generation`: a model generation's options are fixed, so one read per project
-    /// and generation suffices.
-    let observe
-        (root: string)
-        (generation: int64 option)
-        (options: FSharpProjectOptions)
-        (shapes: Map<string, ObservedShape>)
-        : Map<string, ObservedShape> =
-        let project = AnalysisRecords.projectNameOf options.ProjectFileName
-
-        match Map.tryFind project shapes with
-        | Some seen when generation.IsSome && seen.Generation = generation -> shapes
-        | _ ->
-            Map.add
-                project
-                { Generation = generation
-                  Shape = ProjectShape.ofOptions root options }
-                shapes
-
-    /// The shapes alone.
-    let current (shapes: Map<string, ObservedShape>) : Map<string, ProjectShape> =
-        shapes |> Map.map (fun _ observed -> observed.Shape)
-
 /// Everything `judge` decides from: the model at T and now, by project name, and every file's
 /// symbol uses at T and now, by repo-relative path.
 type Change =

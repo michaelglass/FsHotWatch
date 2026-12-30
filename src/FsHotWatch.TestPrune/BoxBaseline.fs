@@ -121,9 +121,24 @@ let choose
     : (TestBaseline.CheckoutRecord * BoxDistance) option =
     nearestFirst ignored records current |> List.tryHead
 
-/// `choose` among the baselines `store` retains, for the checkout at `root`.
-let nearest (store: OutcomeRecords.IOutcomeStore) (root: string) (current: ReceiptTree) =
-    choose (gitIgnores root) (retained store) current
+/// `choose` among the baselines `store` retains, for the checkout at `root`; or, with none that
+/// reads here, each one its index names, newest first, and why it does not.
+let nearest
+    (store: OutcomeRecords.IOutcomeStore)
+    (root: string)
+    (current: ReceiptTree)
+    : Result<TestBaseline.CheckoutRecord * BoxDistance, (string * string) list> =
+    let found = readings store
+
+    match choose (gitIgnores root) (readable found) current with
+    | Some chosen -> Ok chosen
+    | None ->
+        found
+        |> List.choose (fun (tree, reading) ->
+            match reading with
+            | Ok _ -> None
+            | Error why -> Some(tree, why))
+        |> Error
 
 /// The K_P labels that digest only the verdict tree's file contents: the files under the
 /// closure's project directories, under no project, and under other projects. A move in any
