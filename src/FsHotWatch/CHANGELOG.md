@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: a scan is cancelled after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without a file checked, no longer that long
+  after it began. A cold scan of over an hour was cancelled while it was still checking, and started again (FSHW-228).
+- feat: `DaemonOptions.ScheduleDeadline` and `PluginHost`'s `scheduleDeadline`, which arm the deadlines of scans and
+  change batches (FSHW-228).
+
 ## 0.10.0-alpha.141 - 2026-12-29
 
 - fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without

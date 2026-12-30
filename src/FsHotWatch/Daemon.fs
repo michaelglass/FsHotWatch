@@ -4976,8 +4976,8 @@ let internal isModelKeptChangingDuringScanMessage (message: string) : bool =
 /// and its record is filed under a key nobody looks up.
 ///
 /// The wait has no bound of its own: a check started because a wait ran out (the scan's did,
-/// after 10 minutes) is void all the same. The build's `timeoutSec` and the scan's own deadline
-/// end it. A change batch does not wait here: beside a test run its save would then not reach the
+/// after 10 minutes) is void all the same. The build's `timeoutSec` and the scan's own deadline,
+/// which counts from the last file it checked, end it. A change batch does not wait here: beside a test run its save would then not reach the
 /// build plugin until that run ended (`HostedCheckSemanticsTests`). It leaves its files to the scan
 /// (`ScanIntake`), or, with no scan under way, checks them at once.
 let private buildAtRest (host: PluginHost) (ct: CancellationToken) : Async<unit> =
@@ -4995,8 +4995,9 @@ let private performScan
     (consumers: PluginWorkOwner.ConsumerLeases)
     (state: ScanAgentState)
     (ct: CancellationToken)
-    // Publishes the scan's progress into its supervisor row while the scan runs.
-    (publish: ScanAgentState -> unit)
+    // Publishes the scan's progress into its supervisor row while the scan runs, and restarts
+    // its deadline at each file checked (FSHW-228).
+    (live: SupervisedWork.Live<ScanAgentState>)
     =
     // Survives a re-capture. An attempt that already re-discovered and memoized the
     // project fingerprint must not pay a second MSBuild evaluation on the next one:
@@ -5221,7 +5222,7 @@ let private performScan
                     ScanState = scanProgress state.ScanState total 0 scanStartedAt
                     CacheAtScanStart = cacheTallyAtScanStart.Value }
 
-            publish scanning
+            live.Publish scanning
 
             let dispatchedFiles = ResizeArray<AbsFilePath>()
             // Files whose check never returned Some, even after the bounded
@@ -5489,7 +5490,7 @@ let private performScan
 
                                 completed.Add checkResult.File |> ignore
 
-                                publish
+                                live.Publish
                                     { scanning with
                                         ScanState =
                                             scanProgress
@@ -5525,6 +5526,7 @@ let private performScan
                                                     | ScanCheck.RecordOnly -> ()
 
                                                     host.NoteScanProgress()
+                                                    live.NoteProgress()
                                                 })
                                             work
                                         |> CheckCaller.withinBulk "scan"
@@ -5972,6 +5974,9 @@ module Daemon =
             /// a batch a VCS operation caused is held until a client asks (`VcsQuiet`,
             /// AUTOMATION-1705). Given the repository root. A seam: tests move the position by hand.
             VcsProbe: string -> VcsPosition.Probe
+            /// Arms the deadline of each scan and change batch: calls the function once the time
+            /// has passed, unless disposed first. A seam: tests move the time by hand.
+            ScheduleDeadline: TimeSpan -> (unit -> unit) -> IDisposable
         }
 
     module DaemonOptions =
@@ -5997,7 +6002,8 @@ module Daemon =
               OptionsRecords = false
               OptionsPortable = OptionsPortable.Mode.Off
               AfterVcsOperation = VcsQuiet.AfterVcsOperation.CheckUnasked
-              VcsProbe = VcsPosition.probeFor }
+              VcsProbe = VcsPosition.probeFor
+              ScheduleDeadline = AsyncRuntime.pool.Schedule }
 
     /// Resolve the configured FCS-suppression option to the runtime `Set<int>`.
     /// `None` resolves to `Set.empty` — fshw deliberately ships no built-in
@@ -6330,7 +6336,8 @@ module Daemon =
                     fcsSuppressedCodes = fcsSuppressedCodes,
                     // This session's turn at the test hosts and builds its host admits (AUTOMATION-682).
                     ?processes = (seams.Processes |> Option.map (fun processes -> processes.Lane repoRoot)),
-                    liveResultBound = opts.LiveResultBound
+                    liveResultBound = opts.LiveResultBound,
+                    scheduleDeadline = opts.ScheduleDeadline
                 )
 
             let fcsSink = host.ActivitySinkFor(PluginActivity.FcsPluginName)
@@ -6774,7 +6781,7 @@ module Daemon =
                     (fun state _ -> { state with ScanState = ScanIdle }),
                     // Waiters wake only after the completed generation is published.
                     (fun state -> scanSignal.SignalGeneration state.Generation),
-                    (fun state request ct publish ->
+                    (fun state request ct live ->
                         async {
                             match request with
                             | SetScanState value -> return { state with ScanState = value }
@@ -6791,7 +6798,7 @@ module Daemon =
                                     match!
                                         runDaemonStep
                                             "performScan"
-                                            (performScan batchCtx scanLeases giveBack consumers state ct publish)
+                                            (performScan batchCtx scanLeases giveBack consumers state ct live)
                                     with
                                     | Ok next -> return next
                                     | Result.Error failure -> return raise failure

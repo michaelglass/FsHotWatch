@@ -7,7 +7,8 @@
 /// Callbacks run on a worker task, never inside the store's writer.
 ///
 /// Every request runs under `execute`: a finite deadline, a child-process scope of its
-/// own, and cancellation. A deadline records a failure and requests cancellation. It does
+/// own, and cancellation. The deadline counts from the request's start, and again from each
+/// progress its work notes. A deadline records a failure and requests cancellation. It does
 /// not retire the request: only the callback's actual return does, after its completion
 /// notification and deadline teardown. A caller that stops waiting changes nothing either.
 module internal FsHotWatch.SupervisedWork
@@ -111,8 +112,73 @@ let declare
                 timer.Dispose()
                 store.EndOperation identity }
 
+/// Where a `Countdown` is.
+[<NoComparison; NoEquality>]
+type private CountdownPhase =
+    | Counting of timer: IDisposable
+    /// It ran out. Its timer is still to be released.
+    | RanOut of timer: IDisposable
+    | Released
+
+/// A deadline that calls `expire` `deadline` after its start or its last restart.
+/// Construction raises what `runtime.Schedule` raises.
+///
+/// A timer already calling back when it is disposed still calls. One that a restart replaced is
+/// ignored here. One that a release overtook reaches `expire`, whose owner refuses it.
+type private Countdown(runtime: AsyncRuntime.Runtime, deadline: TimeSpan, expire: unit -> unit) =
+    let gate = obj ()
+    let mutable phase = Released
+    // Restarts so far: which timer is the current one.
+    let mutable round = 0
+
+    let arm (armedIn: int) : IDisposable =
+        runtime.Schedule deadline (fun () ->
+            let current =
+                lock gate (fun () ->
+                    match phase with
+                    | Counting timer when armedIn = round -> phase <- RanOut timer
+                    | Counting _
+                    | RanOut _
+                    | Released -> ()
+
+                    armedIn = round)
+
+            if current then
+                expire ())
+
+    // Under the gate, so a timer due at once waits until it is recorded.
+    do lock gate (fun () -> phase <- Counting(arm round))
+
+    /// Count the whole deadline again from now. One that ran out or was released stays so.
+    member _.Restart() =
+        lock gate (fun () ->
+            match phase with
+            | Counting timer ->
+                let next = arm (round + 1)
+                round <- round + 1
+                phase <- Counting next
+                timer.Dispose()
+            | RanOut _
+            | Released -> ())
+
+    /// Stop counting and dispose the timer. The second call does nothing.
+    member _.Release() =
+        let last =
+            lock gate (fun () ->
+                let last = phase
+                phase <- Released
+                last)
+
+        match last with
+        | Counting timer
+        | RanOut timer -> timer.Dispose()
+        | Released -> ()
+
 /// Run one piece of external work under a finite deadline and a child-process scope.
 ///
+/// - `work` is given a function that notes its progress: the deadline then counts again from
+///   that moment. Work that never calls it has `deadline` in total. Progress after the
+///   deadline expired takes nothing back.
 /// - `runtime.Schedule` arms the deadline before `work` is invoked, so a callback that blocks
 ///   before returning its computation is still covered. A scheduler that fails settles
 ///   the operation with that failure and never invokes `work`.
@@ -129,7 +195,7 @@ let execute
     (runtime: AsyncRuntime.Runtime)
     (onDeadline: exn -> unit)
     (ct: CancellationToken)
-    (work: CancellationToken -> Async<'Result>)
+    (work: (unit -> unit) -> CancellationToken -> Async<'Result>)
     (finish: Result<'Result, exn> -> (unit -> unit) -> 'Finished)
     : Async<'Finished> =
     async {
@@ -138,7 +204,10 @@ let execute
 
         let expire () =
             try
-                onDeadline (TimeoutException $"%s{name} exceeded its %O{deadline} work deadline")
+                onDeadline (
+                    TimeoutException
+                        $"%s{name} exceeded its %O{deadline} work deadline, counted from its start or its last progress"
+                )
             with failure ->
                 Logging.error name $"recording the work deadline failed: %O{failure}"
 
@@ -146,20 +215,13 @@ let execute
 
         let armed =
             try
-                Ok(runtime.Schedule deadline expire)
+                Ok(Countdown(runtime, deadline, expire))
             with failure ->
                 Error failure
 
         match armed with
         | Error failure -> return finish (Error failure) ignore
-        | Ok timer ->
-            // `finish` may release the deadline and the `finally` releases it again.
-            let released = ref 0
-
-            let release () =
-                if Interlocked.Exchange(&released.contents, 1) = 0 then
-                    timer.Dispose()
-
+        | Ok countdown ->
             try
                 let! outcome =
                     async {
@@ -169,7 +231,7 @@ let execute
                                     cancellation.Token
                                     (async {
                                         cancellation.Token.ThrowIfCancellationRequested()
-                                        let! result = work cancellation.Token
+                                        let! result = work countdown.Restart cancellation.Token
                                         // The owner too: `CancelAsync` marks `ct` at once but cancels this
                                         // linked source from a pool callback, which may not have run yet
                                         // (AUTOMATION-1509).
@@ -183,9 +245,10 @@ let execute
                             return Error failure
                     }
 
-                return finish outcome release
+                return finish outcome countdown.Release
             finally
-                release ()
+                // `finish` may have released it already.
+                countdown.Release()
     }
 
 [<NoComparison; NoEquality>]
@@ -238,13 +301,23 @@ let private live (name: string) (id: WorkId) phase =
     | Finishing(active, queued) when active.Id = id -> active, queued
     | _ -> invalidOp $"%s{name}: the work is not live under this identity; it is foreign or already retired"
 
+/// What a queue's work can say about its request while the request is live.
+[<NoComparison; NoEquality>]
+type Live<'State> =
+    {
+        /// Replace the queue's published state.
+        Publish: 'State -> unit
+        /// Note that the work just made progress: its deadline counts again from now.
+        NoteProgress: unit -> unit
+    }
+
 /// A serial queue of external work.
 ///
 /// - `beginWork` runs inside the store's writer when a request becomes active, and its
 ///   state is published with the admission. A `beginWork` that throws refuses the
 ///   admission; one that throws while handing the queue to a successor stops the queue.
-/// - `work` receives the published state, the request, a token and a `publish` that
-///   replaces the state while the request is live.
+/// - `work` receives the published state, the request, a token and its `Live` request.
+///   `deadline` counts from the request's start, and again from each `NoteProgress`.
 /// - `failed` folds a failure into the state.
 /// - `completed` is notified after a successful result is published and before the
 ///   request retires. A failing notification fails the request.
@@ -257,7 +330,7 @@ type Queue<'State, 'Request>
         beginWork: 'State -> 'Request -> 'State,
         failed: 'State -> exn -> 'State,
         completed: 'State -> unit,
-        work: 'State -> 'Request -> CancellationToken -> ('State -> unit) -> Async<'State>
+        work: 'State -> 'Request -> CancellationToken -> Live<'State> -> Async<'State>
     ) =
     do requireBounded deadline
 
@@ -456,7 +529,13 @@ type Queue<'State, 'Request>
                     runtime
                     (markDeadline request)
                     request.Cancellation.Token
-                    (fun token -> work state request.Value token (publish request.Id))
+                    (fun noteProgress token ->
+                        work
+                            state
+                            request.Value
+                            token
+                            { Publish = publish request.Id
+                              NoteProgress = noteProgress })
                     finish
                 |> runtime.RunSynchronously)
 
