@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
+  (FSHW-225).
+
 ## 0.10.0-alpha.141 - 2026-12-29
 
 - fix: a client's wait for a scan (`WaitForScan`) gives up after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without
