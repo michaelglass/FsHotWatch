@@ -6,6 +6,9 @@ open FsHotWatch.ErrorLedger
 let private diagnosticPattern =
     Regex(@"^(.+?)\((\d+),(\d+)\):\s+(warning|error)\s+(.+)$", RegexOptions.Multiline)
 
+/// The errors and warnings in a build's output that name a source position. `Detail` is the
+/// line as the build printed it: the plugin files every entry under `<build>`, so that line
+/// is what names the source file.
 let parseMSBuildDiagnostics (output: string) : ErrorEntry list =
     [ for m in diagnosticPattern.Matches(output) do
           let severity =
@@ -18,7 +21,7 @@ let parseMSBuildDiagnostics (output: string) : ErrorEntry list =
             Line = int m.Groups.[2].Value
             Column = int m.Groups.[3].Value
             Code = None
-            Detail = None } ]
+            Detail = Some m.Value } ]
 
 open System.IO
 

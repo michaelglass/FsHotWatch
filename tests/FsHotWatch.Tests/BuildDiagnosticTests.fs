@@ -16,6 +16,8 @@ let ``parseMSBuildDiagnostics extracts error lines`` () =
     test <@ diagnostics.[0].Line = 12 @>
     test <@ diagnostics.[0].Column = 5 @>
     test <@ diagnostics.[0].Message = "FS0001: This expression was expected to have type int" @>
+    // The entry is filed under `<build>`, so its own line is what names the source file.
+    test <@ diagnostics.[0].Detail = Some output @>
 
 [<Fact(Timeout = 15000)>]
 let ``parseMSBuildDiagnostics extracts warning lines`` () =
