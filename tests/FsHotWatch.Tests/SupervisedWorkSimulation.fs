@@ -254,7 +254,7 @@ let execute (subject: Subject) (seed: int) (history: Op list) : Violation list *
             return! Async.AwaitTask finished.Task
         }
 
-    let work (state: int list) (value: int) (token: CancellationToken) (publish: int list -> unit) =
+    let work (state: int list) (value: int) (token: CancellationToken) (live: SupervisedWork.Live<int list>) =
         async {
             sim.CheckOwner "work ran off the simulation's thread"
             started.Add value
@@ -274,7 +274,7 @@ let execute (subject: Subject) (seed: int) (history: Op list) : Violation list *
                     token.ThrowIfCancellationRequested()
                     return state
                 | Behaviour.Slow seconds ->
-                    publish state
+                    live.Publish state
                     let! finished = waitFor token (Some seconds)
                     token.ThrowIfCancellationRequested()
 
