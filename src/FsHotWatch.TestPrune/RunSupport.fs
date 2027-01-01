@@ -201,6 +201,14 @@ type internal TraceRunHost =
         EndWait: TraceWait
     }
 
+/// A project whose red may be only its time limits, held back until every group has finished.
+[<RequireQualifiedAccess>]
+type internal HeldBack =
+    /// Its whole selection is re-run alone (`Starvation`).
+    | Project of TestConfig * Starvation.Policy * Starvation.TimedOut * Starvation.Reading
+    /// Its timed-out tests are run once more by themselves (`TimeoutRerun`).
+    | TimedOutTests of TestConfig * TimeoutRerun.FirstAttempt * Starvation.Reading
+
 /// What a run's parallel project launches collect, as one value. Everything but `Results`
 /// is used SERIALLY once the parallel section ends, so no two launches race on a database
 /// write, a shared output file or a history file's read-modify-write.
@@ -222,8 +230,8 @@ type internal RunCollection =
         TraceRuns: TracedProjectRun list
         /// The projects whose stored evidence this run filed instead of launching them.
         Materialized: Map<string, TestEvidenceStore.Entry>
-        /// Timeouts held back on a starved box, newest first, to re-run alone at the end.
-        Starved: (TestConfig * Starvation.TimedOut * Starvation.Reading) list
+        /// Timeouts held back, newest first, to re-run at the end.
+        HeldBack: HeldBack list
     }
 
 /// One run's `RunCollection`, read and updated under a single lock. An update and the
@@ -239,7 +247,7 @@ type internal RunCollector() =
           Flakiness = []
           TraceRuns = []
           Materialized = Map.empty
-          Starved = [] }
+          HeldBack = [] }
 
     member _.Update(f: RunCollection -> RunCollection) : unit =
         lock gate (fun () -> current <- f current)

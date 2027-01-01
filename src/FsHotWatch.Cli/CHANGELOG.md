@@ -2,12 +2,19 @@
 
 ## Unreleased
 
+- feat: the verdict names each test that timed out and was run again by itself: a suite's `timeoutRerun` holds its name,
+  both durations and the load during the first attempt (`starvation.onTimeout: "rerun-tests"`, FSHW-231).
+- BREAKING (API): `SuiteVerdict.StarvedRerun` is `SuiteVerdict.Rerun`, a `Verdict.Rerun option`. The verdict file's
+  `starvedRerun` is unchanged. `TestProjectConfig.Starvation` is a `Starvation.Declared option`.
 - fix: a command waits for a repository host it launched while that host is still starting, up to the limit a worktree's
   own daemon gets (115.5 s), and stops at once when the host exits. It gave up after 30 s, which a busy machine can
   spend on the host's `dotnet --version` alone (FSHW-236).
 - fix: when a command gives up on a slow repository host, the daemon it starts instead no longer attaches to that host
   once it is up. It did, and exited, so the command waited for a daemon that never came and `check` ended with "the
   check ended without publishing a verdict for this invocation" (FSHW-236).
+
+## 0.14.0-alpha.179 - 2027-01-01
+
 - fix: a `test-rerun` whose build does not compile lists the errors, with file, line and message, and asks the daemon for
   no tests, so no `beforeRun` hook runs over the old output and blames it. It also waits for a build that an edit
   started in a daemon already running, and has the daemon read the disk again before it repeats an error from an

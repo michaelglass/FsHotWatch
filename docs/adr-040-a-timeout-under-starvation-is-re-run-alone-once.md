@@ -1,6 +1,7 @@
 # ADR-040: A declared timeout under measured starvation is re-run alone, once
 
-Status: Accepted (2026-10-22)
+Status: Accepted (2026-10-22). Extended by [ADR-085](adr-085-timed-out-tests-are-re-run-by-themselves-once.md), a second
+declared behaviour that re-runs only the timed-out tests.
 
 ## Context
 

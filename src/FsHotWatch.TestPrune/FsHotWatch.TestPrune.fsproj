@@ -6,7 +6,7 @@
 
     <!-- Package metadata -->
     <PackageId>FsHotWatch.TestPrune</PackageId>
-    <Version>0.13.0-alpha.139</Version>
+    <Version>0.13.0-alpha.140</Version>
     <Authors>Michael Glass</Authors>
     <Description>FsHotWatch plugin for TestPrune test impact analysis</Description>
     <PackageLicenseExpression>MPL-2.0</PackageLicenseExpression>
@@ -62,6 +62,7 @@
     <Compile Include="ShadowIndexSnapshot.fs" />
     <Compile Include="TimeoutMarker.fs" />
     <Compile Include="Starvation.fs" />
+    <Compile Include="TimeoutRerun.fs" />
     <Compile Include="Profile.fs" />
     <Compile Include="Insights.fs" />
     <Compile Include="SelectionPrice.fs" />

@@ -2,10 +2,19 @@
 
 ## Unreleased
 
+- feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
+  `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+
+## 0.10.0-alpha.142 - 2027-01-01
+
 - feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
   (FSHW-225).
 - feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
   available model, as soon as the model is discovered (FSHW-229).
+- fix: a scan is cancelled after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without a file checked, no longer that long
+  after it began. A cold scan of over an hour was cancelled while it was still checking, and started again (FSHW-228).
+- feat: `DaemonOptions.ScheduleDeadline` and `PluginHost`'s `scheduleDeadline`, which arm the deadlines of scans and
+  change batches (FSHW-228).
 
 ## 0.10.0-alpha.141 - 2026-12-29
 

@@ -293,11 +293,11 @@ let ``setting the first attempt aside moves its artifacts out of the run directo
 
 let private parse (json: string) =
     use doc = JsonDocument.Parse json
-    Starvation.Policy.parse "tests.projects[P].starvation" doc.RootElement
+    Starvation.Declared.parse "tests.projects[P].starvation" doc.RootElement
 
 [<Fact>]
 let ``the declaration parses with defaults`` () =
-    test <@ parse """{ "onTimeout": "rerun-alone" }""" = Ok everyClass @>
+    test <@ parse """{ "onTimeout": "rerun-alone" }""" = Ok(Starvation.Declared.ProjectWhenStarved everyClass) @>
 
 [<Fact>]
 let ``the declaration takes classes and thresholds`` () =
@@ -306,17 +306,33 @@ let ``the declaration takes classes and thresholds`` () =
 
     test
         <@
-            parsed = Ok
-                { Classes = [ "A.Slow" ]
-                  LoadPerCore = 1.5
-                  StarvedShare = 0.75
-                  TimeoutMessages = [] }
+            parsed = Ok(
+                Starvation.Declared.ProjectWhenStarved
+                    { Classes = [ "A.Slow" ]
+                      LoadPerCore = 1.5
+                      StarvedShare = 0.75
+                      TimeoutMessages = [] }
+            )
+        @>
+
+[<Fact>]
+let ``the declaration names the re-run of the timed-out tests alone`` () =
+    test <@ parse """{ "onTimeout": "rerun-tests" }""" = Ok(Starvation.Declared.TimedOutTests []) @>
+
+    test
+        <@
+            parse """{ "onTimeout": "rerun-tests", "timeoutMessages": ["within \\d+ ms"] }""" = Ok(
+                Starvation.Declared.TimedOutTests [ @"within \d+ ms" ]
+            )
         @>
 
 [<Fact>]
 let ``the declaration refuses what it cannot honour`` () =
     for bad in
         [ """{ }"""
+          """{ "onTimeout": "rerun-tests", "loadPerCore": 2 }"""
+          """{ "onTimeout": "rerun-tests", "classes": ["A.Slow"] }"""
+          """{ "onTimeout": "rerun-tests", "timeoutMessages": ["("] }"""
           """{ "onTimeout": "retry" }"""
           """{ "onTimeout": "rerun-alone", "retries": 3 }"""
           """{ "onTimeout": "rerun-alone", "loadPerCore": -1 }"""
@@ -471,8 +487,9 @@ let private playwrightTimeouts =
 let ``the declaration takes the messages that count as a timeout`` () =
     test
         <@
-            parse """{ "onTimeout": "rerun-alone", "timeoutMessages": ["Timeout \\d+ms exceeded"] }""" = Ok
-                playwrightTimeouts
+            parse """{ "onTimeout": "rerun-alone", "timeoutMessages": ["Timeout \\d+ms exceeded"] }""" = Ok(
+                Starvation.Declared.ProjectWhenStarved playwrightTimeouts
+            )
         @>
 
 [<Fact>]

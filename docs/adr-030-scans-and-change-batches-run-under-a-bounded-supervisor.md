@@ -32,6 +32,8 @@ Each of these was reproduced as a failing daemon test before this change.
   tears the scope down before the result is delivered. The daemon uses the ambient RPC
   deadline (`FSHW_VERDICT_DEADLINE_SEC`, else 60 minutes). An unbounded or non-positive
   deadline is refused before anything is admitted.
+  Since FSHW-228 a request's deadline counts again from each progress its work notes; a scan
+  notes each file it checked, and a change batch notes none.
 - **A deadline records; only the callback's return retires.** Expiry records a
   `TimeoutException` on the active request and requests cancellation. The request stays
   owned until its callback actually returns. A caller that stops waiting, whether through

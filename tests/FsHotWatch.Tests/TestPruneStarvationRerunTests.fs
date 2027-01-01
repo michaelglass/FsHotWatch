@@ -27,7 +27,7 @@ open FsHotWatch.Tests.TestPrunePluginTestSupport
 
 /// A project whose first launch hangs past its 2 s timeout and whose second exits 0:
 /// the marker file is the only state the two launches share.
-let private hangsOnceThenPasses (marker: string) (starvation: Starvation.Policy option) : TestConfig =
+let private hangsOnceThenPasses (marker: string) (starvation: Starvation.Declared option) : TestConfig =
     { Project = "Slow.Tests"
       Command = "sh"
       Args =
@@ -44,13 +44,18 @@ let private hangsOnceThenPasses (marker: string) (starvation: Starvation.Policy 
       Weight = 1.0
       AlwaysClasses = [] }
 
-let private alwaysStarved: Starvation.Policy =
-    { Starvation.Policy.rerunAlone [] with
-        LoadPerCore = 0.0 }
+let private rerunAlone =
+    Starvation.Declared.ProjectWhenStarved(Starvation.Policy.rerunAlone [])
 
-let private neverStarved: Starvation.Policy =
-    { Starvation.Policy.rerunAlone [] with
-        LoadPerCore = 1_000_000.0 }
+let private alwaysStarved =
+    Starvation.Declared.ProjectWhenStarved
+        { Starvation.Policy.rerunAlone [] with
+            LoadPerCore = 0.0 }
+
+let private neverStarved =
+    Starvation.Declared.ProjectWhenStarved
+        { Starvation.Policy.rerunAlone [] with
+            LoadPerCore = 1_000_000.0 }
 
 /// Run the suite once through `run-tests`; the project's status and the run directory.
 let private runOnce (config: TestConfig) : string * string =
@@ -324,7 +329,7 @@ let ``a re-run alone over build output it cannot certify is not launched, and is
 
 // --- a declared project that does not qualify says why (AUTOMATION-1524) ---
 
-let private watched (policy: Starvation.Policy option) (result: TestResult) (runDir: string) =
+let private watched (policy: Starvation.Declared option) (result: TestResult) (runDir: string) =
     let lines = Collections.Concurrent.ConcurrentQueue<string>()
 
     let reading: Starvation.Reading =
@@ -368,7 +373,7 @@ let private inTempRunDir (body: string -> unit) =
 [<Fact(Timeout = FsHotWatch.Tests.TestHelpers.SyncHangBackstopMs)>]
 let ``a declared project that did not qualify says why in the run's output, with the load and threshold`` () =
     inTempRunDir (fun runDir ->
-        let lines = watched (Some(Starvation.Policy.rerunAlone [])) timedOutResult runDir
+        let lines = watched (Some rerunAlone) timedOutResult runDir
 
         let line = lines |> List.exactlyOne
         test <@ line.Contains "Slow.Tests: starvation declared" @>
@@ -379,7 +384,7 @@ let ``a declared project that did not qualify says why in the run's output, with
 [<Fact(Timeout = FsHotWatch.Tests.TestHelpers.SyncHangBackstopMs)>]
 let ``a declared project that did not qualify leaves its reason, load and threshold in the run directory`` () =
     inTempRunDir (fun runDir ->
-        watched (Some(Starvation.Policy.rerunAlone [])) timedOutResult runDir |> ignore
+        watched (Some rerunAlone) timedOutResult runDir |> ignore
 
         let path = Starvation.notRerunPathIn runDir "Slow.Tests"
         test <@ File.Exists path @>
@@ -411,6 +416,6 @@ let ``a project with no declaration prints nothing new and writes no record (pos
 [<Fact(Timeout = FsHotWatch.Tests.TestHelpers.SyncHangBackstopMs)>]
 let ``a declared project that passed has nothing to explain`` () =
     inTempRunDir (fun runDir ->
-        let lines = watched (Some(Starvation.Policy.rerunAlone [])) passedResult runDir
+        let lines = watched (Some rerunAlone) passedResult runDir
         test <@ List.isEmpty lines @>
         test <@ not (File.Exists(Starvation.notRerunPathIn runDir "Slow.Tests")) @>)

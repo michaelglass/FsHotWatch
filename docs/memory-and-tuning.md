@@ -393,7 +393,10 @@ age. A `check` waits under the same rule, for its scan as for its verdict: it gi
 plugin has made progress and the scan has checked no file for `FSHW_VERDICT_DEADLINE_SEC`. Its
 verdict then names the wait that gave up and the limit.
 
-Neither is a cap on a progressing run. A test host that spins forever uses CPU, so what ends it
+The daemon cancels a scan that has checked no file for `FSHW_VERDICT_DEADLINE_SEC`, counted from its
+start or from the last file it checked. A plugin's progress does not extend that.
+
+None of these is a cap on a progressing run. A test host that spins forever uses CPU, so what ends it
 is its project's `timeoutSec` (above).
 
 ## Wedge diagnostics

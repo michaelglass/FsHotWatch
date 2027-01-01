@@ -137,6 +137,12 @@
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " ",
         "group": "default",
+        "starvation": {
+          "onTimeout": "rerun-tests",
+          "timeoutMessages": [
+            "^System\\.TimeoutException : "
+          ]
+        },
         "coverage": {
           "argsTemplate": "--coverage --coverage-output-format cobertura --coverage-output \"{output}\""
         },
@@ -149,6 +155,12 @@
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " ",
         "group": "default",
+        "starvation": {
+          "onTimeout": "rerun-tests",
+          "timeoutMessages": [
+            "^System\\.TimeoutException : "
+          ]
+        },
         "coverage": false,
         "traces": false
       },
@@ -159,6 +171,12 @@
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " ",
         "group": "trace",
+        "starvation": {
+          "onTimeout": "rerun-tests",
+          "timeoutMessages": [
+            "^System\\.TimeoutException : "
+          ]
+        },
         "coverage": false,
         "traces": false
       },
@@ -170,6 +188,12 @@
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " ",
         "group": "trace",
+        "starvation": {
+          "onTimeout": "rerun-tests",
+          "timeoutMessages": [
+            "^System\\.TimeoutException : "
+          ]
+        },
         "coverage": {
           "enabled": false,
           "collectForImpact": true
@@ -183,6 +207,12 @@
         "filterTemplate": "--filter-class {classes}",
         "classJoin": " ",
         "group": "trace",
+        "starvation": {
+          "onTimeout": "rerun-tests",
+          "timeoutMessages": [
+            "^System\\.TimeoutException : "
+          ]
+        },
         "coverage": {
           "enabled": false,
           "collectForImpact": true

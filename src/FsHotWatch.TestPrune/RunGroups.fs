@@ -53,121 +53,221 @@ open FsHotWatch.TestPrune.ProjectLaunch
 type internal SampledLauncher =
     Threading.CancellationToken -> TestConfig -> Async<TestResult * string option * Starvation.Reading>
 
-/// What the starvation re-run reads from its run (`rerunStarvedWith`).
+/// Run a project's timed-out tests, and nothing else, writing under `Ctrf.timeoutRerunDir`: the
+/// result and CTRF report text of that launch.
+type internal TestsLauncher =
+    Threading.CancellationToken -> TestConfig -> TimeoutRerun.TimedOutTest list -> Async<TestResult * string option>
+
+/// What the re-run of what was held back reads from its run (`rerunHeldBackWith`).
 type internal RerunEnv =
     { RepoRoot: string
       RunDir: string
       Collected: RunCollector
       LogToCtx: string -> unit
-      LaunchSampled: SampledLauncher }
+      LaunchSampled: SampledLauncher
+      LaunchTests: TestsLauncher
+      CoveragePathsByProject: Map<string, CoveragePaths> }
 
-/// Re-run every held-back project, one at a time, after every group has finished:
-/// alone, as far as this run is concerned. The first attempt's report, log and
-/// timeout marker are set aside first, so the run directory's report for the
-/// project is the re-run's; `<Project>.starved.json` records both attempts.
-let internal rerunStarvedWith (env: RerunEnv) () : Async<(string * TestResult) list> =
-    let repoRoot = env.RepoRoot
-    let runDir = env.RunDir
-    let collected = env.Collected
-    let logToCtx = env.LogToCtx
-    let launchSampled = env.LaunchSampled
+/// Certify a held-back project's build output again; `Some` is why it cannot be launched.
+///
+/// PREFLIGHTED LIKE ANY LAUNCH. The run-wide preflight certified this tree before the first
+/// attempt, not after it. A first attempt torn down with its whole tree takes the coverage
+/// controller with it before it puts back the assemblies it instrumented in this project's
+/// output, and a coverage run over an instrumented copy passes and writes an empty report
+/// (land entry 224: 56,724 -> 0 covered entries). The copies the build made are repaired from
+/// their origins first, and a tree this cannot certify is not launched: its re-run is never a
+/// pass.
+let private rerunRefusal (env: RerunEnv) (config: TestConfig) : string option =
+    deriveProjectBin config.Args env.RepoRoot
+    |> Option.bind (fun target ->
+        let checkedTree =
+            StaleArtifactPreflight.run env.RepoRoot DateTime.UtcNow [ config.Project, target ]
 
+        for repaired in checkedTree.Healed do
+            let line =
+                $"%s{config.Project}: repaired %s{repaired} before its re-run alone (the first \
+                  attempt's teardown left it differing from the build's copy)"
+
+            Logging.warn "test-prune" line
+            env.LogToCtx line
+
+        checkedTree.Refusals |> List.tryHead |> Option.map _.Reason)
+
+/// The first attempt's trace, if any, describes a run that is no longer the project's result.
+let private forgetTraces (env: RerunEnv) (config: TestConfig) =
+    env.Collected.Update(fun c ->
+        { c with
+            TraceRuns = c.TraceRuns |> List.filter (fun t -> t.Project <> config.Project) })
+
+/// Say how a re-run ended, in the log and the plugin's activity.
+let private reportRerun (env: RerunEnv) (passed: bool) (line: string) =
+    if passed then
+        Logging.warn "test-prune" line
+    else
+        Logging.error "test-prune" line
+
+    env.LogToCtx line
+
+/// Re-run a project's whole selection alone. The first attempt's report, log and timeout
+/// marker are set aside first, so the run directory's report for the project is the re-run's;
+/// `<Project>.starved.json` records both attempts.
+let private rerunProject
+    (env: RerunEnv)
+    (runToken: Threading.CancellationToken)
+    (config: TestConfig)
+    (policy: Starvation.Policy)
+    (timedOut: Starvation.TimedOut)
+    (firstReading: Starvation.Reading)
+    : Async<TestResult> =
     async {
-        let pending = collected.Read(fun c -> List.rev c.Starved)
+        // `runCoveragePath`'s suffix: the copy of the raw coverage a run keeps.
+        Starvation.setAside
+            env.RunDir
+            config.Project
+            [ Ctrf.ReportSuffix
+              RunLog.Suffix
+              TimeoutMarker.Suffix
+              Profile.Suffix
+              ".coverage.cobertura.xml" ]
+        |> ignore
+
+        forgetTraces env config
+
+        let! result, reading =
+            match rerunRefusal env config with
+            | Some reason ->
+                async {
+                    Logging.warn "test-prune" $"%s{config.Project}: not re-run alone — %s{reason}"
+                    env.LogToCtx $"{config.Project}: not re-run alone — {reason}"
+
+                    let notLaunched: Starvation.Reading =
+                        { Cores = Environment.ProcessorCount
+                          Samples = [] }
+
+                    return TestsDeferred reason, notLaunched
+                }
+            | None ->
+                async {
+                    let! result, _, reading = env.LaunchSampled runToken config
+                    return result, reading
+                }
+
+        let outcome =
+            match result with
+            | TestsPassed _ -> "passed"
+            | TestsFailed _ -> "failed"
+            | TestsTimedOut _ -> "timed out again"
+            | TestsErrored _ -> "aborted"
+            | TestsDeferred _ -> "was deferred"
+            | TestsNoMatch _ -> "matched no test"
+
+        let record: Starvation.Record =
+            { Project = config.Project
+              TimedOut = timedOut
+              FirstAttempt = firstReading
+              Rerun = reading
+              RerunOutcome = outcome
+              PassedAlone = TestResult.verifiedGreen result
+              AttemptDir = Path.Combine(env.RunDir, Starvation.AttemptDirName) }
+
+        Starvation.write policy env.RunDir record
+        reportRerun env record.PassedAlone (Starvation.summary record)
+        return result
+    }
+
+/// Hand on the coverage the first attempt measured, as a green launch does: a red one
+/// contributes none (`coverageReceiptFromReceipt`), and this project's red is now a pass. What
+/// the re-run measured is already collected, and is ingested after it: a full receipt replaces
+/// the rows before it.
+let private acceptFirstCoverage (env: RerunEnv) (config: TestConfig) (first: TimeoutRerun.FirstAttempt) =
+    match Map.tryFind config.Project env.CoveragePathsByProject with
+    | None -> ()
+    | Some paths ->
+        let rawPath = if first.WasFiltered then paths.Partial else paths.Baseline
+
+        // The run's own copy exists only when this run wrote the report (`keepRunCoverage`).
+        if File.Exists(runCoveragePath env.RunDir config.Project) then
+            env.Collected.Update(fun c ->
+                { c with
+                    CoverageInputs =
+                        c.CoverageInputs
+                        @ [ coverageInput config.Project paths.IncludeInRatchet rawPath ] })
+        elif not first.WasFiltered then
+            env.Collected.Update(fun c ->
+                { c with
+                    CoverageFailures =
+                        { Project = config.Project
+                          Reason =
+                            $"the full test run whose timed-out tests passed alone left no coverage at %s{rawPath}" }
+                        :: c.CoverageFailures })
+
+/// Run a project's timed-out tests once more, by themselves, and conclude it from both
+/// attempts. The re-run writes to a directory of its own, so everything the first attempt left
+/// stays the project's; only its report changes, those tests' rows replaced.
+let private rerunTests
+    (env: RerunEnv)
+    (runToken: Threading.CancellationToken)
+    (config: TestConfig)
+    (first: TimeoutRerun.FirstAttempt)
+    (load: Starvation.Reading)
+    : Async<TestResult> =
+    async {
+        forgetTraces env config
+
+        let! second, secondReport =
+            match rerunRefusal env config with
+            | Some reason -> async { return TestsDeferred reason, None }
+            | None -> env.LaunchTests runToken config first.Tests
+
+        let conclusion = TimeoutRerun.conclude load first second secondReport
+        let report = Path.Combine(env.RunDir, config.Project + Ctrf.ReportSuffix)
+
+        let filed =
+            try
+                FsHwPaths.atomicWriteAllText report conclusion.Report
+                Ok()
+            with ex when RunLog.isExpectedFileFailure ex ->
+                Error ex.Message
+
+        match filed with
+        | Ok() ->
+            TimeoutRerun.write env.RunDir config.Project conclusion.Record
+
+            if conclusion.Record.Passed then
+                acceptFirstCoverage env config first
+
+            reportRerun
+                env
+                conclusion.Record.Passed
+                $"%s{config.Project}: timed-out tests run again by themselves: %s{TimeoutRerun.Record.describe conclusion.Record}"
+
+            return conclusion.Result
+        | Error why ->
+            // The report on disk still says failed, and the verdict reads it.
+            reportRerun
+                env
+                false
+                $"%s{config.Project}: still red — its report could not be rewritten after the re-run: %s{why}"
+
+            return TestsFailed(first.Output, first.WasFiltered, first.Elapsed)
+    }
+
+/// Re-run everything held back, one project at a time, after every group has finished: alone,
+/// as far as this run is concerned.
+let internal rerunHeldBackWith (env: RerunEnv) () : Async<(string * TestResult) list> =
+    async {
+        let pending = env.Collected.Read(fun c -> List.rev c.HeldBack)
         let! runToken = Async.CancellationToken
         let mutable rerun = []
 
-        for (config, timedOut, firstReading) in pending do
-            let policy =
-                config.Starvation |> Option.defaultValue (Starvation.Policy.rerunAlone [])
+        for held in pending do
+            let config, run =
+                match held with
+                | HeldBack.Project(config, policy, timedOut, reading) ->
+                    config, rerunProject env runToken config policy timedOut reading
+                | HeldBack.TimedOutTests(config, first, reading) -> config, rerunTests env runToken config first reading
 
-            // `runCoveragePath`'s suffix: the copy of the raw coverage a run keeps.
-            Starvation.setAside
-                runDir
-                config.Project
-                [ Ctrf.ReportSuffix
-                  RunLog.Suffix
-                  TimeoutMarker.Suffix
-                  Profile.Suffix
-                  ".coverage.cobertura.xml" ]
-            |> ignore
-
-            // The first attempt's trace, if any, describes a run that is no longer
-            // the project's result.
-            collected.Update(fun c ->
-                { c with
-                    TraceRuns = c.TraceRuns |> List.filter (fun t -> t.Project <> config.Project) })
-
-            // PREFLIGHTED LIKE ANY LAUNCH. The run-wide preflight certified this
-            // tree before the first attempt, not after it. A first attempt torn down
-            // with its whole tree takes the coverage controller with it before it puts
-            // back the assemblies it instrumented in this project's output, and a
-            // coverage run over an instrumented copy passes and writes an empty report
-            // (land entry 224: 56,724 -> 0 covered entries). The copies the build made
-            // are repaired from their origins first, and a tree this cannot certify
-            // is not launched: its re-run is deferred, never a pass.
-            let refusal =
-                deriveProjectBin config.Args repoRoot
-                |> Option.bind (fun target ->
-                    let checkedTree =
-                        StaleArtifactPreflight.run repoRoot DateTime.UtcNow [ config.Project, target ]
-
-                    for repaired in checkedTree.Healed do
-                        let line =
-                            $"%s{config.Project}: repaired %s{repaired} before its re-run alone (the first \
-                              attempt's teardown left it differing from the build's copy)"
-
-                        Logging.warn "test-prune" line
-                        logToCtx line
-
-                    checkedTree.Refusals |> List.tryHead |> Option.map _.Reason)
-
-            let! result, reading =
-                match refusal with
-                | Some reason ->
-                    async {
-                        Logging.warn "test-prune" $"%s{config.Project}: not re-run alone — %s{reason}"
-                        logToCtx $"{config.Project}: not re-run alone — {reason}"
-
-                        let notLaunched: Starvation.Reading =
-                            { Cores = Environment.ProcessorCount
-                              Samples = [] }
-
-                        return TestsDeferred reason, notLaunched
-                    }
-                | None ->
-                    async {
-                        let! result, _, reading = launchSampled runToken config
-                        return result, reading
-                    }
-
-            let outcome =
-                match result with
-                | TestsPassed _ -> "passed"
-                | TestsFailed _ -> "failed"
-                | TestsTimedOut _ -> "timed out again"
-                | TestsErrored _ -> "aborted"
-                | TestsDeferred _ -> "was deferred"
-                | TestsNoMatch _ -> "matched no test"
-
-            let record: Starvation.Record =
-                { Project = config.Project
-                  TimedOut = timedOut
-                  FirstAttempt = firstReading
-                  Rerun = reading
-                  RerunOutcome = outcome
-                  PassedAlone = TestResult.verifiedGreen result
-                  AttemptDir = Path.Combine(runDir, Starvation.AttemptDirName) }
-
-            Starvation.write policy runDir record
-            let line = Starvation.summary record
-
-            if record.PassedAlone then
-                Logging.warn "test-prune" line
-            else
-                Logging.error "test-prune" line
-
-            logToCtx line
+            let! result = run
             rerun <- (config.Project, result) :: rerun
 
         return List.rev rerun
@@ -358,8 +458,7 @@ type internal WatchEnv =
         SelectionOf: TestConfig -> string list option
     }
 
-/// Launch `config`'s project; `None` when it timed out under starvation and is
-/// held back for its re-run alone.
+/// Launch `config`'s project; `None` when its timeouts are held back for a re-run.
 let internal launchWatchedWith
     (env: WatchEnv)
     (runToken: Threading.CancellationToken)
@@ -377,38 +476,57 @@ let internal launchWatchedWith
             let! result, _ = launchProject runToken config
             env.Settled config.Project
             return Some result
-        | Some policy ->
+        | Some declared ->
             let! result, reportJson, reading = launchSampled runToken config
 
-            match Starvation.decide (Some policy) (selectionOf config) result reportJson reading with
-            | Starvation.RerunAlone(timedOut, firstReading) ->
-                let line =
-                    $"%s{config.Project}: %s{Starvation.TimedOut.describe timedOut} under CPU starvation \
-                      (%s{Starvation.Reading.describe policy firstReading}); re-running it ALONE once the \
-                      rest of the run has finished — its re-run is the result reported"
-
+            let holdBack (held: HeldBack) (line: string) =
                 Logging.warn "test-prune" line
                 logToCtx line
 
-                collected.Update(fun c ->
-                    { c with
-                        Starved = (config, timedOut, firstReading) :: c.Starved })
+                collected.Update(fun c -> { c with HeldBack = held :: c.HeldBack })
+                None
 
-                return None
-            | Starvation.Report why ->
+            let settle (why: string option) =
                 why
                 |> Option.iter (fun reason ->
                     let line = $"%s{config.Project}: starvation declared; %s{reason}"
                     Logging.info "test-prune" line
-                    logToCtx line
-                    Starvation.writeNotRerun policy env.RunDir config.Project reason reading)
+                    logToCtx line)
 
                 env.Settled config.Project
+                Some result
 
-                return Some result
+            match declared with
+            | Starvation.Declared.ProjectWhenStarved policy ->
+                match Starvation.decide (Some policy) (selectionOf config) result reportJson reading with
+                | Starvation.RerunAlone(timedOut, firstReading) ->
+                    return
+                        holdBack
+                            (HeldBack.Project(config, policy, timedOut, firstReading))
+                            $"%s{config.Project}: %s{Starvation.TimedOut.describe timedOut} under CPU starvation \
+                              (%s{Starvation.Reading.describe policy firstReading}); re-running it ALONE once the \
+                              rest of the run has finished — its re-run is the result reported"
+                | Starvation.Report why ->
+                    why
+                    |> Option.iter (fun reason ->
+                        Starvation.writeNotRerun policy env.RunDir config.Project reason reading)
+
+                    return settle why
+            | Starvation.Declared.TimedOutTests timeoutMessages ->
+                match TimeoutRerun.decide timeoutMessages result reportJson with
+                | TimeoutRerun.Rerun first ->
+                    let names = first.Tests |> List.map _.Name |> String.concat ", "
+
+                    return
+                        holdBack
+                            (HeldBack.TimedOutTests(config, first, reading))
+                            $"%s{config.Project}: every failure ran into a time limit (%s{names}; \
+                              %s{Starvation.Reading.range reading}); running exactly those tests once more, by \
+                              themselves, once the rest of the run has finished"
+                | TimeoutRerun.Report why -> return settle why
     }
 
-/// One project's watched launch: its settled result, or `None` when the starvation re-run
+/// One project's watched launch: its settled result, or `None` when a re-run
 /// takes it.
 type internal WatchedLauncher = Threading.CancellationToken -> TestConfig -> Async<TestResult option>
 

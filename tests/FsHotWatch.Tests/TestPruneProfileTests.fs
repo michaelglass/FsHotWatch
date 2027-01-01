@@ -194,7 +194,9 @@ let ``a host killed at its timeout still gets class lines from the results it pr
 // after the start, which is the one child this timeout must outlast: `HangWaitMs`, the
 // bound for one trivial child on a loaded box (docs/wall-clock-bounds.md, rule 2). It is
 // also this test's whole cost, once per case: the per-class lines need no opt-in, and the
-// name of the hung test comes only with `nameHungTests` (AUTOMATION-1353).
+// name of the hung test comes only with `nameHungTests` (AUTOMATION-1353). That case waits
+// twice as long: xUnit reports the hung test 10 s after it starts, so within `HangWaitMs` a
+// slow start left it 20 s, and a busy laptop killed the host before the report (FSHW-231).
 [<Theory(Timeout = 300_000)>]
 [<InlineData(true)>]
 [<InlineData(false)>]
@@ -210,7 +212,7 @@ let ``a real xUnit host killed at its timeout still gets per-class lines`` (name
         { projectOf
               "sh"
               $"-c \"shift; exec '%s{apphost}' \\\"$@\\\"\" sh \"%s{fixtureProject}\""
-              (Some(HangWaitMs / 1000)) with
+              (Some((if nameHungTests then 2 * HangWaitMs else HangWaitMs) / 1000)) with
             // `CI`: the host colours its output, as it does on every CI runner (GitHub sets it), so
             // this test reads what CI reads on every platform. Uncoloured output is pinned by
             // the parser tests.
