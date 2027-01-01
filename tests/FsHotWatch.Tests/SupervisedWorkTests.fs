@@ -105,9 +105,9 @@ let ``deadline records failure without retiring a noncooperative callback`` () =
             (fun state _ -> state),
             (fun state _ -> state),
             ignore,
-            (fun state (_: int) _ publish ->
+            (fun state (_: int) _ live ->
                 async {
-                    leakedPublish.Value <- publish
+                    leakedPublish.Value <- live.Publish
                     entered.Set()
                     Assert.True(release.Wait(FsHotWatch.Tests.TestHelpers.HangWait))
                     return state + 1
@@ -370,7 +370,7 @@ let ``shared execution deadline retains an exclusive capability until real compl
             (withSchedule schedule)
             (fun failure -> owner.MarkRunFailure(identity, failure))
             CancellationToken.None
-            (fun _ ->
+            (fun _ _ ->
                 async {
                     entered.Set()
                     Assert.True(release.Wait(FsHotWatch.Tests.TestHelpers.HangWait))
@@ -416,7 +416,7 @@ let ``external execution refuses an unbounded ownership lifetime`` kind =
             AsyncRuntime.pool
             ignore
             CancellationToken.None
-            (fun _ -> async { started.Value <- true })
+            (fun _ _ -> async { started.Value <- true })
             (fun outcome release ->
                 release ()
                 outcome)
@@ -438,7 +438,7 @@ let ``scheduler failure settles the operation without invoking external work`` (
             (withSchedule (fun _ _ -> raise failure))
             ignore
             CancellationToken.None
-            (fun _ ->
+            (fun _ _ ->
                 async {
                     started.Value <- true
                     return 1
@@ -469,7 +469,7 @@ let ``an execution releases its deadline exactly once`` (releasedByFinish: bool)
                     member _.Dispose() = disposals.Value <- disposals.Value + 1 }))
             ignore
             CancellationToken.None
-            (fun _ -> async.Return 1)
+            (fun _ _ -> async.Return 1)
             (fun outcome release ->
                 if releasedByFinish then
                     release ()
@@ -479,6 +479,90 @@ let ``an execution releases its deadline exactly once`` (releasedByFinish: bool)
 
     Assert.Equal(Ok 1, outcome)
     Assert.Equal(1, disposals.Value)
+
+// --- FSHW-228: a deadline counts from the last progress ---
+
+/// Run `steps` under a one-hour deadline whose timers `schedule` arms. Returns the outcome and
+/// how many times the deadline expired.
+let private underAnHour schedule (steps: (unit -> unit) -> unit) =
+    let expiries = ref 0
+
+    let outcome =
+        SupervisedWork.execute
+            "progress"
+            (TimeSpan.FromHours 1.0)
+            (withSchedule schedule)
+            (fun _ -> expiries.Value <- expiries.Value + 1)
+            CancellationToken.None
+            (fun noteProgress _ -> async { steps noteProgress })
+            (fun outcome release ->
+                release ()
+                outcome)
+        |> Async.RunSynchronously
+
+    outcome, expiries.Value
+
+[<Fact>]
+let ``progress gives work its whole deadline again, and silence after it does not`` () =
+    let timers = FakeClock.ManualTimers()
+
+    let expiriesAfter (silence: TimeSpan) =
+        underAnHour timers.Schedule (fun noteProgress ->
+            timers.Advance(TimeSpan.FromMinutes 59.0)
+            noteProgress ()
+            timers.Advance silence)
+        |> snd
+
+    Assert.Equal(0, expiriesAfter (TimeSpan.FromMinutes 59.0))
+    Assert.Equal(1, expiriesAfter (TimeSpan.FromMinutes 60.0))
+
+[<Fact>]
+let ``progress after the deadline expired does not take the cancellation back`` () =
+    let timers = FakeClock.ManualTimers()
+
+    let outcome, expiries =
+        underAnHour timers.Schedule (fun noteProgress ->
+            timers.Advance(TimeSpan.FromHours 1.0)
+            noteProgress ()
+            timers.Advance(TimeSpan.FromHours 1.0))
+
+    Assert.Equal(1, expiries)
+    Assert.True(Result.isError outcome)
+
+/// `underAnHour` with timers that `steps` calls back by hand, in the order they were armed, disposed or not.
+let private withCallableTimers (steps: Collections.Generic.List<unit -> unit> -> (unit -> unit) -> unit) =
+    let armed = Collections.Generic.List<unit -> unit>()
+
+    let schedule (_: TimeSpan) (expire: unit -> unit) =
+        armed.Add expire
+
+        { new IDisposable with
+            member _.Dispose() = () }
+
+    underAnHour schedule (steps armed)
+
+// The pool's timer may already be calling back while progress restarts the deadline, and
+// disposing it does not stop that call.
+[<Fact>]
+let ``a timer that fires after progress replaced it cancels nothing`` () =
+    let outcome, expiries =
+        withCallableTimers (fun armed noteProgress ->
+            noteProgress ()
+            armed[0]())
+
+    Assert.Equal(0, expiries)
+    Assert.Equal(Ok(), outcome)
+
+[<Fact>]
+let ``a replaced timer that fires after the deadline expired does not expire it again`` () =
+    let outcome, expiries =
+        withCallableTimers (fun armed noteProgress ->
+            noteProgress ()
+            armed[1]()
+            armed[0]())
+
+    Assert.Equal(1, expiries)
+    Assert.True(Result.isError outcome)
 
 [<Theory>]
 [<InlineData("notification")>]
@@ -514,9 +598,9 @@ let ``settlement failure remains owned until its failed receipt is published`` s
             (fun _ ->
                 if stage = "notification" then
                     raise failure),
-            (fun _ _ _ publish ->
+            (fun _ _ _ live ->
                 async {
-                    publish 1
+                    live.Publish 1
                     return 2
                 })
         )
@@ -604,7 +688,7 @@ let ``deadline publication failure still cancels work and late timer callbacks c
                     member _.Dispose() = () }))
             (fun _ -> failwith "diagnostic publication refused")
             CancellationToken.None
-            (fun token ->
+            (fun _ token ->
                 async {
                     entered.Set()
                     Assert.True(release.Wait(FsHotWatch.Tests.TestHelpers.HangWait))
@@ -773,7 +857,7 @@ let ``an owner's cancellation requested before the work returns refuses its succ
                 AsyncRuntime.pool
                 ignore
                 owner.Token
-                (fun token ->
+                (fun _ token ->
                     async {
                         // Never disposed: disposing a registration whose callback is running
                         // waits for it, and this one waits for the gate.
