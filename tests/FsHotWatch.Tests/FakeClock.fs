@@ -79,3 +79,34 @@ type ManualClock(start: DateTime) =
             "the code under test sampling its clock"
             (fun () -> running.IsCompleted || this.Reads >= seen + 2L)
             HangWaitMs
+
+/// One-shot timers that only `Advance` moves: the pool's `AsyncRuntime.Runtime.Schedule`, by hand.
+/// A timer that falls due runs on the thread that called `Advance`, outside the lock.
+type ManualTimers() =
+    let gate = obj ()
+    let mutable now = TimeSpan.Zero
+    let mutable armed: Map<int, TimeSpan * (unit -> unit)> = Map.empty
+    let mutable made = 0
+
+    member _.Schedule (delay: TimeSpan) (expire: unit -> unit) : IDisposable =
+        let id =
+            lock gate (fun () ->
+                made <- made + 1
+                armed <- Map.add made (now + delay, expire) armed
+                made)
+
+        { new IDisposable with
+            member _.Dispose() =
+                lock gate (fun () -> armed <- Map.remove id armed) }
+
+    /// Move the time forward by `by`, then run each timer that fell due, the earliest first.
+    member _.Advance(by: TimeSpan) =
+        let due =
+            lock gate (fun () ->
+                now <- now + by
+                let due, left = armed |> Map.partition (fun _ (at, _) -> at <= now)
+                armed <- left
+                due |> Map.values |> Seq.sortBy fst |> List.ofSeq)
+
+        for _, expire in due do
+            expire ()
