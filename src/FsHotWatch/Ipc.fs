@@ -396,12 +396,12 @@ type DaemonRpcConfig =
         /// Drop every persisted task-result entry for this workspace. The task
         /// boundary keeps filesystem enumeration off the RPC dispatch thread.
         InvalidateCache: unit -> Task<unit>
-        /// Request-time count of registered files that currently lack a valid
+        /// Request-time reading of the registered files that currently lack a valid
         /// full-check result (the completeness signal carried in the check
         /// response). Computed from the live PluginHost coverage set against the
         /// pipeline's registered-files denominator — NOT the stale ScanComplete
         /// snapshot.
-        GetUncheckedCount: unit -> int
+        GetUnchecked: unit -> UncheckedFiles option
         /// What the daemon believes about its project model at request
         /// time — `Rediscovering` while a discovery attempt is in flight, `Available`
         /// only once every discovery stage produced evidence. Served in the SAME reply
@@ -938,7 +938,13 @@ type DaemonRpcTarget
         // `unchecked` is the request-time completeness signal: registered files that
         // currently lack a valid full-check result. The CLI parses it into a `Coverage`
         // verdict (0 -> Complete, n>0 -> Incomplete n, absent -> Unknown). A number,
-        // not a parsed string, so the verdict cannot be misread.
+        // not a parsed string, so the verdict cannot be misread. `uncheckedFiles` names the
+        // first of them, from the same reading (AUTOMATION-1575).
+        let uncheckedCount, uncheckedNamed =
+            match config.GetUnchecked() with
+            | Some files -> files.Count, files.Named
+            | None -> 0, []
+
         let result =
             {| count = count
                files = allErrors
@@ -947,7 +953,8 @@ type DaemonRpcTarget
                // ABSENT, not empty, when no registered plugin mints evidence: an empty
                // array says "a plugin owed a receipt and has none", which is a refusal.
                modelReceipts = (if snapshot.OffersEvidence then box modelReceipts else null)
-               unchecked = config.GetUncheckedCount()
+               unchecked = uncheckedCount
+               uncheckedFiles = uncheckedNamed
                // The versioned `fshw-project-model-v1` payload. Without
                // it an empty model mid-rediscovery and a healthy model that selected
                // nothing reach the CLI as the same reply, and the second is a green.

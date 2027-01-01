@@ -27,7 +27,7 @@ let private within = TimeSpan.FromSeconds 10.0
 
 let private run maxRetries maxInFlight check (work: DependentWork<string> list) (ct: CancellationToken) =
     Async.StartAsTask(
-        runDependentChecks maxRetries maxInFlight check (fun (_: string) -> async.Zero()) work,
+        runDependentChecks maxRetries maxInFlight check (fun (_: string) -> async.Return Publication.Settled) work,
         cancellationToken = ct
     )
 
@@ -110,7 +110,7 @@ let ``at most maxInFlight checks are started and unfinished, across projects`` (
           node "C" [] [ "c1"; "c2"; "c3" ] ]
 
     let running =
-        Async.StartAsTask(runDependentChecks 0 2 check (fun (_: int) -> async.Zero()) work)
+        Async.StartAsTask(runDependentChecks 0 2 check (fun (_: int) -> async.Return Publication.Settled) work)
 
     waitUntil (fun () -> lock gate (fun () -> inFlight.Value = 2)) 10000
     test <@ lock gate (fun () -> peak.Value) = 2 @>
@@ -134,6 +134,30 @@ let ``a project whose budget runs out reports its files, and its dependents stil
 
     test <@ outcome = ScanCheckOutcome.BudgetExhausted([ file "a" ], 2, 2) @>
     test <@ calls["A"] = 3 && calls["C"] = 1 @>
+
+[<Fact(Timeout = 20000)>]
+let ``a file whose published answer leaves it unchecked is checked again, then counted`` () =
+    // AUTOMATION-1575: FCS aborted the check of `a`, once or every time.
+    let outcomeWhen (aborted: int -> bool) =
+        let attempts = ref 0
+
+        let check (_: string) (_: AbsFilePath) =
+            async { return Some(Interlocked.Increment attempts) }
+
+        let emit (attempt: int) =
+            async {
+                return
+                    if aborted attempt then
+                        Publication.StillUnchecked
+                    else
+                        Publication.Settled
+            }
+
+        runDependentChecks 2 4 check emit [ node "A" [] [ "a" ] ]
+        |> Async.RunSynchronously
+
+    test <@ outcomeWhen ((=) 1) = ScanCheckOutcome.AllChecked 1 @>
+    test <@ outcomeWhen (fun _ -> true) = ScanCheckOutcome.BudgetExhausted([ file "a" ], 2, 2) @>
 
 [<Fact(Timeout = 20000)>]
 let ``extra rounds are summed across projects`` () =
@@ -245,6 +269,7 @@ let ``a result is emitted as its own check returns, not when its project's round
         async {
             emitted.Enqueue sawFast
             fastEmitted.Set()
+            return Publication.Settled
         }
 
     let outcome =
@@ -257,7 +282,7 @@ let ``a result is emitted as its own check returns, not when its project's round
 [<Fact(Timeout = 20000)>]
 let ``a failed publication is raised as it was thrown, not wrapped`` () =
     // Both callers start again on the exception's own type (FSHW-173).
-    let emit (_: string) : Async<unit> =
+    let emit (_: string) : Async<Publication> =
         async { return raise (ModelSupersededException 1L) }
 
     let check (key: string) (_: AbsFilePath) = async { return Some key }

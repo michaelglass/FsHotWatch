@@ -241,7 +241,7 @@ let ``parseDiagnosticsResponse unchecked=0 -> Complete`` () =
 let ``parseDiagnosticsResponse unchecked=3 -> Incomplete 3`` () =
     let json = """{"count":0,"files":{},"statuses":{},"unchecked":3}"""
     let resp = parseDiagnosticsResponse json
-    test <@ resp.Coverage = Incomplete 3 @>
+    test <@ resp.Coverage = Incomplete(uncheckedFiles 3) @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``parseDiagnosticsResponse missing unchecked field -> Unknown`` () =

@@ -189,18 +189,17 @@ module Baseline =
 /// What an incomplete check could not verify.
 [<RequireQualifiedAccess>]
 type Unverified =
-    /// This many files, at least one, could not be checked.
-    | Files of count: int
+    /// These files could not be checked.
+    | Files of FsHotWatch.UncheckedFiles
     /// Coverage could not be confirmed, so no count is known.
     | Unconfirmed
 
 module Unverified =
-    /// `count` unchecked files, or `Unconfirmed` for a count that names none.
-    let ofCount (count: int) : Unverified =
-        if count > 0 then
-            Unverified.Files count
-        else
-            Unverified.Unconfirmed
+    /// THE sentence for it, on every surface.
+    let describe (unverified: Unverified) : string =
+        match unverified with
+        | Unverified.Files files -> FsHotWatch.UncheckedFiles.describe files
+        | Unverified.Unconfirmed -> "coverage could not be confirmed"
 
 /// The decided outcome of a `check`, in one-to-one correspondence with an exit
 /// code. `Incomplete` says what could not be verified, for reporting.
@@ -567,7 +566,7 @@ let verdict (mode: CheckMode) (inputs: CheckInputs) : CheckOutcome =
             // `confirm` demands the full suite and accepts nothing narrower.
             | Confirmation, FullSuite _ -> clean ()
             | Confirmation, (ImpactFiltered _ | ScopeUnknown) -> CheckOutcome.UnearnedScope testScope
-        | Incomplete n -> CheckOutcome.Incomplete(Unverified.ofCount n)
+        | Incomplete files -> CheckOutcome.Incomplete(Unverified.Files files)
         | Unknown -> CheckOutcome.Incomplete Unverified.Unconfirmed
 
 /// Must `confirm` go and PRODUCE the evidence it is about to demand?

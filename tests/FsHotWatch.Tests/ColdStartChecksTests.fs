@@ -84,6 +84,8 @@ type private Cold =
         Asked: ConcurrentQueue<string>
         /// Holds the compiler's answer about a file until the task completes.
         Hold: ConcurrentDictionary<string, Task>
+        /// How many more times the compiler aborts its check of a file.
+        Aborts: ConcurrentDictionary<string, int>
         /// Deliver a saved file's event as the watcher would.
         Save: string -> string -> unit
     }
@@ -175,6 +177,7 @@ let private withCold (name: string) (body: Cold -> unit) =
 
         let asked = ConcurrentQueue<string>()
         let hold = ConcurrentDictionary<string, Task>()
+        let aborts = ConcurrentDictionary<string, int>()
 
         daemon.Pipeline.AskThrough(fun checker path snapshot ->
             async {
@@ -184,7 +187,13 @@ let private withCold (name: string) (body: Cold -> unit) =
                 | true, released -> do! Async.AwaitTask released
                 | false, _ -> ()
 
-                return! ProjectSnapshots.parseAndCheck checker path snapshot
+                let! parsed, answer = ProjectSnapshots.parseAndCheck checker path snapshot
+
+                match aborts.TryGetValue(Path.GetFileName path) with
+                | true, left when left > 0 ->
+                    aborts[Path.GetFileName path] <- left - 1
+                    return parsed, FSharpCheckFileAnswer.Aborted
+                | _ -> return parsed, answer
             })
 
         try
@@ -197,6 +206,7 @@ let private withCold (name: string) (body: Cold -> unit) =
                   App = app
                   Asked = asked
                   Hold = hold
+                  Aborts = aborts
                   Save =
                     fun file text ->
                         File.WriteAllText(file, text)
@@ -492,3 +502,31 @@ let ``a file left to a scan that fails is checked by a change batch`` () =
         raises<exn> <@ scan.Wait() @>
         waitUntil (fun () -> not (List.isEmpty (editSeals told))) 60000
         test <@ told.Published |> List.filter (fst >> (=) "Two.fs") = [ "Two.fs", last ] @>)
+
+/// What a scan of `cold` counted unchecked, in its own record and live, as the verdict counts.
+let private uncheckedAfterScan (cold: Cold) =
+    cold.Daemon.ScanAll() |> Async.RunSynchronously
+    waitUntil (fun () -> not cold.Daemon.Host.WorkSnapshot.IsBusy) 60000
+
+    let sample =
+        ScanMetrics.readSeries (ScanMetrics.recordPath cold.Daemon.RepoRoot)
+        |> List.last
+
+    sample.FilesUnchecked,
+    cold.Daemon.LiveCoverage()
+    |> snd
+    |> List.map (AbsFilePath.value >> Path.GetFileName)
+
+[<Fact(Timeout = 180000)>]
+let ``a check the compiler aborts every time is unchecked to the scan and to the verdict`` () =
+    // AUTOMATION-1575: the scan said `unchecked 0` beside a verdict of one unchecked file.
+    withCold "cold-start-aborted" (fun cold ->
+        cold.Aborts["Other.fs"] <- Int32.MaxValue
+        test <@ uncheckedAfterScan cold = (1, [ "Other.fs" ]) @>)
+
+[<Fact(Timeout = 180000)>]
+let ``a check the compiler aborts once is made again`` () =
+    withCold "cold-start-aborted-once" (fun cold ->
+        cold.Aborts["Other.fs"] <- 1
+        test <@ uncheckedAfterScan cold = (0, []) @>
+        test <@ cold.Asked |> Seq.filter ((=) "Other.fs") |> Seq.length = 2 @>)

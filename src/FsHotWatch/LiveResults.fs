@@ -139,7 +139,7 @@ type Bound internal (capacity: int, clock: unit -> TimeSpan) =
     /// publication that holds it (`PluginHost.EmitFileChecked`); a place it does not hand
     /// over is given back when it returns or throws. Cancelled while waiting, the wait is
     /// given up, no place is taken, and the cancellation is raised.
-    member _.Hold(publish: Place -> unit) : Async<unit> =
+    member _.Hold(publish: Place -> 'answer) : Async<'answer> =
         async {
             let place = Place giveBack
 
@@ -162,7 +162,7 @@ type Bound internal (capacity: int, clock: unit -> TimeSpan) =
                                     cancelled (OperationCanceledException ct)
                         ))
 
-                publish place
+                return publish place
             finally
                 if not place.HandedOver then
                     place.Release()
@@ -173,13 +173,13 @@ type Bound internal (capacity: int, clock: unit -> TimeSpan) =
     /// `publish` runs at once with a place that bounds nothing (AUTOMATION-1437). A restart
     /// that answers its checks from records then publishes at the pace of the store, not
     /// at the pace of the slowest plugin's fold. Every other result is held as `Hold` holds it.
-    member this.HoldFor(result: FsHotWatch.Events.FileCheckResult, publish: Place -> unit) : Async<unit> =
+    member this.HoldFor(result: FsHotWatch.Events.FileCheckResult, publish: Place -> 'answer) : Async<'answer> =
         match result.CheckResults with
         | FsHotWatch.Events.Replayed _ ->
             async {
                 let place = Place ignore
                 place.Granted()
-                publish place
+                return publish place
             }
         | FsHotWatch.Events.FullCheck _
         | FsHotWatch.Events.ParseOnly _ -> this.Hold publish

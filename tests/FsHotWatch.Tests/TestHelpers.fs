@@ -102,6 +102,10 @@ let fixtureOptions () : FSharpProjectOptions = fixtureScriptOptions.Value
 /// A completed check of the shared fixture.
 let fixtureFullCheck () : FileCheckState = FullCheck fixtureChecked.Value
 
+/// `count` unchecked files whose names nobody sent, as an older daemon reports them.
+let uncheckedFiles (count: int) : FsHotWatch.UncheckedFiles =
+    FsHotWatch.UncheckedFiles.tryCreate count [] |> Option.get
+
 /// An aborted check of the shared fixture: its parse alone.
 let fixtureParseOnly () : FileCheckState = ParseOnly(fixtureParse ())
 

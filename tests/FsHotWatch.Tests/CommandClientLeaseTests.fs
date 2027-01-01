@@ -101,7 +101,7 @@ let private config (host: PluginHost) (invocationReleased: string -> Cancellatio
       WorkQuietFor = fun () -> TimeSpan.Zero
       RerunPlugin = fun _ -> async { return Result.Ok() }
       InvalidateCache = fun () -> Task.FromResult(())
-      GetUncheckedCount = fun () -> 0
+      GetUnchecked = fun () -> None
       GetProjectModel = fun () -> FsHotWatch.ProjectModel.Observation.Unobserved
       GetPublications = fun () -> FsHotWatch.ProjectModel.Publications.none
       GetSnapshot = fun () -> FsHotWatch.SnapshotEpoch.Ledger([ "/" ]).Status

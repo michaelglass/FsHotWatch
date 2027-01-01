@@ -2141,6 +2141,16 @@ module ScanCheckOutcome =
         | ScanCheckOutcome.AllChecked rounds -> rounds
         | ScanCheckOutcome.BudgetExhausted(_, rounds, _) -> rounds
 
+/// What publishing a check's answer left of its file (`runDependentChecks`).
+[<RequireQualifiedAccess>]
+type internal Publication =
+    /// The file has its answer.
+    | Settled
+    /// The file still has no full check, so it is checked again while rounds are left, and is
+    /// then reported unchecked: FCS aborted the check (`ParseOnly`), or the answer was refused
+    /// as stale and nothing newer has been published.
+    | StillUnchecked
+
 /// The files of a tier that no earlier tier has already claimed, paired with the
 /// extended claim set for the next tier.
 ///
@@ -2223,11 +2233,11 @@ type internal DependentWork<'k> =
 ///
 /// One queue of runnable checks, in the order of `work` (tier order), with at most
 /// `maxInFlight` started and unfinished at once across every project. A project's
-/// round ends when its last check returns. Its files whose `check` returned `None` are
-/// then retried in a new round, up to `maxRetries` extra rounds. After its last round,
-/// the project is done: its unchecked files are reported, and each dependent whose last
-/// reference it was is released. `emit` runs as each result arrives, and a check whose
-/// `emit` is waiting still counts against `maxInFlight`.
+/// round ends when its last check returns. Its files whose `check` returned `None`, or whose
+/// `emit` said `StillUnchecked`, are then retried in a new round, up to `maxRetries` extra
+/// rounds. After its last round, the project is done: its unchecked files are reported, and
+/// each dependent whose last reference it was is released. `emit` runs as each result
+/// arrives, and a check whose `emit` is waiting still counts against `maxInFlight`.
 ///
 /// The first check that throws, or a cancellation of the caller, cancels the checks
 /// still running, starts nothing more, and is raised.
@@ -2238,13 +2248,13 @@ type internal DependentWork<'k> =
 /// returns `None`. Dropped, the file would be neither reported nor cleared while the scan
 /// read as complete. A retry calls the SAME thunk, which re-reads the file, so a newer
 /// edit is observed rather than duplicated, and it waits for the round so the batch's
-/// check of the file has finished. Each file is emitted at most once, and an exhausted
-/// budget is reported, never folded into a count.
+/// check of the file has finished. A file is emitted again only after `emit` said
+/// `StillUnchecked`, and an exhausted budget is reported, never folded into a count.
 let internal runDependentChecks
     (maxRetries: int)
     (maxInFlight: int)
     (check: 'k -> AbsFilePath -> Async<'r option>)
-    (emit: 'r -> Async<unit>)
+    (emit: 'r -> Async<Publication>)
     (work: DependentWork<'k> list)
     : Async<ScanCheckOutcome> =
     async {
@@ -2323,11 +2333,12 @@ let internal runDependentChecks
                 if unfinished = 0 then
                     finished.TrySetResult(Ok()) |> ignore
 
-            let returned (key: 'k) (f: AbsFilePath) (gotResult: bool) =
+            let returned (key: 'k) (f: AbsFilePath) (publication: Publication) =
                 inFlight <- inFlight - 1
 
-                if not gotResult then
-                    roundMissed[key].Add f
+                match publication with
+                | Publication.Settled -> ()
+                | Publication.StillUnchecked -> roundMissed[key].Add f
 
                 roundLeft[key] <- roundLeft[key] - 1
 
@@ -2366,18 +2377,16 @@ let internal runDependentChecks
                             do! Async.SwitchToThreadPool()
 
                             match! check key f with
-                            | Some result ->
-                                do! emit result
-                                return true
-                            | None -> return false
+                            | Some result -> return! emit result
+                            | None -> return Publication.StillUnchecked
                         }
 
                     Async.StartWithContinuations(
                         job,
-                        (fun gotResult ->
+                        (fun publication ->
                             launch (
                                 lock gate (fun () ->
-                                    returned key f gotResult
+                                    returned key f publication
                                     takeRunnable ())
                             )),
                         (fun failure ->
@@ -2906,12 +2915,18 @@ let private processBatchAttempt
                                 ctx.Pipeline.CheckFileWithOptions(file, projectOptions, ctx.DaemonCt.Value)
                             | None -> ctx.Pipeline.CheckFile(file, ctx.DaemonCt.Value)
 
-                        let emit =
+                        let publishOrKeep =
                             match publish with
                             | Some publish -> publish
                             | None -> fun result -> async { kept.Enqueue result }
 
-                        // A batch never retries a check that returned nothing (see `emitResults`).
+                        // A batch never checks a file again, nor counts one unchecked (see `emitResults`).
+                        let emit result =
+                            async {
+                                do! publishOrKeep result
+                                return Publication.Settled
+                            }
+
                         let! _ =
                             runDependentChecks 0 ctx.Pipeline.CheckConcurrencyBound check emit work
                             |> CheckCaller.within "change batch"
@@ -4036,23 +4051,23 @@ type Daemon
 
     /// The single live-coverage computation reused by every "incomplete" consumer
     /// (`status`/`WaitForScan`/logs via FormatScanStatus, and `check` via the
-    /// IPC GetUncheckedCount closure). Both `host` and `pipeline` are in scope
+    /// IPC GetUnchecked closure). Both `host` and `pipeline` are in scope
     /// here, which is why it lives at this seam. Returns
-    /// (registeredCount, uncheckedCount) where unchecked = registered files that
+    /// (registeredCount, uncheckedFiles) where unchecked = registered files that
     /// currently lack a valid FULL check in the host's live coverage set. The
     /// pipeline's registered-files denominator already excludes generated
     /// obj/bin files.
     let liveCoverage () =
         let registered = pipeline.GetAllRegisteredFiles()
-        registered.Length, registered |> List.filter (host.IsFileChecked >> not) |> List.length
+        registered.Length, registered |> List.filter (host.IsFileChecked >> not)
 
-    /// The live completeness signal as `(registered, unchecked)`.
+    /// The live completeness signal as `(registered, unchecked files)`.
     ///
-    /// THE SAME `liveCoverage` the IPC `GetUncheckedCount` closure serves to `fshw
+    /// THE SAME `liveCoverage` the IPC `GetUnchecked` closure serves to `fshw
     /// check` — exposed, not re-derived, so the daemon-backed check and the
     /// in-process `--run-once` check answer "did we actually check every file?" from
     /// ONE computation that cannot disagree with itself.
-    member _.LiveCoverage() : int * int = liveCoverage ()
+    member _.LiveCoverage() : int * AbsFilePath list = liveCoverage ()
 
     /// The last atomically completed project-discovery attempt. `None` means no
     /// attempt has completed or one is currently between clear and completion.
@@ -4409,7 +4424,7 @@ type Daemon
 
         scanProgressWith
             registered
-            unchecked
+            unchecked.Length
             System.DateTime.UtcNow
             (if pipeline.HasCheckCache then
                  Some(CheckCacheTally.CacheTally.since row.CacheAtScanStart pipeline.CacheTally)
@@ -4516,7 +4531,8 @@ type Daemon
                 // Request-time completeness signal for `check`'s exit code. ONE
                 // definition of "registered minus checked" — shared with
                 // FormatScanStatus via the daemon-level `liveCoverage`.
-                let getUncheckedCount () = snd (liveCoverage ())
+                let getUnchecked () =
+                    liveCoverage () |> snd |> UncheckedFiles.ofFiles repoRoot
 
                 // How many clients are watching this host: every in-flight verdict wait
                 // holds an observation lease, published with the work it is waiting on
@@ -4590,7 +4606,7 @@ type Daemon
                       InvalidateCache =
                         fun () ->
                             task { do! System.Threading.Tasks.Task.Run(System.Action(fun () -> host.ClearTaskCache())) }
-                      GetUncheckedCount = getUncheckedCount
+                      GetUnchecked = getUnchecked
                       GetProjectModel = this.ProjectModel
                       GetPublications = this.Publications
                       GetSnapshot = fun () -> snapshots.Status
@@ -5514,7 +5530,8 @@ let private performScan
                                 // ADR-046: a cohort at a later epoch changed this file, and this
                                 // check read bytes the snapshot no longer holds. The cohort
                                 // publishes the current answer; this one is old work finishing
-                                // after new work: counted, not published.
+                                // after new work: counted, not published. Until the cohort has
+                                // published, the file is unchecked and this scan asks again.
                                 if
                                     ctx.Snapshots.Accepts(
                                         capturedSnapshot,
@@ -5540,7 +5557,14 @@ let private performScan
                                                 scanning.ScanState
                                                 total
                                                 completed.Count
-                                                System.DateTime.UtcNow })
+                                                System.DateTime.UtcNow }
+
+                                match checkResult.CheckResults with
+                                | FullCheck _
+                                | Replayed _ when host.IsFileChecked checkResult.File -> Publication.Settled
+                                | FullCheck _
+                                | Replayed _
+                                | ParseOnly _ -> Publication.StillUnchecked)
                     )
 
                 let mutable uncheckedFiles: Set<AbsFilePath> = Set.empty
@@ -5564,12 +5588,14 @@ let private performScan
                                             (fun proj f -> thunks[(proj, f)])
                                             (fun check ->
                                                 async {
-                                                    match check with
-                                                    | ScanCheck.Published result -> do! emitChecked result
-                                                    | ScanCheck.RecordOnly -> ()
+                                                    let! publication =
+                                                        match check with
+                                                        | ScanCheck.Published result -> emitChecked result
+                                                        | ScanCheck.RecordOnly -> async.Return Publication.Settled
 
                                                     host.NoteScanProgress()
                                                     live.NoteProgress()
+                                                    return publication
                                                 })
                                             work
                                         |> CheckCaller.withinBulk "scan"
@@ -5652,7 +5678,9 @@ let private performScan
                     | ScanIntake.Closing.Closed settled -> giveBack settled.GivenBack
                     | ScanIntake.Closing.MoreToCheck -> ()
 
-                uncheckedCount <- uncheckedFiles.Count
+                // Counted as the verdict counts (`liveCoverage`): a file a change batch has
+                // checked since is checked.
+                uncheckedCount <- uncheckedFiles |> Set.filter (host.IsFileChecked >> not) |> Set.count
 
                 // Keep the existing "Checked N files (T tiers), skipped M" prefix
                 // intact (external tooling greps it); append the unchecked count so

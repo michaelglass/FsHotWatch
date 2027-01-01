@@ -94,7 +94,8 @@ let ``a publication that throws gives its place back`` () =
 
     let failed =
         Assert.ThrowsAny<Exception>(fun () ->
-            bound.Hold(fun _ -> failwith "publication failed") |> Async.RunSynchronously)
+            bound.Hold(fun _ -> failwith "publication failed")
+            |> Async.RunSynchronously<unit>)
 
     test <@ failed.Message.Contains "publication failed" @>
     test <@ bound.Status().Live = 0 @>

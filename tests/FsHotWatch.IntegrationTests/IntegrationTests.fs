@@ -2640,7 +2640,7 @@ let ``DaemonRpcTarget.GetStatus without IPC serializes all status variants`` () 
           WorkQuietFor = fun () -> System.TimeSpan.Zero
           RerunPlugin = fun _ -> async { return Result.Ok() }
           InvalidateCache = fun () -> System.Threading.Tasks.Task.FromResult(())
-          GetUncheckedCount = fun () -> 0
+          GetUnchecked = fun () -> None
           GetProjectModel = fun () -> FsHotWatch.ProjectModel.Observation.Unobserved
           GetPublications = fun () -> FsHotWatch.ProjectModel.Publications.none
           GetSnapshot = fun () -> FsHotWatch.SnapshotEpoch.Ledger([ "/" ]).Status

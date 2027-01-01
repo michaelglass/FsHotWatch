@@ -587,7 +587,8 @@ test projects can make.
 
 `incomplete` is the honest third answer: **nothing is known to be broken, and
 nothing is known to be sound either.** A `confirm` whose tests ran impact-filtered
-lands here. It is never laundered into a green.
+lands here. It is never laundered into a green. When files could not be checked, the
+`reason` names them (the first 10, then how many more), and so does the terminal.
 
 **A verdict names the project model it was graded against.** `projectModel` is the
 daemon's own `fshw-project-model-v1` observation, read in the same reply as the

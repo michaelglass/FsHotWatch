@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: a scan checks a file again when FCS aborted its check, or when its answer was refused as stale and nothing newer is
+  published, and counts it unchecked when that keeps happening. It counted the file as checked, so the scan said
+  `unchecked 0` beside a verdict of `2 file(s) could not be checked` (AUTOMATION-1575).
+- feat!: `UncheckedFiles` says how many files hold no full check and names the first 10. `Daemon.LiveCoverage` returns the
+  unchecked files instead of their count, `DaemonRpcConfig.GetUnchecked` replaces `GetUncheckedCount`, and the
+  `GetDiagnostics` reply carries the names in `uncheckedFiles` (AUTOMATION-1575).
 - fix: a coalesced (must-scan) native event also reports the files deleted in its window, the solutions and root build
   files at the top level, and the files a `fileCommands` pattern matches. It named only the F# inputs still there
   (AUTOMATION-1562).

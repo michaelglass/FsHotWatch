@@ -4,7 +4,7 @@
 /// ONE VERDICT, TWO TRANSPORTS. Everything that DECIDES anything here is shared with
 /// the daemon path, not re-implemented beside it: the scope commands and their parser
 /// (`IpcParsing`), the completeness signal (`Daemon.LiveCoverage`, the same computation
-/// the IPC `GetUncheckedCount` closure serves), the verdict (`CheckVerdict.verdict`),
+/// the IPC `GetUnchecked` closure serves), the verdict (`CheckVerdict.verdict`),
 /// and the verdict FILE (`IpcOutput.publishVerdict`).
 ///
 /// Only the transport differs: `PluginHost.RunCommand` in-process instead of a socket.
@@ -151,15 +151,19 @@ let private runnerAborted (daemon: Daemon.Daemon) : CheckVerdict.RunnerAbort =
 
 /// Did the in-process run actually check every file it is responsible for?
 ///
-/// The SAME question, from the SAME computation, as the daemon's `GetUncheckedCount`.
+/// The SAME question, from the SAME computation, as the daemon's `GetUnchecked`.
 /// Note there is no `Unknown` case here and there should not be: in-process we are not
 /// asking a possibly-old daemon over a wire that might not answer — we are reading our
 /// own host. Absence of an answer is not a possible state, so it is not a representable
 /// one.
 let private liveCoverage (daemon: Daemon.Daemon) : Coverage =
-    match daemon.LiveCoverage() with
-    | _, 0 -> Complete
-    | _, unchecked -> Incomplete unchecked
+    match
+        daemon.LiveCoverage()
+        |> snd
+        |> FsHotWatch.UncheckedFiles.ofFiles daemon.RepoRoot
+    with
+    | None -> Complete
+    | Some unchecked -> Incomplete unchecked
 
 /// Run every check once, in-process, and produce the verdict.
 ///

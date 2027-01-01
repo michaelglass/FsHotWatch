@@ -63,6 +63,7 @@
     <Compile Include="FcsSuppression.fs" />
     <Compile Include="StringHelpers.fs" />
     <Compile Include="Events.fs" />
+    <Compile Include="UncheckedFiles.fs" />
     <Compile Include="CachePathIdentity.fs" />
     <Compile Include="RepoFiles.fs" />
     <Compile Include="ProcessRegistry.fs" />

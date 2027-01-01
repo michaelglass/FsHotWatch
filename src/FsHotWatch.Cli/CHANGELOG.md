@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- fix: the summary of an incomplete check gives the verdict's reason. With no failing plugin, suite or diagnostic it
+  printed `UNEXPLAINED exit 2` beside a verdict that said why (AUTOMATION-1575).
+- feat: a check that could not check some files names them, the first 10 and how many more, in the terminal and in the
+  `outcome.reason` of `verdict.json` (AUTOMATION-1575).
+- BREAKING (API): `Coverage.Incomplete` and `Unverified.Files` carry `UncheckedFiles` instead of a count, and
+  `Unverified.ofCount` is gone (AUTOMATION-1575).
 - feat: the verdict names each test that timed out and was run again by itself: a suite's `timeoutRerun` holds its name,
   both durations and the load during the first attempt (`starvation.onTimeout: "rerun-tests"`, FSHW-231).
 - BREAKING (API): `SuiteVerdict.StarvedRerun` is `SuiteVerdict.Rerun`, a `Verdict.Rerun option`. The verdict file's

@@ -952,7 +952,7 @@ type PluginHost
     /// True if `file` currently holds a valid FULL type-check result (i.e. a
     /// `FullCheck` was emitted for it via `EmitFileChecked` and it hasn't been
     /// invalidated by a subsequent `EmitFileChanged`). The daemon's
-    /// `GetUncheckedCount` is `registered files minus those for which this is
+    /// `LiveCoverage` is `registered files minus those for which this is
     /// true`.
     member _.IsFileChecked(file: AbsFilePath) : bool = checkedFiles.ContainsKey(file)
 

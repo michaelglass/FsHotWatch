@@ -959,21 +959,33 @@ module AgentHints =
 
                 shown @ truncation @ staleAdvice
 
-        let unexplainedRed =
-            let isRed = v.ExitCode <> 0
-
+        // What is left to say when nothing above names a failure. An outcome that states its own
+        // reason is explained by it: a check that only could not check two files was printed as
+        // UNEXPLAINED beside the verdict that said why (AUTOMATION-1575).
+        let statedReasonLines, unexplainedRed =
             let anySuiteFailed = v.Suites |> List.exists (fun s -> s.Failed > 0)
 
-            if
-                isRed
-                && List.isEmpty failingPluginLines
-                && not anySuiteFailed
-                && List.isEmpty ledgerCauseLines
-            then
-                [ $"    UNEXPLAINED  exit %d{v.ExitCode} with no failing plugin, no failing suite and no failing \
-                     diagnostic — do NOT read this as a pass; open %s{Verdict.RelativePath}" ]
+            let accountedFor =
+                v.ExitCode = 0
+                || not (List.isEmpty failingPluginLines)
+                || anySuiteFailed
+                || not (List.isEmpty ledgerCauseLines)
+
+            if accountedFor then
+                [], []
             else
-                []
+                match v.Outcome with
+                | Verdict.Incomplete reason
+                | Verdict.ModelUnavailable reason when not (String.IsNullOrWhiteSpace reason) ->
+                    let reason = reason.Replace('\r', ' ').Replace('\n', ' ').Trim()
+                    [ $"    INCOMPLETE  %s{reason}" ], []
+                | Verdict.Incomplete _
+                | Verdict.ModelUnavailable _
+                | Verdict.Green _
+                | Verdict.Red ->
+                    [],
+                    [ $"    UNEXPLAINED  exit %d{v.ExitCode} with no failing plugin, no failing suite and no failing \
+                         diagnostic — do NOT read this as a pass; open %s{Verdict.RelativePath}" ]
 
         // `checkSkipClasses` this check left out of a project it ran whole: a fact about
         // what the run verified, so it sits with the other such facts, never in a pointer.
@@ -1016,7 +1028,8 @@ module AgentHints =
 
         let causeHeader =
             match causeLines with
-            | [] -> []
+            | [] when List.isEmpty statedReasonLines -> []
+            | [] -> [ "  WHY THERE IS NO VERDICT — nothing failed, and the check could not finish:" ]
             | _ ->
                 // Deliberately NOT "why this run is RED": `failingPluginLines` is driven by
                 // `PluginOutcome.isFailing`, which is a fact about a plugin, not about the
@@ -1086,6 +1099,7 @@ module AgentHints =
         @ conditionalFailureRecallLines
         @ causeHeader
         @ causeLines
+        @ statedReasonLines
         @ noSuiteFactLines
         @ zeroSelectionLines
         @ skippedClassLines

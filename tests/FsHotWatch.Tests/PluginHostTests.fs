@@ -614,7 +614,7 @@ let ``EmitFileChecked dispatches to framework plugin handlers`` () =
 // Live "checked files" coverage set. `EmitFileChecked` is the choke point both the cold scan
 // and the incremental path flow through: a FULL check adds the file, ParseOnly does not, and
 // `EmitFileChanged` removes it (an edited-but-not-yet-rechecked file correctly counts as
-// unchecked). Daemon.fs's `GetUncheckedCount` is `registered minus checked`.
+// unchecked). Daemon.fs's `LiveCoverage` is `registered minus checked`.
 // ----------------------------------------------------------------------------
 
 let private fullCheckResult (file: string) : FileCheckResult =

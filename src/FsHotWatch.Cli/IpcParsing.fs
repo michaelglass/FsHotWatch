@@ -40,8 +40,8 @@ type ParsedPluginStatus = RunOnceOutput.ParsedPluginStatus
 type Coverage =
     /// Every registered file holds a valid full-check result.
     | Complete
-    /// `unchecked` registered files lack a valid full-check result.
-    | Incomplete of unchecked: int
+    /// These registered files lack a valid full-check result.
+    | Incomplete of unchecked: FsHotWatch.UncheckedFiles
     /// Coverage data was absent or unparseable. Never treated as complete.
     | Unknown
 
@@ -1012,16 +1012,28 @@ let parseDiagnosticsResponse (json: string) : DiagnosticsResponse =
         | false, _ -> Map.empty
 
     // Coverage backstop: a present, numeric `unchecked` field maps to Complete (0)
-    // or Incomplete n (>0); a MISSING or non-numeric field maps to Unknown — never
+    // or Incomplete (>0); a MISSING or non-numeric field maps to Unknown — never
     // Complete. So an old daemon that doesn't send the field, or a schema/parse gap,
-    // can never read as green.
+    // can never read as green. `uncheckedFiles` only names what `unchecked` counts: a
+    // daemon that sends no names is as incomplete as one that does.
+    let uncheckedNamed =
+        match root.TryGetProperty("uncheckedFiles") with
+        | true, v when v.ValueKind = JsonValueKind.Array ->
+            [ for name in v.EnumerateArray() do
+                  if name.ValueKind = JsonValueKind.String then
+                      name.GetString() ]
+        | _ -> []
+
     let coverage =
         match root.TryGetProperty("unchecked") with
         | true, v when v.ValueKind = JsonValueKind.Number ->
             match v.TryGetInt32() with
             | true, 0 -> Complete
-            | true, n when n > 0 -> Incomplete n
-            | _ -> Unknown
+            | true, n ->
+                match FsHotWatch.UncheckedFiles.tryCreate n uncheckedNamed with
+                | Some unchecked -> Incomplete unchecked
+                | None -> Unknown
+            | false, _ -> Unknown
         | _ -> Unknown
 
     { Count = count

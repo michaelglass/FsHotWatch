@@ -15,7 +15,7 @@ open FsHotWatch.Tests.TestHelpers
 let private nullChecker =
     Unchecked.defaultof<FSharp.Compiler.CodeAnalysis.FSharpChecker>
 
-let private rpcConfigWithUnchecked (unchecked: int) (host: PluginHost) : DaemonRpcConfig =
+let private rpcConfigWithUnchecked (unchecked: FsHotWatch.UncheckedFiles option) (host: PluginHost) : DaemonRpcConfig =
     { Host = host
       RequestShutdown = ignore
       RequestStop = ignore
@@ -34,14 +34,14 @@ let private rpcConfigWithUnchecked (unchecked: int) (host: PluginHost) : DaemonR
       WorkQuietFor = fun () -> TimeSpan.Zero
       RerunPlugin = fun _ -> async { return Result.Ok() }
       InvalidateCache = fun () -> Task.FromResult(())
-      GetUncheckedCount = fun () -> unchecked
+      GetUnchecked = fun () -> unchecked
       GetProjectModel = fun () -> FsHotWatch.ProjectModel.Observation.Unobserved
       GetPublications = fun () -> FsHotWatch.ProjectModel.Publications.none
       GetSnapshot = fun () -> FsHotWatch.SnapshotEpoch.Ledger([ "/" ]).Status
       GetVcs = fun () -> FsHotWatch.VcsQuiet.Notice.Checking
       Context = None }
 
-let private defaultRpcConfig (host: PluginHost) : DaemonRpcConfig = rpcConfigWithUnchecked 0 host
+let private defaultRpcConfig (host: PluginHost) : DaemonRpcConfig = rpcConfigWithUnchecked None host
 
 let private completedHandlerWith (name: string) (summary: string) (action: PluginCtx<unit> -> Async<unit>) =
     { Name = PluginName.create name
@@ -253,7 +253,7 @@ let ``GetDiagnostics payload exposes structured per-plugin statuses`` () =
 [<Fact(Timeout = 15000)>]
 let ``GetDiagnostics payload carries unchecked count -> Complete coverage`` () =
     let host = PluginHost.create nullChecker "/tmp/test"
-    let target = DaemonRpcTarget(rpcConfigWithUnchecked 0 host)
+    let target = DaemonRpcTarget(rpcConfigWithUnchecked None host)
     let json = target.GetDiagnostics("")
     let resp = parseDiagnosticsResponse json
     test <@ resp.Coverage = Complete @>
@@ -261,10 +261,11 @@ let ``GetDiagnostics payload carries unchecked count -> Complete coverage`` () =
 [<Fact(Timeout = 15000)>]
 let ``GetDiagnostics payload carries nonzero unchecked count -> Incomplete coverage`` () =
     let host = PluginHost.create nullChecker "/tmp/test"
-    let target = DaemonRpcTarget(rpcConfigWithUnchecked 4 host)
+    let unchecked = FsHotWatch.UncheckedFiles.tryCreate 4 [ "src/A.fs"; "src/B.fs" ]
+    let target = DaemonRpcTarget(rpcConfigWithUnchecked unchecked host)
     let json = target.GetDiagnostics("")
     let resp = parseDiagnosticsResponse json
-    test <@ resp.Coverage = Incomplete 4 @>
+    test <@ resp.Coverage = Incomplete unchecked.Value @>
 
 // ---------------------------------------------------------------------------
 // the diagnostics reply is SIZE-BOUNDED.

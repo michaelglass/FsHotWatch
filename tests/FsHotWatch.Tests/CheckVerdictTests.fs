@@ -168,7 +168,7 @@ let ``verdict: failures + Complete -> FailuresFound`` () =
 
 [<Fact(Timeout = 15000)>]
 let ``verdict: failures + Incomplete -> FailuresFound (failures short-circuit)`` () =
-    test <@ verdict InnerLoop (inputs true (Incomplete 5) anyScope) = CheckOutcome.FailuresFound @>
+    test <@ verdict InnerLoop (inputs true (Incomplete(uncheckedFiles 5)) anyScope) = CheckOutcome.FailuresFound @>
 
 [<Fact(Timeout = 15000)>]
 let ``verdict: failures + Unknown -> FailuresFound`` () =
@@ -180,7 +180,12 @@ let ``verdict: clean + Complete -> Clean`` () =
 
 [<Fact(Timeout = 15000)>]
 let ``verdict: clean + Incomplete -> Incomplete`` () =
-    test <@ verdict InnerLoop (inputs false (Incomplete 3) anyScope) = CheckOutcome.Incomplete(Unverified.Files 3) @>
+    test
+        <@
+            verdict InnerLoop (inputs false (Incomplete(uncheckedFiles 3)) anyScope) = CheckOutcome.Incomplete(
+                Unverified.Files(uncheckedFiles 3)
+            )
+        @>
 
 [<Fact(Timeout = 15000)>]
 let ``verdict: clean + Unknown -> Incomplete (Unknown never reads as Clean)`` () =
@@ -200,7 +205,7 @@ let ``exitCode: FailuresFound -> 1`` () =
 
 [<Fact(Timeout = 15000)>]
 let ``exitCode: Incomplete -> 2`` () =
-    test <@ exitCode (CheckOutcome.Incomplete(Unverified.Files 4)) = 2 @>
+    test <@ exitCode (CheckOutcome.Incomplete(Unverified.Files(uncheckedFiles 4))) = 2 @>
 
 [<Fact(Timeout = 15000)>]
 let ``Unknown coverage with no failures never yields exit 0`` () =
@@ -227,8 +232,14 @@ let ``an incomplete read is Incomplete, carrying its own count`` () =
     // Was: `converge: no progress (5,5,5) -> Incomplete` and `bounded to 3 attempts when
     // shrinking but never complete`. Both scripted a sequence whose answer was the FIRST
     // read's; the loop just took longer to say so.
-    test <@ verdict InnerLoop (inputs false (Incomplete 5) anyScope) = CheckOutcome.Incomplete(Unverified.Files 5) @>
-    test <@ exitCode (verdict InnerLoop (inputs false (Incomplete 5) anyScope)) = 2 @>
+    test
+        <@
+            verdict InnerLoop (inputs false (Incomplete(uncheckedFiles 5)) anyScope) = CheckOutcome.Incomplete(
+                Unverified.Files(uncheckedFiles 5)
+            )
+        @>
+
+    test <@ exitCode (verdict InnerLoop (inputs false (Incomplete(uncheckedFiles 5)) anyScope)) = 2 @>
 
 [<Fact(Timeout = 15000)>]
 let ``a complete clean read is Clean, with no second read to wait for`` () =
@@ -241,7 +252,7 @@ let ``a complete clean read is Clean, with no second read to wait for`` () =
 let ``failures in the settled read are FailuresFound, whatever the coverage says`` () =
     // Was: `converge: failures appear mid-convergence -> FailuresFound`. Failures
     // short-circuit ahead of coverage, so they never needed a second read either.
-    test <@ verdict InnerLoop (inputs true (Incomplete 5) anyScope) = CheckOutcome.FailuresFound @>
+    test <@ verdict InnerLoop (inputs true (Incomplete(uncheckedFiles 5)) anyScope) = CheckOutcome.FailuresFound @>
     test <@ verdict InnerLoop (inputs true Complete anyScope) = CheckOutcome.FailuresFound @>
 
 [<Fact(Timeout = 15000)>]
@@ -312,9 +323,8 @@ let ``Confirmation: real failures still short-circuit ahead of scope`` () =
 let ``Confirmation: incomplete coverage still outranks scope`` () =
     test
         <@
-            verdict Confirmation (inputs false (Incomplete 7) (FullSuite(4, None))) = CheckOutcome.Incomplete(
-                Unverified.Files 7
-            )
+            verdict Confirmation (inputs false (Incomplete(uncheckedFiles 7)) (FullSuite(4, None))) = CheckOutcome
+                .Incomplete(Unverified.Files(uncheckedFiles 7))
         @>
 
 [<Fact(Timeout = 15000)>]
@@ -366,7 +376,12 @@ let ``exitCode: UnearnedScope is its own code, distinct from failure and incompl
     test <@ unearned = 3 @>
     test <@ unearned <> exitCode (CheckOutcome.Clean BaselineFixtures.baseline) @>
     test <@ unearned <> exitCode CheckOutcome.FailuresFound @>
-    test <@ unearned <> exitCode (CheckOutcome.Incomplete(Unverified.Files 1)) @>
+
+    test
+        <@
+            unearned
+            <> exitCode (CheckOutcome.Incomplete(Unverified.Files(uncheckedFiles 1)))
+        @>
 
 [<Fact(Timeout = 15000)>]
 let ``a Confirmation cannot scan its way out of an unearned scope`` () =
@@ -549,7 +564,12 @@ let ``InnerLoop: a scope read that FAULTED is never Clean — it cannot rule out
     test <@ verdict InnerLoop (inputs true Complete faulted) = CheckOutcome.FailuresFound @>
 
     // ...as does incomplete coverage, which is the more specific complaint.
-    test <@ verdict InnerLoop (inputs false (Incomplete 3) faulted) = CheckOutcome.Incomplete(Unverified.Files 3) @>
+    test
+        <@
+            verdict InnerLoop (inputs false (Incomplete(uncheckedFiles 3)) faulted) = CheckOutcome.Incomplete(
+                Unverified.Files(uncheckedFiles 3)
+            )
+        @>
 
 [<Fact(Timeout = 15000)>]
 let ``InnerLoop: an ABSENT scope is still Clean — the split may not punish a tests-less repo`` () =
@@ -570,7 +590,13 @@ let ``InnerLoop: an ABSENT scope is still Clean — the split may not punish a t
 [<Fact(Timeout = 10000)>]
 let ``each coverage case is read for what it says, not ranked against another read`` () =
     test <@ verdict InnerLoop (inputs false Complete anyScope) = CheckOutcome.Clean BaselineFixtures.baseline @>
-    test <@ verdict InnerLoop (inputs false (Incomplete 7) anyScope) = CheckOutcome.Incomplete(Unverified.Files 7) @>
+
+    test
+        <@
+            verdict InnerLoop (inputs false (Incomplete(uncheckedFiles 7)) anyScope) = CheckOutcome.Incomplete(
+                Unverified.Files(uncheckedFiles 7)
+            )
+        @>
     // Not "maximally unchecked" — simply not a count the daemon reported.
     test <@ verdict InnerLoop (inputs false Unknown anyScope) = CheckOutcome.Incomplete Unverified.Unconfirmed @>
 
@@ -695,9 +721,9 @@ let ``stale daemon state is the answer, not something to re-scan`` () =
         { stale with
             FailingDiagnostics = 0
             UnattributableDiagnostics = 0
-            Coverage = Incomplete 5 }
+            Coverage = Incomplete(uncheckedFiles 5) }
 
-    test <@ verdict Confirmation incomplete = CheckOutcome.Incomplete(Unverified.Files 5) @>
+    test <@ verdict Confirmation incomplete = CheckOutcome.Incomplete(Unverified.Files(uncheckedFiles 5)) @>
 
 // ----------------------------------------------------------------------------
 // "waiting on build" is TWO causes, and they need opposite remedies.
@@ -1186,7 +1212,7 @@ let ``an unavailable project model can NEVER yield a green — in any mode, scop
           ScopeUnknown
           ScopeUnreadable "faulted" ]
 
-    let coverages = [ Complete; Incomplete 3; Unknown ]
+    let coverages = [ Complete; Incomplete(uncheckedFiles 3); Unknown ]
 
     let baselines =
         [ BaselineFixtures.reading
@@ -1383,7 +1409,16 @@ let ``--from-records grades only a run this confirm launched to answer from reco
     | other -> failwith $"expected NoNewRun, got %A{other}"
 
 [<Fact>]
-let ``an unchecked count names files only when it names at least one`` () =
-    test <@ Unverified.ofCount 3 = Unverified.Files 3 @>
-    test <@ Unverified.ofCount 0 = Unverified.Unconfirmed @>
-    test <@ Unverified.ofCount -1 = Unverified.Unconfirmed @>
+let ``unchecked files are named up to the limit, and the rest are counted`` () =
+    let names n = [ for i in 1..n -> $"src/F%02d{i}.fs" ]
+
+    let describe count named =
+        (FsHotWatch.UncheckedFiles.tryCreate count named).Value
+        |> FsHotWatch.UncheckedFiles.describe
+
+    test <@ describe 2 (names 2) = "2 file(s) could not be checked: src/F01.fs, src/F02.fs" @>
+    test <@ describe 3 [] = "3 file(s) could not be checked" @>
+
+    let twelve = describe 12 (names 12)
+    test <@ twelve.EndsWith "src/F10.fs, and 2 more" @>
+    test <@ FsHotWatch.UncheckedFiles.tryCreate 0 [ "src/F01.fs" ] = None @>

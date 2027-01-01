@@ -857,7 +857,7 @@ let ``every check outcome maps to a file outcome — and only Clean is green`` (
         | Verdict.Incomplete _ -> true
         | _ -> false
 
-    test <@ incomplete (CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files 3)) @>
+    test <@ incomplete (CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files(uncheckedFiles 3))) @>
     test <@ incomplete (CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed) @>
     // "Waiting on build" is INCOMPLETE (exit 2), never Red or Green: a deferred project is
     // a retry signal, not a test failure.
@@ -2765,7 +2765,7 @@ let ``an escalated run that never completed records COULD-NOT-COMPARE, never agr
             publishConfirm
                 root
                 (FullSuite(6, None))
-                (Some(impactScopedReading root (ImpactFiltered(5, 6)) 0 (Incomplete 4)))
+                (Some(impactScopedReading root (ImpactFiltered(5, 6)) 0 (Incomplete(uncheckedFiles 4))))
                 (CheckVerdict.CheckOutcome.Clean BaselineFixtures.baseline)
 
         match preNeverSettled.Divergence with
@@ -4610,6 +4610,47 @@ let ``the causes are introduced by a header that tells the reader to READ them``
     // The machine-readable pointer is LOAD-BEARING and stays, with its staleness rule.
     test <@ joined.Contains ".fshw/verdict.json" @>
     test <@ joined.Contains "exit 4 = stale" @>
+
+/// An incomplete check with nothing failing, for these unchecked files.
+let private uncheckedVerdict (named: string list) =
+    let files = UncheckedFiles.tryCreate named.Length named |> Option.get
+
+    let outcome =
+        CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files files)
+
+    { greenVerdict "deadbeef" 10 with
+        Suites = allSuitesGreen
+        Outcome = Verdict.outcomeOfCheck "daemon.log" outcome
+        ExitCode = CheckVerdict.exitCode outcome }
+
+[<Fact>]
+let ``an incomplete verdict is printed with its reason, never as UNEXPLAINED`` () =
+    // AUTOMATION-1575: the verdict file gave the reason the terminal called unexplained.
+    let joined =
+        String.Join("\n", hintsFor (uncheckedVerdict [ "src/A.fs"; "src/B.fs" ]))
+
+    test <@ joined.Contains "INCOMPLETE  2 file(s) could not be checked: src/A.fs, src/B.fs" @>
+    test <@ not (joined.Contains "UNEXPLAINED") @>
+    test <@ not (joined.Contains "WHAT FAILED") @>
+
+[<Fact>]
+let ``an incomplete verdict without a reason is still UNEXPLAINED`` () =
+    let joined =
+        String.Join(
+            "\n",
+            hintsFor
+                { uncheckedVerdict [ "src/A.fs" ] with
+                    Outcome = Verdict.Incomplete " " }
+        )
+
+    test <@ joined.Contains "UNEXPLAINED" @>
+
+[<Fact>]
+let ``verdict.json names the unchecked files`` () =
+    let written = serializeSpec (uncheckedVerdict [ "src/A.fs"; "src/B.fs" ])
+    let root = System.Text.Json.Nodes.JsonNode.Parse(written)
+    let reason = root.["outcome"].["reason"].GetValue<string>()
+    test <@ reason.Contains "src/A.fs" && reason.Contains "src/B.fs" @>
 
 /// POSITIVE CONTROL for the header. A run with nothing failing must not be told what
 /// failed — a header printed unconditionally would satisfy the test above and lie to

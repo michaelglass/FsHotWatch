@@ -2356,7 +2356,7 @@ let ``a zero-test convergence result preserves a prior applicable full-suite gre
               UnattributableDiagnostics = 0
               WaitingOnBuild = CheckVerdict.BuildWait.NotWaiting
               RunnerAborted = CheckVerdict.RunnerAbort.NoAbort
-              Coverage = Incomplete 1
+              Coverage = Incomplete(uncheckedFiles 1)
               Scope = FullSuite(7, None)
               Baseline = BaselineFixtures.reading
               ProjectModel = ProjectModelFixtures.available }
@@ -2377,7 +2377,7 @@ let ``a zero-test convergence result preserves a prior applicable full-suite gre
         test
             <@
                 CheckVerdict.verdict CheckVerdict.InnerLoop initialInputs = CheckVerdict.CheckOutcome.Incomplete(
-                    CheckVerdict.Unverified.Files 1
+                    CheckVerdict.Unverified.Files(uncheckedFiles 1)
                 )
             @>
 
@@ -2510,7 +2510,10 @@ let private publishPrior (repoRoot: string) (kind: string) =
 
         publish (FullSuite(1, None)) CheckVerdict.CheckOutcome.FailuresFound (Map.ofList [ "build", failedStatus ])
     | "incomplete" ->
-        publish (FullSuite(1, None)) (CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files 1)) Map.empty
+        publish
+            (FullSuite(1, None))
+            (CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files(uncheckedFiles 1)))
+            Map.empty
     | "different-producer" ->
         publish (FullSuite(1, None)) (CheckVerdict.CheckOutcome.Clean BaselineFixtures.baseline) Map.empty
         let verdictPath = Verdict.path repoRoot

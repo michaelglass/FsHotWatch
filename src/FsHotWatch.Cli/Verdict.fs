@@ -1335,12 +1335,7 @@ module CheckProse =
             // paths now decide from ONE settled read, so there is no second attempt whose
             // number a reader could act on. A parameter only ever passed `None` is a
             // vocabulary kept alive by nothing.
-            let detail =
-                match unverified with
-                | CheckVerdict.Unverified.Files n -> $"%d{n} file(s) could not be checked"
-                | CheckVerdict.Unverified.Unconfirmed -> "coverage could not be confirmed"
-
-            Some $"Check incomplete: %s{detail}"
+            Some $"Check incomplete: %s{CheckVerdict.Unverified.describe unverified}"
         // Non-green, but "could not complete", never a red — see `CheckOutcome`. A
         // distinct exit 2 so an autonomous loop / deploy preflight retries rather than
         // treating it as a test failure.
@@ -1393,10 +1388,7 @@ let outcomeOfCheck (daemonLog: string) (outcome: CheckVerdict.CheckOutcome) : Ou
     // baseline so a consumer of `verdict.json` reads "re-run" rather than "tests failed".
     | CheckVerdict.CheckOutcome.NoBaseline reason -> Incomplete(CheckProse.noBaseline reason)
     | CheckVerdict.CheckOutcome.FailuresFound -> Red
-    | CheckVerdict.CheckOutcome.Incomplete(CheckVerdict.Unverified.Files n) ->
-        Incomplete $"%d{n} file(s) could not be checked"
-    | CheckVerdict.CheckOutcome.Incomplete CheckVerdict.Unverified.Unconfirmed ->
-        Incomplete "coverage could not be confirmed"
+    | CheckVerdict.CheckOutcome.Incomplete unverified -> Incomplete(CheckVerdict.Unverified.describe unverified)
     | CheckVerdict.CheckOutcome.WaitingOnBuild [] ->
         // A DISTINCT `incomplete` reason in `.fshw/verdict.json` — the deploy
         // preflight reads the structured outcome (`incomplete`, exit 2), never the
