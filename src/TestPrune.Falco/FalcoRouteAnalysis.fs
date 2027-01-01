@@ -1,5 +1,6 @@
 namespace TestPrune.Falco
 
+open System
 open System.IO
 open System.Text.RegularExpressions
 open TestPrune
@@ -31,10 +32,21 @@ type private DeclarationSpan =
         Start: int
     }
 
-/// Where a route is named inside a declaration: the 1-based line, and whether that line
-/// opens an attribute (`[<InlineData("/users/1")>]`), which belongs to the definition
-/// below it rather than the one above.
+/// Where a route is named inside a declaration: the 1-based line, and whether it is named
+/// in an attribute list (`[<InlineData("/users/1")>]`), on any of the list's lines. A list
+/// belongs to the definition below it rather than the one above.
 type private RouteMention = { Line: int; InAttribute: bool }
+
+/// One `[<...>]` in a source text.
+type private AttributeBlock =
+    {
+        /// Offset of its `[<`.
+        Start: int
+        /// Offset just past its `>]`.
+        End: int
+        /// The text between the two.
+        Content: string
+    }
 
 /// The text an edge participant stands for.
 type private ParticipantScope =
@@ -105,10 +117,14 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
         if Directory.Exists repoRoot then
             SafeWalk.enumerateFiles "*.fs" repoRoot
             |> Seq.choose (fun path ->
+                // Only a file that is gone since the walk (or a link to nothing) holds no
+                // constant. Any other failure is raised: an answer without the file would
+                // have the host delete the edges it gives.
                 try
                     Some(path, File.ReadAllText path)
-                with _ ->
-                    None)
+                with
+                | :? FileNotFoundException
+                | :? DirectoryNotFoundException -> None)
             |> List.ofSeq
         else
             []
@@ -120,55 +136,9 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
         |> List.filter (fun (_, text) -> text.Contains "[<Route(")
         |> UnionRouteLinks.buildLinkMap
 
-    /// One `{param}` placeholder in a route pattern. Bound once because both readers of a
-    /// route pattern strip placeholders — `carriesOnlySeparators` to see what literal text
-    /// is left, `urlPatternToRegex` to swap in a match-any segment.
-    let routeParamPattern = Regex(@"\{[^}]+\}")
-
-    /// True when a route pattern carries no literal path text of its own: everything left
-    /// after removing `{param}` placeholders is separators. The root route `/` and a
-    /// param-only route like `/{lang}` qualify; `/users` does not.
-    let carriesOnlySeparators (urlPattern: string) : bool =
-        routeParamPattern.Replace(urlPattern, "") |> String.forall (fun c -> c = '/')
-
-    let urlPatternToRegex (urlPattern: string) : Regex =
-        // Replace {param} placeholders with a sentinel before escaping,
-        // so we don't depend on Regex.Escape's treatment of braces
-        // (which changed in .NET 9+).
-        let placeholder = "__PARAM__"
-        let withPlaceholders = routeParamPattern.Replace(urlPattern, placeholder)
-        let escaped = Regex.Escape(withPlaceholders)
-        // A path segment never spans a line break: without that bound a fragment such as
-        // `"""/users/` could close its match on the next line of a multiline string.
-        let pattern = escaped.Replace(placeholder, "[^/\r\n]+")
-
-        // The opening boundary normally admits a `/` so a doubled separator still reads as a
-        // path start. For a pattern with no literal text of its own that `/` pairs with the
-        // pattern's OWN leading `/` to match `//` — the F# COMMENT token — and `^` lets a
-        // file-opening `// license header` do the same. Such a route then matches every
-        // commented line in the repo and selects the entire suite.
-        //
-        // Measured on a real consumer, route `/` matched 4,886 comment openers
-        // (`// `, `/// `, and their bare-line forms) against 43 real URL literals, and so
-        // matched 65 of its 65 integration test files. Requiring a QUOTE for these patterns
-        // drops only the comment matches: every quoted literal (`"/"`, `"/?lang=en"`, `'/'`)
-        // still matches, because a quote opens it.
-        //
-        // Scoped to text-free patterns rather than applied to every route: across that
-        // consumer's other 175 route patterns the `/` alternative changed no file's outcome,
-        // but losing a match is the dangerous direction, so a route with text of its own
-        // keeps the broader boundary.
-        let openingBoundary =
-            if carriesOnlySeparators urlPattern then
-                "[\"']"
-            else
-                "^|[\"'/]"
-
-        // `/?` before the closing boundary tolerates a trailing slash — `/users/` matches route
-        // `/users` — WITHOUT enabling parent-prefix matching: `/users/123` still does not match
-        // `/users`, because after the optional slash the boundary must be end/quote/?/#/space, and
-        // `1` is none of those.
-        Regex($"(?:%s{openingBoundary})%s{pattern}/?(?:[\"'?#\\s]|$)", RegexOptions.Compiled)
+    /// Whether a URL constant's value spells one of the route patterns, rather than filling in
+    /// its parameters.
+    let spellsPattern (urlPatterns: Set<string>) (url: string) : bool = urlPatterns |> Set.exists url.Contains
 
     let classPattern =
         Regex(
@@ -266,8 +236,8 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
         && not (startsAt text i "\"\"\"")
         && text.IndexOf('\n', i, literalEnd - i) >= 0
 
-    let attributeBlocks (text: string) : string list =
-        let blocks = ResizeArray<string>()
+    let attributeBlocks (text: string) : AttributeBlock list =
+        let blocks = ResizeArray<AttributeBlock>()
         let mutable i = 0
 
         while i < text.Length - 1 do
@@ -285,9 +255,13 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                     match stringLiteralEnd text j with
                     | Some literalEnd -> j <- literalEnd
                     | None when j + 1 < text.Length && text.[j] = '>' && text.[j + 1] = ']' ->
-                        blocks.Add(text.Substring(contentStart, j - contentStart))
                         closed <- true
                         j <- j + 2
+
+                        blocks.Add
+                            { Start = i
+                              End = j
+                              Content = text.Substring(contentStart, j - 2 - contentStart) }
                     | None -> j <- j + 1
                 // An unterminated block consumes the rest of the text; resume
                 // after the opener so a stray `[<` cannot swallow the file.
@@ -321,7 +295,8 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
     // name in ordinary code (`let cases = [ users; TestCase(1) ]`) is not an
     // attribute and must not make a helper module count as test-bearing.
     let hasTestAttribute (text: string) : bool =
-        attributeBlocks text |> List.exists testAttributeNamePattern.IsMatch
+        attributeBlocks text
+        |> List.exists (fun block -> testAttributeNamePattern.IsMatch block.Content)
 
     // An `inherit BaseType(...)` clause opening a class body. Only the keyword
     // at the start of an indented line counts, so the word inside a comment or
@@ -363,42 +338,34 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
     // under-selection silently skips affected tests. A file whose ONLY declarations are
     // non-selectable therefore contributes no TEST CLASS, though it can still contribute
     // EDGE PARTICIPANTS — see `RouteMatch`.
-    /// Where the attribute lines directly above the declaration at `start` begin, or `start`
+    /// Where the attribute lists directly above the declaration at `start` begin, or `start`
     /// when there are none. An attribute above a declaration belongs to it, not to the
     /// declaration before it: a route named there must select the type it decorates
     /// (AUTOMATION-179).
-    let leadingAttributeStart (content: string) (start: int) : int =
-        let rec walk (lineStart: int) =
-            if lineStart = 0 then
-                lineStart
-            else
-                let previousEnd = lineStart - 1
+    let rec leadingAttributeStart (content: string) (blocks: AttributeBlock list) (start: int) : int =
+        let isDirectlyAbove (block: AttributeBlock) =
+            block.End <= start
+            && content.AsSpan(block.End, start - block.End).IsWhiteSpace()
 
-                let previousStart =
-                    match content.LastIndexOf('\n', max 0 (previousEnd - 1)) with
-                    | -1 -> 0
-                    | newline -> newline + 1
-
-                let line = content.Substring(previousStart, previousEnd - previousStart).Trim()
-
-                if line.StartsWith("[<") || line.EndsWith(")>]") then
-                    walk previousStart
-                else
-                    lineStart
-
-        walk start
+        match blocks |> List.tryFind isDirectlyAbove with
+        | Some block -> leadingAttributeStart content blocks block.Start
+        | None -> start
 
     let matchDeclarationsInFiles
         (repoRoot: string)
         (testFiles: (string * string) list)
-        (regexes: Regex list)
+        (regexesIn: string -> Regex list)
         : RouteMatch =
         let perFile =
             testFiles
             |> List.map (fun (path, content) ->
+                let regexes = regexesIn content
+
                 if regexes |> List.exists (fun regex -> regex.IsMatch(content)) |> not then
                     [], []
                 else
+                    let attributes = attributeBlocks content
+
                     let declarations =
                         let candidates =
                             [ for matched in classPattern.Matches(content) ->
@@ -416,7 +383,7 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                             List.tail candidates
                         | _ -> candidates
                         |> List.map (fun (start, name, kind) ->
-                            leadingAttributeStart content start, name, (kind = ClassDeclaration))
+                            leadingAttributeStart content attributes start, name, (kind = ClassDeclaration))
 
                     let spans =
                         declarations
@@ -457,7 +424,6 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                             directlyMatched
 
                     let file = Path.GetRelativePath(repoRoot, path).Replace('\\', '/')
-                    let lines = content.Split('\n')
 
                     let lineStarts =
                         [| yield 0
@@ -476,10 +442,12 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                         regexes
                         |> List.collect (fun regex ->
                             [ for matched in regex.Matches(text) ->
-                                  let line = lineOf (start + matched.Index)
+                                  let offset = start + matched.Index
 
-                                  { Line = line
-                                    InAttribute = lines[line - 1].TrimStart().StartsWith("[<") } ])
+                                  { Line = lineOf offset
+                                    InAttribute =
+                                      attributes
+                                      |> List.exists (fun block -> block.Start <= offset && offset < block.End) } ])
                         |> List.distinct
 
                     let participant scope (start: int) (text: string) mentions =
@@ -627,7 +595,7 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
         if affectedUrlPatterns.IsEmpty then
             []
         else
-            let urlRegexes = affectedUrlPatterns |> List.map urlPatternToRegex
+            let urlRegexes = affectedUrlPatterns |> List.map RouteUrl.toRegex
             let affectedUrls = Set.ofList affectedUrlPatterns
 
             // A test may navigate the affected route SYMBOLICALLY (`Route.link (Route.Admin(_,
@@ -643,15 +611,16 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
             // A test may also navigate via a NAMED URL CONSTANT (`navigateTo Routes.settingsUrl`)
             // whose literal lives in another file. These regexes match a reference to any constant
             // whose literal value is an affected route URL, attributed exactly like a literal match.
-            let constantRegexes =
+            let constantRegexesIn =
                 let constantMap =
-                    StringRouteConstants.buildConstantMapFrom (constantParseCache.Sources repoFiles) affectedUrls
+                    StringRouteConstants.constantMapMatching (constantParseCache.Sources repoFiles) urlRegexes
 
-                StringRouteConstants.constantReferenceRegexes constantMap urlRegexes
+                StringRouteConstants.constantReferencesIn (spellsPattern affectedUrls) constantMap urlRegexes
 
             let testFiles = readTestFiles repoRoot
 
-            (matchDeclarationsInFiles repoRoot testFiles (urlRegexes @ leafRegexes @ constantRegexes)).TestClasses
+            (matchDeclarationsInFiles repoRoot testFiles (fun text -> urlRegexes @ leafRegexes @ constantRegexesIn text))
+                .TestClasses
             |> List.map (fun cls ->
                 { TestProject = integrationTestProject
                   TestClass = cls })
@@ -770,8 +739,8 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
 
                 // The symbols of `participant` that hold its mentions of the route. Symbols
                 // carry only the line of their definition, so a mention belongs to the
-                // nearest definition at or above it, and an attribute line also to the
-                // definition below it. A type or module found that way holds bindings the
+                // nearest definition at or above it, and one in an attribute list also to
+                // the definition below the list. A type or module found that way holds bindings the
                 // index does not name (a class's `let`s), so all of its members carry the
                 // edge. Wherever the index cannot place a mention, all of the participant's
                 // own symbols carry it.
@@ -831,7 +800,7 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                 // This is the EDGE question, so it reads `RouteMatch.EdgeParticipants`, NOT
                 // `TestClasses` — see `RouteMatch`.
                 let edgesForRoute (urlPattern: string, handlerFile: string, handlerFunction: string option) =
-                    let regex = urlPatternToRegex urlPattern
+                    let regex = RouteUrl.toRegex urlPattern
                     let affectedUrls = Set.singleton urlPattern
 
                     // Symbolic navigation to THIS route (see the run-selection path): a fixture or
@@ -839,14 +808,14 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                     // carries the route's edge too.
                     let leafRegexes = UnionRouteLinks.leafReferenceRegexes linkMap affectedUrls
 
-                    let constantRegexes =
-                        let constantMap =
-                            StringRouteConstants.buildConstantMapFrom constantSources affectedUrls
+                    let constantRegexesIn =
+                        let constantMap = StringRouteConstants.constantMapMatching constantSources [ regex ]
 
-                        StringRouteConstants.constantReferenceRegexes constantMap [ regex ]
+                        StringRouteConstants.constantReferencesIn (spellsPattern affectedUrls) constantMap [ regex ]
 
                     let participants =
-                        (matchDeclarationsInFiles repoRoot testFiles (regex :: (leafRegexes @ constantRegexes)))
+                        (matchDeclarationsInFiles repoRoot testFiles (fun text ->
+                            regex :: (leafRegexes @ constantRegexesIn text)))
                             .EdgeParticipants
 
                     let routeTestMethods =

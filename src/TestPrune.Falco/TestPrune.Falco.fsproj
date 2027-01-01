@@ -25,6 +25,7 @@
   <ItemGroup>
     <Compile Include="RouteStore.fs" />
     <Compile Include="UnionRouteLinks.fs" />
+    <Compile Include="RouteUrl.fs" />
     <Compile Include="StringRouteConstants.fs" />
     <Compile Include="FalcoRouteAnalysis.fs" />
   </ItemGroup>

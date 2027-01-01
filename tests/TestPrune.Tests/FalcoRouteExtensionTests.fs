@@ -1064,6 +1064,62 @@ module ``URL pattern with path parameters matches correctly`` =
                                      TestClass = "UserPostsTests" } ]
                     @>)
 
+/// A test that names a URL the router would send to the route, in a spelling other than the
+/// route pattern's own.
+module ``spellings of a url the router accepts`` =
+
+    let private selects (route: string) (testSource: string) =
+        let mutable selected = false
+
+        withTestSetup
+            [ { UrlPattern = route
+                HttpMethod = "GET"
+                HandlerSourceFile = "src/Handlers/Users.fs"
+                HandlerFunction = Some "get" } ]
+            [ ("UrlTests.fs", $"type UrlTests() =\n    [<Fact>]\n    member _.Loads() = get %s{testSource}\n") ]
+            "IntTests"
+            "tests/IntTests"
+            [ "src/Handlers/Users.fs" ]
+            (fun result -> selected <- not result.IsEmpty)
+
+        selected
+
+    [<Theory>]
+    // An absolute URL, its host literal or interpolated.
+    [<InlineData("/users/{id}", "\"http://localhost:5000/users/1\"")>]
+    [<InlineData("/users/{id}", "$\"http://localhost:{port}/users/1\"")>]
+    [<InlineData("/", "\"https://example.test/\"")>]
+    // Routing ignores case.
+    [<InlineData("/users/{id}", "\"/Users/1\"")>]
+    // A catch-all takes any number of segments, none included.
+    [<InlineData("/files/{**path}", "\"/files/a/b\"")>]
+    [<InlineData("/files/{*path}", "\"/files/a/b?raw=1\"")>]
+    [<InlineData("/files/{**path}", "\"/files\"")>]
+    [<InlineData("/{**path}", "\"/a/b\"")>]
+    // A trailing optional segment, or one with a default, may be left out.
+    [<InlineData("/users/{id?}", "\"/users\"")>]
+    [<InlineData("/users/{id?}", "\"/users/1\"")>]
+    [<InlineData("/users/{id:int?}", "\"/users\"")>]
+    [<InlineData("/users/{id=1}", "\"/users\"")>]
+    [<InlineData("/{lang?}", "\"/\"")>]
+    let ``selects the test`` (route: string) (testSource: string) = test <@ selects route testSource @>
+
+    [<Theory>]
+    [<InlineData("/users/{id}", "\"http://localhost:5000/users/1/edit\"")>]
+    [<InlineData("/users/{id}", "\"http://localhost:5000/api/users/1\"")>]
+    [<InlineData("/users/{id}", "\"/Users/1/edit\"")>]
+    [<InlineData("/users/{id}", "\"/users\"")>]
+    [<InlineData("/files/{**path}", "\"/filesystem/a\"")>]
+    [<InlineData("/users/{id?}", "\"/users/1/edit\"")>]
+    [<InlineData("/users/{id?}", "\"/users-archive\"")>]
+    // Only a TRAILING segment may be left out.
+    [<InlineData("/{lang=en}/about", "\"/about\"")>]
+    // A route with no text of its own still needs its slash: an empty string is no URL.
+    [<InlineData("/{**path}", "\"\"")>]
+    [<InlineData("/", "\"https://example.test/a\"")>]
+    let ``does not select a test that names another route`` (route: string) (testSource: string) =
+        test <@ not (selects route testSource) @>
+
 /// The ticket's own quantified reproduction: a route with no literal path text of its
 /// own — the root route `/` — used to match the F# COMMENT token `//`, so every commented
 /// line in the repo read as a reference to it. On a real consumer that was 4,886
@@ -2141,6 +2197,63 @@ let ``visits`` (url: string) = ignore url
         test <@ sourcesOf symbols content |> Set.contains "App.Tests.BrowserTests.visits" @>
 
     [<Fact>]
+    let ``a URL on a continuation line of an attribute list belongs to the member it decorates`` () =
+        let content =
+            """module App.Tests.BrowserTests
+
+type UserTests() =
+    [<Fact>]
+    member _.A() = ()
+
+    [<Theory;
+      InlineData("/api/users/1")>]
+    member _.B(url: string) = ignore url
+
+    [<Fact>]
+    member _.C() = ()
+"""
+
+        let symbols =
+            [ at "App.Tests.BrowserTests.UserTests" Type 3
+              at "App.Tests.BrowserTests.UserTests.A" Function 5
+              at "App.Tests.BrowserTests.UserTests.B" Function 9
+              at "App.Tests.BrowserTests.UserTests.C" Function 12 ]
+
+        let sources = sourcesOf symbols content
+
+        test <@ sources |> Set.contains "App.Tests.BrowserTests.UserTests.B" @>
+        test <@ not (sources |> Set.contains "App.Tests.BrowserTests.UserTests.C") @>
+
+    [<Fact>]
+    let ``a URL inside a many-line attribute list above a top-level type belongs to that type`` () =
+        let content =
+            """module App.Tests.BrowserTests
+
+type FirstTests() =
+    [<Fact>]
+    member _.Other() = ()
+
+[<Trait("Endpoint", "/api/users/1");
+  Trait("Kind", "browser");
+  Trait("Speed", "slow")
+>]
+type SecondTests() =
+    [<Fact>]
+    member _.Visits() = ()
+"""
+
+        let symbols =
+            [ at "App.Tests.BrowserTests.FirstTests" Type 3
+              at "App.Tests.BrowserTests.FirstTests.Other" Function 5
+              at "App.Tests.BrowserTests.SecondTests" Type 11
+              at "App.Tests.BrowserTests.SecondTests.Visits" Function 13 ]
+
+        let sources = sourcesOf symbols content
+
+        test <@ sources |> Set.contains "App.Tests.BrowserTests.SecondTests.Visits" @>
+        test <@ not (sources |> Set.contains "App.Tests.BrowserTests.FirstTests.Other") @>
+
+    [<Fact>]
     let ``a URL in a class binding before its members reaches every member`` () =
         let content =
             """module App.Tests.BrowserTests
@@ -2369,6 +2482,69 @@ let saves () = ignore "/api/users/1"
               elsewhere "App.Database.OrgQueries.createOrg" Function 3 ]
 
         test <@ sourcesOf symbols content = set [ "App.Tests.FeedbackFlow.saves" ] @>
+
+/// The host replaces the stored edges with the answer, so a source file that could not be
+/// read must fail the refresh, which keeps them, and never read as a file holding nothing.
+module ``a source file that cannot be read`` =
+
+    let private withConstantsFile (f: string -> (unit -> Dependency list) -> unit) =
+        let tempDir = createTempDir ()
+
+        try
+            let routeStore =
+                RouteStore(toPluginStore (Database.create (Path.Combine(tempDir, "test.db"))))
+
+            routeStore.Rebuild(
+                [ { UrlPattern = "/settings"
+                    HttpMethod = "GET"
+                    HandlerSourceFile = "src/Settings.fs"
+                    HandlerFunction = None } ]
+            )
+
+            let testDir = Path.Combine(tempDir, "tests/IntTests")
+            Directory.CreateDirectory testDir |> ignore
+
+            File.WriteAllText(
+                Path.Combine(testDir, "NavTests.fs"),
+                "module NavTests\n\n[<Fact>]\nlet visits () = get Routes.settingsUrl\n"
+            )
+
+            let constants = Path.Combine(tempDir, "Routes.fs")
+            File.WriteAllText(constants, "module Routes\n\nlet settingsUrl = \"/settings\"\n")
+
+            let symbols =
+                [ fn "Settings.show" "src/Settings.fs"
+                  { fn "NavTests.visits" "tests/IntTests/NavTests.fs" with
+                      Location = InSource("tests/IntTests/NavTests.fs", 4, 4, "h") } ]
+
+            let store =
+                TestPrune.InMemoryStore.fromAnalysisResults [ AnalysisResult.Create(symbols, [], []) ]
+
+            let extension =
+                FalcoRouteExtension("IntTests", "tests/IntTests", routeStore) :> ITestPruneExtension
+
+            f constants (fun () -> extension.AnalyzeEdges store tempDir)
+        finally
+            cleanupDir tempDir
+
+    [<Fact>]
+    let ``fails the refresh`` () =
+        withConstantsFile (fun constants edges ->
+            // Positive control: read, the constant gives the test its edge.
+            test <@ edges () |> List.map _.FromSymbol = [ "NavTests.visits" ] @>
+
+            use _ =
+                new FileStream(constants, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+
+            raises<IOException> <@ edges () @>)
+
+    [<Fact>]
+    let ``is no failure when it is a link to nothing`` () =
+        withConstantsFile (fun constants edges ->
+            File.Delete constants
+            File.CreateSymbolicLink(constants, constants + ".gone") |> ignore
+
+            test <@ edges () |> List.isEmpty @>)
 
 module ``AnalyzeEdges fallback`` =
 
@@ -2707,6 +2883,61 @@ module Routes =
                                      TestClass = "SettingsNavTests" } ]
                     @>)
 
+    [<Fact>]
+    let ``a test referencing a constant with a filled-in parameter is selected`` () =
+        let constants =
+            """namespace App
+
+module Routes =
+    let firstUserUrl = "/users/1"
+"""
+
+        let testContent =
+            """type UserNavTests(output: ITestOutputHelper) =
+    [<Fact>]
+    member _.Loads() =
+        navigateTo Routes.firstUserUrl |> ignore
+"""
+
+        withTestSetupCore
+            [ { UrlPattern = "/users/{id}"
+                HttpMethod = "GET"
+                HandlerSourceFile = "src/Handlers/User.fs"
+                HandlerFunction = Some "get" } ]
+            [ ("Routes.fs", constants) ]
+            [ ("UserNavTests.fs", testContent) ]
+            "IntTests"
+            "tests/IntTests"
+            [ "src/Handlers/User.fs" ]
+            (fun result ->
+                test
+                    <@
+                        result = [ { TestProject = "IntTests"
+                                     TestClass = "UserNavTests" } ]
+                    @>)
+
+    /// The bare name of a filled-in constant reaches the route only where its module is in scope:
+    /// another file's `url` is its own.
+    [<Theory>]
+    [<InlineData("open App.Routes", true)>]
+    [<InlineData("open App.Other", false)>]
+    let ``a filled-in constant's bare name selects only where its module is opened``
+        (opening: string)
+        (expected: bool)
+        =
+        withTestSetupCore
+            [ { UrlPattern = "/users/{id}"
+                HttpMethod = "GET"
+                HandlerSourceFile = "src/Handlers/User.fs"
+                HandlerFunction = Some "get" } ]
+            [ ("Routes.fs", "namespace App\n\nmodule Routes =\n    let url = \"/users/1\"\n") ]
+            [ ("UserNavTests.fs",
+               $"%s{opening}\n\ntype UserNavTests() =\n    [<Fact>]\n    member _.Loads() = navigateTo url\n") ]
+            "IntTests"
+            "tests/IntTests"
+            [ "src/Handlers/User.fs" ]
+            (fun result -> test <@ not result.IsEmpty = expected @>)
+
     /// A same-file URL constant reference is selected too.
     [<Fact>]
     let ``a test referencing a same-file url constant is selected`` () =
@@ -2975,6 +3206,19 @@ module Config =
 
         let map = mapOf source [ "/settings" ]
         test <@ map = Map.empty @>
+
+    [<Theory>]
+    [<InlineData("/users/{id}", "/users/1")>]
+    [<InlineData("/users/{id}", "/Users/1")>]
+    [<InlineData("/files/{**path}", "/files/a/b")>]
+    [<InlineData("/users/{id?}", "/users")>]
+    let ``a constant is found when its value matches the route, whatever the file's text``
+        (route: string)
+        (url: string)
+        =
+        let source = $"namespace App\nmodule Routes =\n    let userUrl = \"%s{url}\"\n"
+
+        test <@ Map.tryFind "Routes.userUrl" (mapOf source [ route ]) = Some(set [ url ]) @>
 
     [<Fact>]
     let ``a file not mentioning an affected url is not parsed`` () =

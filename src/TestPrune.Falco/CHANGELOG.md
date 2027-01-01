@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- fix: a route named on any line of a multi-line attribute list gives its edge to the member or type the list decorates.
+  Only a line starting with `[<` counted, so the edge went to the previous member alone (AUTOMATION-1590).
+- fix: a test gets its route's edge when it names the URL as an absolute URL, in another case, under a catch-all
+  (`/files/{**path}`) or without a trailing optional segment (`/users` for `/users/{id?}` or `/users/{id=1}`)
+  (AUTOMATION-1590). Selections can get wider: an absolute URL matches whatever its host.
+- fix: a URL constant counts whenever its value matches the route. Its file was skipped unless it held the route pattern
+  word for word, so `"/users/1"` was never found for `/users/{id}` (AUTOMATION-1590). The bare name of such a filled-in
+  constant counts only in a file that opens or declares its module.
+- fix: a source file that exists but cannot be read fails the refresh, which keeps the stored edges. It read as a file
+  without constants, and the edges it gives were deleted (AUTOMATION-1590).
+
 ## 4.1.0 - 2026-12-28
 
 - perf: a restart's first refresh parses only the files that can declare a URL constant (AUTOMATION-1964, FSHW-206). It
