@@ -343,8 +343,8 @@ let ``the portable watcher opens a system watcher where each declared file lives
         let seen = ResizeArray<FileChangeKind>()
 
         let watcher =
-            FileWatcher.createPortable root seen.Add [] (fun handle spec ->
-                opened.Add(spec, handle)
+            FileWatcher.createPortable root seen.Add [] (fun events spec ->
+                opened.Add(spec, events.OnPath)
                 new NullStream())
 
         /// Deliver a write to every system watcher whose directory and filter cover it.

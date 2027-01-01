@@ -288,7 +288,7 @@ let ``decideTick never declares a run that waits for admission, and logs since w
     let stamp =
         { Plugin = "build"
           StartedAt = now - TimeSpan.FromMinutes 181.0
-          Phase = PhaseStamp.AwaitingAdmission(queuedAt, queuedAt) }
+          Phase = PhaseStamp.AwaitingAdmission(AwaitedRun.Itself, queuedAt, queuedAt) }
 
     let actions, _ =
         decideTick
@@ -300,7 +300,8 @@ let ``decideTick never declares a run that waits for admission, and logs since w
             Map.empty
 
     let wait =
-        { Since = queuedAt
+        { Awaited = AwaitedRun.Itself
+          Since = queuedAt
           WaitedFor = TimeSpan.FromMinutes 180.0 }
 
     test <@ actions = [ TickAction.LogAwaitingAdmission("build", wait) ] @>

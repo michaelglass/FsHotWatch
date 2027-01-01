@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- fix: a coalesced (must-scan) native event also reports the files deleted in its window, the solutions and root build
+  files at the top level, and the files a `fileCommands` pattern matches. It named only the F# inputs still there
+  (AUTOMATION-1562).
+- fix: deleting or renaming a file the watcher had no event for since it started is a change. It was dropped
+  (AUTOMATION-1562).
+- fix: the portable watcher (Linux, Windows) asks for a full refresh when the system reports lost events, and a rename
+  reports the old name too. Lost events went unnoticed (AUTOMATION-1562).
+- fix: an edit that reaches the daemon together with the echo of a preprocessor's rewrite is checked. The echo is told by
+  the bytes the preprocessor wrote, no longer by the path alone (AUTOMATION-1562).
+- fix: the changes of a batch that fails for any reason, its deadline included, run again with the next change. Only a
+  batch whose project model kept changing kept them (AUTOMATION-1562).
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
 - fix: a file answered from the check cache reports that answer even when other contents of the file were reported since
@@ -14,6 +25,12 @@
   `--langversion`, and no longer only by their sources (AUTOMATION-1566).
 - **One-time re-key:** `CheckRecordSchema` is now `fshw-check-semantics-v9`, since an earlier record holds a signature
   without the order. The first check under this release replays nothing (AUTOMATION-1566).
+- fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in
+  heavy-run's queue, no longer counts that time toward the wedge bound. The daemon stopped itself over the test run after
+  65 minutes. Its status says `waiting for build, which is waiting for admission since …`, and `awaitingAdmission` in the
+  status reply names the plugin in `behind`. A run silent for the bound after the admission is still stopped (FSHW-238).
+- feat!: `PluginHost.AdmissionWait` and `PhaseStamp.AwaitingAdmission` say whose admission is awaited (`AwaitedRun`), and
+  `SharedRunScheduler.ClaimOrQueue` takes the claiming plugin's name (FSHW-238).
 
 ## 0.10.0-alpha.142 - 2027-01-01
 

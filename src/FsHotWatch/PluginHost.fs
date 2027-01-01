@@ -8,11 +8,11 @@ open FsHotWatch.Logging
 open FsHotWatch.Plugin
 
 /// What one pass of every registered preprocessor did, for the caller that needs more
-/// than the suppression set: `fshw format` renders `Lines` as its reply and `Refused`
+/// than the rewritten files: `fshw format` renders `Lines` as its reply and `Refused`
 /// as its failure, so the reply names the formatter that ran — or the reason none did.
 type PreprocessorsRun =
     {
-        /// Union of every preprocessor's `Modified` — the daemon's watcher-suppression set.
+        /// Union of every preprocessor's `Modified` — whose content the daemon records as seen.
         Modified: string list
         /// One status line per preprocessor that ran (`format: rewrote 0 of 12 file(s) — …`).
         Lines: string list
@@ -68,9 +68,20 @@ type Rerun =
         { Target: PluginFramework.RegisteredPlugin
           Refire: FileChangeKind }
 
-/// A run's wait to be admitted by something outside fshw (`PluginCtx.AwaitAdmission`).
+/// Whose admission a run waits for.
+[<RequireQualifiedAccess>]
+type AwaitedRun =
+    /// Its own.
+    | Itself
+    /// That of the `plugin` whose run holds the shared resource this run is queued for, as the
+    /// build holds the outputs a test run needs (FSHW-238).
+    | HeldBy of plugin: string
+
+/// A run's wait for an admission by something outside fshw (`PluginCtx.AwaitAdmission`).
 type AdmissionWait =
     {
+        /// Whose admission.
+        Awaited: AwaitedRun
         /// When the wait began, on the wall clock: only ever shown, as a time of day.
         Since: System.DateTime
         /// How long it has lasted, in awake time.
@@ -96,7 +107,7 @@ type RunningClock =
 type PhaseStamp =
     | Working of lastProgressAt: System.DateTime
     /// `since` is the wall-clock time of day the wait began; `awakeSince` is when, on the awake clock.
-    | AwaitingAdmission of since: System.DateTime * awakeSince: System.DateTime
+    | AwaitingAdmission of awaited: AwaitedRun * since: System.DateTime * awakeSince: System.DateTime
 
 /// A Running plugin, with when its run began on the awake clock, and its phase.
 type RunningStamp =
@@ -114,9 +125,10 @@ module RunningStamp =
           Phase =
             match stamp.Phase with
             | PhaseStamp.Working at -> RunPhase.Working(since at)
-            | PhaseStamp.AwaitingAdmission(wall, awake) ->
+            | PhaseStamp.AwaitingAdmission(awaited, wall, awake) ->
                 RunPhase.AwaitingAdmission
-                    { Since = wall
+                    { Awaited = awaited
+                      Since = wall
                       WaitedFor = since awake } }
 
 /// Manages plugin lifecycle, event dispatch, command registration, and status tracking.
@@ -363,16 +375,29 @@ type PluginHost
         { new System.IDisposable with
             member _.Dispose() =
                 // Progress first: a reader between the two would otherwise charge the whole
-                // wait to the run as silence.
+                // wait to the run as silence, or to a run queued behind it.
                 noteProgress name
+                sharedRunScheduler.QueuedBehind name |> List.iter noteProgress
                 admissionWaits.TryRemove name |> ignore }
+
+    /// The admission a run of `name` waits for: its own, or that of a run it is queued behind.
+    let admissionAwaitedBy (name: string) : PhaseStamp option =
+        let waitOf (awaited: AwaitedRun) (plugin: string) =
+            match admissionWaits.TryGetValue plugin with
+            | true, (since, awakeSince) -> Some(PhaseStamp.AwaitingAdmission(awaited, since, awakeSince))
+            | false, _ -> None
+
+        waitOf AwaitedRun.Itself name
+        |> Option.orElseWith (fun () ->
+            sharedRunScheduler.HoldersAheadOf name
+            |> List.tryPick (fun holder -> waitOf (AwaitedRun.HeldBy holder) holder))
 
     /// A run's phase. Its last progress is its start, until it reports some. A stamp an
     /// earlier run of the plugin left is older than this run's start.
     let phaseOf (name: string) (startedAt: System.DateTime) : PhaseStamp =
-        match admissionWaits.TryGetValue name with
-        | true, (since, awakeSince) -> PhaseStamp.AwaitingAdmission(since, awakeSince)
-        | false, _ ->
+        match admissionAwaitedBy name with
+        | Some waiting -> waiting
+        | None ->
             match progressAt.TryGetValue name with
             | true, at -> PhaseStamp.Working(max at startedAt)
             | false, _ -> PhaseStamp.Working startedAt
@@ -604,7 +629,9 @@ type PluginHost
                   GetCanonicalDllPath = fun p -> projectGraphAccessor.GetCanonicalDllPath p
                   GetProjectsForFile = fun file -> projectGraphAccessor.GetProjectsForFile file }
               StartAsync = Async.Start
-              ClaimOrQueueSharedRun = fun key start -> sharedRunScheduler.ClaimOrQueue(key, start)
+              ClaimOrQueueSharedRun =
+                fun key start ->
+                    sharedRunScheduler.ClaimOrQueue(PluginFramework.PluginName.value handler.Name, key, start)
               ReleaseSharedRun = fun key state -> sharedRunScheduler.Release(key, state)
               DemandCheck =
                 fun result ->

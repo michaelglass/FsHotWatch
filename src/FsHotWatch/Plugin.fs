@@ -27,7 +27,8 @@ module ReplySchema =
 /// an `Error` rather than an empty list.
 type PreprocessResult =
     {
-        /// Files whose bytes this pass rewrote. The daemon suppresses their watcher echo.
+        /// Files whose bytes this pass rewrote. The daemon records their new content as
+        /// seen, so the watcher's echo of the write is no change.
         Modified: string list
         /// Files the pass actually examined, after its own filters (extension, ignore
         /// files). `0` with a non-empty batch means the batch held nothing for this pass.
@@ -44,11 +45,11 @@ type PreprocessResult =
 
 /// A preprocessor runs before events are dispatched to plugins.
 /// Use for format-on-save: the preprocessor may rewrite files,
-/// and the daemon suppresses watcher events for those writes.
+/// and the daemon does not check again for its own writes.
 type IFsHotWatchPreprocessor =
     abstract Name: string
     /// Process changed files before they're dispatched. `Ok` carries the files that
-    /// were modified (so the daemon can suppress re-triggers) and the evidence of what
+    /// were modified (so the daemon can record their content as seen) and the evidence of what
     /// ran; `Error reason` means the pass could not run at all — its tool is not pinned
     /// or not restored — and NO file was examined. The host reports that as a failure,
     /// never as "none rewritten". `changedFiles` holds only the repository's own files

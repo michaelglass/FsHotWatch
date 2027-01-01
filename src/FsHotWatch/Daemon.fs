@@ -411,8 +411,8 @@ let internal watcherSpellingOf (repoRoot: string) : string =
 /// under each spelling.
 ///
 /// A preprocessor may name the files it rewrote in either spelling (`CommandPreprocessor`
-/// matches the batch it was handed). Their echoes are suppressed by exact path, so those
-/// names are respelled the same way, or the echo of a rewrite would re-trigger it.
+/// matches the batch it was handed). Their content is recorded as seen under that name, so
+/// those names are respelled the same way, or the echo of a rewrite would re-trigger it.
 let internal respellPathUnderRoot (repoRoot: string) (watcherRoot: string) (path: string) : string =
     let configured = repoRoot.TrimEnd Path.DirectorySeparatorChar
     let reported = watcherRoot.TrimEnd Path.DirectorySeparatorChar
@@ -1903,7 +1903,7 @@ type internal BatchContext =
         InvalidateFcsForProjects: (FSharpProjectOptions list -> unit) option
         RepoRoot: string
         /// `RepoRoot` as a native watcher reports it (`watcherSpellingOf`): a preprocessor's
-        /// rewritten paths are respelled from it before their echoes are suppressed.
+        /// rewritten paths are respelled from it before their content is recorded as seen.
         WatcherRoot: string
         Loader: IWorkspaceLoader
         MapOptions: Types.ProjectOptions list -> FSharpProjectOptions list
@@ -2448,14 +2448,14 @@ let private emitChangeSeal
 
 /// Process a batch of debounced file changes: filter, re-discover projects if needed,
 /// run preprocessors, emit events, and check files. Raises `ModelSupersededException`
-/// when a publication meets a model newer than the one the attempt captured. Returns the
-/// suppressed paths, and the files the preprocessors rewrote for this cohort.
+/// when a publication meets a model newer than the one the attempt captured. Calls
+/// `noteRewritten` with the files the preprocessors rewrote, before anything reads them.
 let private processBatchAttempt
     (ctx: BatchContext)
     (seenAt: DateTime)
     (changes: FileChangeKind list)
-    (suppressed: Set<string>)
     (hasContentChanged: string -> bool)
+    (noteRewritten: string list -> unit)
     (advanceSnapshot: string list -> unit)
     =
     async {
@@ -2534,22 +2534,11 @@ let private processBatchAttempt
         for f in projFiles do
             Logging.debug "daemon" $"project: %s{f}"
 
-        // Filter out files written by preprocessors (suppress re-trigger)
-        let filteredSourceFiles, remainingSuppressed =
+        // A file a preprocessor rewrote was recorded as seen with the bytes it wrote
+        // (`noteRewritten`), so its echo is unchanged content here, and any other bytes are not.
+        let mutable allSourceFiles =
             sourceFiles
             |> List.distinct
-            |> List.fold
-                (fun (accepted, sup) f ->
-                    if Set.contains f sup then
-                        Logging.debug "daemon" $"suppressed: %s{f}"
-                        (accepted, Set.remove f sup)
-                    else
-                        (f :: accepted, sup))
-                ([], suppressed)
-
-        let mutable allSourceFiles =
-            filteredSourceFiles
-            |> List.rev
             |> List.filter (fun f ->
                 let changed = hasContentChanged f
 
@@ -2790,6 +2779,8 @@ let private processBatchAttempt
             let modifiedByPreprocessors =
                 ctx.Host.RunPreprocessors(allSourceFiles).Modified
                 |> List.map (respellPathUnderRoot ctx.RepoRoot ctx.WatcherRoot)
+
+            noteRewritten modifiedByPreprocessors
             // The cohort's content is the next snapshot (ADR-045), taken before any of its
             // results is published (ADR-046).
             advanceSnapshot modifiedByPreprocessors
@@ -2798,9 +2789,6 @@ let private processBatchAttempt
             allSourceFiles <- (allSourceFiles @ modifiedByPreprocessors) |> List.distinct
             // After the preprocessors' rewrites, before any check. See `BeginGeneration`.
             ctx.Pipeline.BeginGeneration()
-
-            let newSuppressed =
-                Set.union remainingSuppressed (Set.ofList modifiedByPreprocessors)
 
             let absSourceFiles = allSourceFiles |> List.map AbsFilePath.create
 
@@ -2838,7 +2826,6 @@ let private processBatchAttempt
 
             if leaveToScan () then
                 batchPhase.Complete(Some "change batch: left to the scan under way")
-                return newSuppressed
             else
                 // What each changed file declared before this batch: the cascade below reaches
                 // past a changed file only when its check declares something else. Read before
@@ -3060,7 +3047,6 @@ let private processBatchAttempt
                     seal ()
 
                 batchPhase.Complete(Some $"change batch: %d{dispatchedFiles.Count} file(s) checked")
-                return newSuppressed
         else
             // A batch that REPLACED the model with one that has no checkable files still
             // owes the new model its seal, exactly as the cold scan seals an empty cohort:
@@ -3073,35 +3059,60 @@ let private processBatchAttempt
 
             // No source to check: the cohort's content (project inputs) is the next snapshot.
             advanceSnapshot []
-            return remainingSuppressed
     }
 
 /// How many attempts a change cohort makes before a model that keeps changing fails it.
 let internal changeBatchAttemptLimit = 5
 
-/// Changes a failed cohort still owes, with the paths whose content it already admitted.
-/// The content tracker answers "changed" once per content, so these paths would
+/// The changes of a cohort that has not completed, with the paths whose content it already
+/// admitted. The content tracker answers "changed" once per content, so these paths would
 /// otherwise be dropped as unchanged when the same bytes arrive again.
 type internal OwedChanges =
-    { Changes: FileChangeKind list
-      Admitted: Set<string> }
+    {
+        /// Never empty.
+        Changes: FileChangeKind list
+        Admitted: Set<string>
+    }
 
-/// A cohort whose model was replaced on every attempt. Its changes stay owed.
-type internal ModelKeptChangingException(attempts: int, owed: OwedChanges) =
+module internal OwedChanges =
+    /// What is owed once `changes` arrive behind `earlier`; `None` when nothing is.
+    let join (earlier: OwedChanges option) (changes: FileChangeKind list) : OwedChanges option =
+        match earlier, changes with
+        | None, [] -> None
+        | None, changes ->
+            Some
+                { Changes = changes
+                  Admitted = Set.empty }
+        | Some owed, changes ->
+            Some
+                { owed with
+                    // A batch that keeps failing is often sent the same change again.
+                    Changes = List.distinct (owed.Changes @ changes) }
+
+/// A cohort whose model was replaced on every attempt.
+type internal ModelKeptChangingException(attempts: int) =
     inherit
         InvalidOperationException(
             $"The project model kept changing during the batch: it was replaced during each of %d{attempts} attempts. Its changes stay owed to the next batch."
         )
 
-    member _.Owed = owed
-
-/// The change worker's state: paths whose watcher echo is suppressed, the changes a
-/// failed batch still owes, and whether batches check at once or wait for a client.
+/// The change worker's state: the changes no batch has completed yet, and whether batches
+/// check at once or wait for a client.
 [<NoComparison; NoEquality>]
 type private ChangeWorkerState =
-    { Suppressed: Set<string>
-      Owed: OwedChanges option
+    { Owed: OwedChanges option
       Gate: VcsQuiet.Gate }
+
+/// Record the bytes the sources among `rewritten` hold now as seen: a preprocessor wrote
+/// them, so the watcher's echo of that write is unchanged content, while an edit that shares
+/// the echo's event is not. A rewritten project input is left out: its echo is what
+/// re-discovers the projects it changes.
+let private markRewritesSeen (tracker: ContentDedup.Tracker) (rewritten: string list) : unit =
+    for path in rewritten do
+        match Watcher.classifyChange path with
+        | SourceChanged _ -> tracker.HasContentChanged path |> ignore
+        | ProjectChanged _
+        | SolutionChanged -> ()
 
 /// Whether a re-discovery has already loaded `path`'s current bytes, so the model holds
 /// them and a change batch has nothing left to re-evaluate. Only a project input
@@ -3121,20 +3132,41 @@ let internal absorbedByDiscovery (tracker: ContentDedup.Tracker) (path: string) 
 /// some results, but never its seal; the next attempt runs the same changes against the
 /// model that replaced it, inside the same owned request. After
 /// `changeBatchAttemptLimit` superseded attempts the cohort fails with
-/// `ModelKeptChangingException`, which carries what it owes.
+/// `ModelKeptChangingException`.
+///
+/// Before it ends, whichever way, it calls `noteOwed` with the cohort and every path it
+/// admitted: what has to run again if this request does not count as completed. A success
+/// calls it too, because a deadline can still pass before the request has ended.
 let internal processBatch
     (ctx: BatchContext)
     (seenAt: DateTime)
-    (changes: FileChangeKind list)
-    (suppressed: Set<string>)
-    (alreadyAdmitted: Set<string>)
-    =
+    (cohort: OwedChanges)
+    (noteOwed: OwedChanges -> unit)
+    : Async<unit> =
     // Asking the tracker again on a retry would drop exactly the inputs this cohort admitted.
     let admitted =
         System.Collections.Concurrent.ConcurrentDictionary<string, bool>(StringComparer.Ordinal)
 
-    for path in alreadyAdmitted do
+    for path in cohort.Admitted do
         admitted[path] <- true
+
+    let admittedPaths () =
+        admitted
+        |> Seq.choose (fun entry -> if entry.Value then Some entry.Key else None)
+        |> Set.ofSeq
+
+    // What the preprocessors of the current attempt rewrote.
+    let rewrites = ref List.empty<string>
+
+    let noteRewritten (paths: string list) =
+        rewrites.Value <- paths
+        markRewritesSeen ctx.ContentTracker paths
+
+    // An attempt that ends early has not checked what its preprocessors wrote, and a retry finds
+    // those files already rewritten. Their echoes must then count as changes.
+    let forgetRewrites () =
+        List.iter ctx.ContentTracker.Forget rewrites.Value
+        rewrites.Value <- []
 
     let hasContentChanged path =
         if not (admitted.GetOrAdd(path, ctx.ContentTracker.HasContentChanged)) then
@@ -3150,17 +3182,11 @@ let internal processBatch
 
     // The cohort is this session's next snapshot (ADR-045). Its paths are the ones whose
     // content it admitted, owed ones included, and the files its preprocessors wrote, whose
-    // watcher echoes are suppressed and so would otherwise never reach the manifest.
+    // watcher echoes are dropped as unchanged and so would otherwise never reach the manifest.
     // Nothing else is read. Taken before the attempt publishes any result (ADR-046); a
     // retried attempt takes it again, and an unchanged manifest keeps its epoch.
     let advanceSnapshot (rewritten: string list) =
-        let cohort =
-            [ for entry in admitted do
-                  if entry.Value then
-                      yield entry.Key
-              yield! rewritten ]
-
-        ctx.Snapshots.Advance cohort
+        ctx.Snapshots.Advance(Set.toList (admittedPaths ()) @ rewritten)
         |> Option.iter (fun advance ->
             Logging.debug
                 "snapshot"
@@ -3171,24 +3197,39 @@ let internal processBatch
             ctx.DaemonCt.Value.ThrowIfCancellationRequested()
 
             try
-                return! processBatchAttempt ctx seenAt changes suppressed hasContentChanged advanceSnapshot
+                do! processBatchAttempt ctx seenAt cohort.Changes hasContentChanged noteRewritten advanceSnapshot
             with :? ModelSupersededException when attempt < changeBatchAttemptLimit ->
+                forgetRewrites ()
                 Logging.debug "changes" "model superseded; running the cohort against the current model"
                 return! completeCurrent (attempt + 1)
         }
 
     async {
-        try
-            return! completeCurrent 1
-        with :? ModelSupersededException ->
-            let owed =
-                { Changes = changes
-                  Admitted =
-                    admitted
-                    |> Seq.choose (fun entry -> if entry.Value then Some entry.Key else None)
-                    |> Set.ofSeq }
+        let! outcome =
+            async {
+                try
+                    do! completeCurrent 1
+                    // A request whose deadline passed has failed, though its last attempt ended well.
+                    ctx.DaemonCt.Value.ThrowIfCancellationRequested()
+                    return Ok()
+                with failure ->
+                    forgetRewrites ()
+                    return Result.Error failure
+            }
 
-            return raise (ModelKeptChangingException(changeBatchAttemptLimit, owed))
+        let admittedNow = admittedPaths ()
+
+        noteOwed { cohort with Admitted = admittedNow }
+
+        match outcome with
+        | Ok() -> ()
+        // The model that replaced this one was loaded from the cohort's project inputs.
+        | Result.Error(:? ModelSupersededException) -> return raise (ModelKeptChangingException changeBatchAttemptLimit)
+        | Result.Error failure ->
+            // This cohort's own re-discovery may have recorded its project inputs as loaded, and
+            // nothing was checked against them: absorbed, they would never be evaluated again.
+            Set.iter ctx.ContentTracker.ForgetObserved admittedNow
+            return raise failure
     }
 
 /// Format elapsed as human-readable "5m 3s" / "45s" / "1h 12m". Public so
@@ -6563,9 +6604,8 @@ module Daemon =
                                 tracker
                                 projPath) }
 
-            // Change batches run one at a time under a supervisor. The worker's state is
-            // the set of paths preprocessors wrote, whose watcher echoes are suppressed, the
-            // changes a failed batch still owes, which run ahead of the next request, and the
+            // Change batches run one at a time under a supervisor. The worker's state is the
+            // changes no batch has completed, which run ahead of the next request, and the
             // VCS gate: in a repository that waits for a client after a VCS operation
             // (`VcsQuiet`), a batch one caused waits. Only a watching daemon has batches to gate.
             let initialGate =
@@ -6580,17 +6620,14 @@ module Daemon =
                 SupervisedWork.Queue(
                     host.WorkStore,
                     "changes",
-                    { Suppressed = Set.empty
-                      Owed = None
-                      Gate = initialGate },
+                    { Owed = None; Gate = initialGate },
                     Ipc.ambientRpcDeadline (),
                     (fun state (_: ChangeRequest) -> state),
-                    (fun state failure ->
-                        match failure.GetBaseException() with
-                        | :? ModelKeptChangingException as kept -> { state with Owed = Some kept.Owed }
-                        | _ -> state),
+                    // Whatever the failure, the deadline included: the work published what it
+                    // owes before it ended.
+                    (fun state _ -> state),
                     ignore,
-                    (fun state request ct _ ->
+                    (fun state request ct live ->
                         async {
                             // The request's changes meet the gate first; a client request in
                             // it then wakes the gate, which hands back what it held.
@@ -6599,24 +6636,27 @@ module Daemon =
 
                             vcsNotice.Value <- VcsQuiet.Notice.ofGate gate
 
-                            // Held, a failed batch's owed changes stay owed: they run when a
-                            // client wakes the gate, with what it held.
-                            let owed, admitted, owedAfter =
+                            // Published as it changes, so a request that fails at any point
+                            // leaves what is still owed, and what the gate holds.
+                            let publishOwed owed =
+                                live.Publish { Owed = owed; Gate = gate }
+
+                            let owed =
                                 match admission with
-                                | VcsQuiet.Admission.Check admitted ->
-                                    state.Owed |> Option.defaultValue { Changes = []; Admitted = Set.empty },
-                                    admitted,
-                                    None
-                                | VcsQuiet.Admission.Hold -> { Changes = []; Admitted = Set.empty }, [], state.Owed
+                                | VcsQuiet.Admission.Check admitted -> OwedChanges.join state.Owed admitted
+                                | VcsQuiet.Admission.Hold -> state.Owed
 
-                            let changes = owed.Changes @ admitted
+                            publishOwed owed
 
-                            let! suppressed =
-                                if List.isEmpty changes then
-                                    async.Return state.Suppressed
-                                else
+                            let! owedAfter =
+                                match admission, owed with
+                                // Held, a failed batch's owed changes stay owed: they run when a
+                                // client wakes the gate, with what it held.
+                                | VcsQuiet.Admission.Hold, _
+                                | VcsQuiet.Admission.Check _, None -> async.Return owed
+                                | VcsQuiet.Admission.Check _, Some cohort ->
                                     async {
-                                        editedFiles.Note changes
+                                        editedFiles.Note cohort.Changes
 
                                         // Failure policy lives in `runDaemonStep`.
                                         match!
@@ -6625,20 +6665,18 @@ module Daemon =
                                                 (processBatch
                                                     { batchCtx with DaemonCt = ref ct }
                                                     request.SeenAt
-                                                    changes
-                                                    state.Suppressed
-                                                    owed.Admitted)
+                                                    cohort
+                                                    (Some >> publishOwed))
                                         with
-                                        | Ok next -> return next
+                                        | Ok() ->
+                                            // A format below that fails does not owe them again.
+                                            publishOwed None
+                                            return None
                                         | Result.Error failure -> return raise failure
                                     }
 
                             match request.FormatReplies with
-                            | [] ->
-                                return
-                                    { Suppressed = suppressed
-                                      Owed = owedAfter
-                                      Gate = gate }
+                            | [] -> return { Owed = owedAfter; Gate = gate }
                             | replies ->
                                 ct.ThrowIfCancellationRequested()
 
@@ -6662,17 +6700,14 @@ module Daemon =
                                         Ok(renderFormatAll files run), run.Modified
                                     | Result.Error why -> Result.Error why, []
 
+                                modified
+                                |> List.map (respellPathUnderRoot repoRoot watcherRoot)
+                                |> markRewritesSeen batchCtx.ContentTracker
+
                                 for reply in replies do
                                     reply.TrySetResult(answer) |> ignore
 
-                                return
-                                    { Suppressed =
-                                        modified
-                                        |> List.map (respellPathUnderRoot repoRoot watcherRoot)
-                                        |> Set.ofList
-                                        |> Set.union suppressed
-                                      Owed = owedAfter
-                                      Gate = gate }
+                                return { Owed = owedAfter; Gate = gate }
                         })
                 )
 
