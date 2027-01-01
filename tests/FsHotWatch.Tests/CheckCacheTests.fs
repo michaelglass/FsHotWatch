@@ -573,6 +573,38 @@ let ``upstreamFingerprint changes when a referenced project's source changes`` (
 
     Assert.NotEqual<string>(fp "lib1", fp "lib2")
 
+// AUTOMATION-1566 (D): a referenced project's defines and language version decide what its
+// sources declare, so a file typed against them is keyed by them too.
+[<Theory(Timeout = 15000)>]
+[<InlineData("--define:NEW")>]
+[<InlineData("--langversion:8.0")>]
+let ``both upstreams change when only a referenced project's options change, however far up`` (added: string) =
+    let reference output options =
+        FSharp.Compiler.CodeAnalysis.FSharpReferencedProject.FSharpReference(output, options)
+
+    let app (baseOptions: string list) =
+        let baseProject =
+            makeProjectOptions "/repo/Base.fsproj" [ "/repo/Base.fs" ] baseOptions
+
+        let lib =
+            { makeProjectOptions "/repo/Lib.fsproj" [ "/repo/Lib.fs" ] [ "-r:/repo/obj/Base.dll" ] with
+                ReferencedProjects = [| reference "/repo/obj/Base.dll" baseProject |] }
+
+        { makeProjectOptions "/repo/App.fsproj" [ "/repo/App.fs" ] [ "-r:/repo/obj/Lib.dll" ] with
+            ReferencedProjects = [| reference "/repo/obj/Lib.dll" lib |] }
+
+    let hasher =
+        fakeHasher (Map [ "/repo/Base.fs", "base"; "/repo/Lib.fs", "lib"; "/repo/App.fs", "app" ])
+
+    let keyed baseOptions =
+        upstreamFingerprint hasher None "/repo/App.fs" (app baseOptions)
+
+    let snapshot baseOptions =
+        (fst (sourceUpstreamFingerprints hasher None (app baseOptions)))["/repo/App.fs"]
+
+    test <@ keyed [] <> keyed [ added ] @>
+    test <@ snapshot [] <> snapshot [ added ] @>
+
 [<Fact(Timeout = 15000)>]
 let ``upstreamFingerprint changes when a referenced assembly's content changes`` () =
     // A non-F# reference (a C# project's output, a vendored dll) is read by FCS as
