@@ -4,6 +4,12 @@
 
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+- fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in
+  heavy-run's queue, no longer counts that time toward the wedge bound. The daemon stopped itself over the test run after
+  65 minutes. Its status says `waiting for build, which is waiting for admission since …`, and `awaitingAdmission` in the
+  status reply names the plugin in `behind`. A run silent for the bound after the admission is still stopped (FSHW-238).
+- feat!: `PluginHost.AdmissionWait` and `PhaseStamp.AwaitingAdmission` say whose admission is awaited (`AwaitedRun`), and
+  `SharedRunScheduler.ClaimOrQueue` takes the claiming plugin's name (FSHW-238).
 
 ## 0.10.0-alpha.142 - 2027-01-01
 
