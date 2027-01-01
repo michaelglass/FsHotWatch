@@ -62,6 +62,7 @@
     <Compile Include="OptionsShadowBuiltFreshTests.fs" />
     <Compile Include="RefAssemblyLiteralTests.fs" />
     <Compile Include="DeterministicPdbPathTests.fs" />
+    <Compile Include="AuditSourceUnreachableTests.fs" />
     <Compile Include="CrossTmpdirDaemonTests.fs" />
     <Compile Include="RepositoryHostProcessTests.fs" />
     <Compile Include="DetachedLaunchProcessTests.fs" />
