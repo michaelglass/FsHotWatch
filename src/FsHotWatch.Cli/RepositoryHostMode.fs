@@ -176,13 +176,26 @@ type Attach =
     /// Stop: the host refused in a way no fallback may paper over.
     | Refused of message: string
 
+/// Where the launch shell writes the pid of the host it backgrounded (`hostShellCommand`).
+/// The host's own pid file (`RepositoryControlPaths.PidFile`) comes only once it has taken
+/// the repository's lock.
+let launchedPidFile (control: RepositoryControlPaths) : string =
+    Path.Combine(control.Directory, "host.launched.pid")
+
+/// Whether a host is still on its way up: the one this repository's last launch started, or
+/// the one the host's own pid file names. The second because, of two hosts launched at once,
+/// the one that loses the repository's lock exits while the winner is still starting.
+let hostStarting (control: RepositoryControlPaths) : bool =
+    [ launchedPidFile control; control.PidFile ]
+    |> List.exists (PidFile.tryRead >> Option.exists RepositoryHost.processAlive)
+
 /// `attach`, with the endpoint's liveness probe and the attach exchange (endpoint,
 /// request JSON → response JSON) supplied.
 let internal attachWith
     (probe: string -> bool)
     (exchange: string -> string -> Async<Result<string, RepositoryIpc.ExchangeError>>)
     (stateHome: string)
-    (launch: RepositoryControlPaths -> unit)
+    (launch: RepositoryControlPaths -> unit -> bool)
     (startupBound: TimeSpan)
     (repoRoot: string)
     (configText: string)
@@ -196,13 +209,23 @@ let internal attachWith
 
         /// Up, launching the host first when nothing answers.
         let upOrLaunched () =
-            if not (up ()) then
-                launch control
-                // `startupBound` of awake time (AUTOMATION-1488).
-                HostClock.pollWhile HostClock.awakeUtc (fun () -> Thread.Sleep 100) startupBound (up >> not)
-                |> ignore
+            if up () then
+                Ok()
+            else
+                let starting = launch control
 
-            up ()
+                // `startupBound` of awake time (AUTOMATION-1488).
+                let stillStarting =
+                    HostClock.pollWhile HostClock.awakeUtc (fun () -> Thread.Sleep 100) startupBound (fun () ->
+                        not (up ()) && starting ())
+
+                // Asked last: a host can come up between the two questions.
+                if up () then
+                    Ok()
+                elif stillStarting then
+                    Error $"did not start within %.0f{startupBound.TotalSeconds}s"
+                else
+                    Error "exited before it served"
 
         /// The host is not there to ask, or stopped answering: this worktree's own daemon
         /// serves it, unless the host still holds this worktree's session, and with it the
@@ -221,11 +244,12 @@ let internal attachWith
                       Control = control
                       Root = worktree.Root.Value }
 
-        if not (upOrLaunched ()) then
+        match upOrLaunched () with
+        | Error why ->
             unavailable
                 HostLifecycle.FallbackReason.HostDidNotStart
-                $"the repository host did not start within %.0f{startupBound.TotalSeconds}s; see %s{control.HostLog}"
-        else
+                $"the repository host %s{why}; see %s{control.HostLog}"
+        | Ok() ->
             let request =
                 { requestFor
                       (ProtocolIdentity.current ())
@@ -242,7 +266,7 @@ let internal attachWith
 
             let answered =
                 match exchangeOnce () with
-                | Error _ when upOrLaunched () -> exchangeOnce ()
+                | Error _ when (upOrLaunched ()).IsOk -> exchangeOnce ()
                 | first -> first
 
             match answered |> Result.map decodeResponse with
@@ -279,17 +303,18 @@ let recordFallback (at: DateTime) (unavailable: Unavailable) : bool =
           HostPid = hostPid }
 
 /// Attach `repoRoot`, launching the host (`launch`) when nothing serves the
-/// repository's endpoint yet, and waiting at most `startupBound` for it. `stateHome`
+/// repository's endpoint yet. `launch` answers how to ask whether the host is still
+/// starting: it is waited for while it is, and at most `startupBound`. `stateHome`
 /// is where repository hosts keep their control state (`FsHwPaths.stateHome`).
-let attach (stateHome: string) (launch: RepositoryControlPaths -> unit) (startupBound: TimeSpan) =
+let attach (stateHome: string) (launch: RepositoryControlPaths -> unit -> bool) (startupBound: TimeSpan) =
     attachWith RepositoryIpc.isRunning RepositoryIpc.attach stateHome launch startupBound
 
 /// The shell line that backgrounds the repository host for the worktree at `root`,
-/// appending its output to the host log.
-let hostShellCommand (exe: string) (toolPrefix: string) (root: string) (logFile: string) : string =
+/// appending its output to the host log and leaving its pid in `pidFile`.
+let hostShellCommand (exe: string) (toolPrefix: string) (root: string) (logFile: string) (pidFile: string) : string =
     let q = DetachedLaunch.shellQuote
 
-    $"nohup %s{q exe} %s{toolPrefix}host %s{q root} >> %s{q logFile} 2>&1 < /dev/null &"
+    $"nohup %s{q exe} %s{toolPrefix}host %s{q root} >> %s{q logFile} 2>&1 < /dev/null & echo $! > %s{q pidFile}"
 
 /// The settings a host launched from the worktree at `launchRoot` runs with.
 let hostSettings

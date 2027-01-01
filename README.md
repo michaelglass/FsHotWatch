@@ -825,10 +825,10 @@ Worth knowing before you opt in:
   own shell's environment and `PATH`.
 - **A different fshw build is refused, never restarted.** Other worktrees may be
   using the host; stop it deliberately with `fshw stop --repository`.
-- **A host that does not start, or stops answering, is not waited on.** When nothing
-  answers the repository's endpoint within 30 seconds of launching the host, or the host
-  stops answering the attach even when asked twice, the command runs on the worktree's
-  own daemon and says why. The fallback is recorded in `host-events.jsonl`. The one
+- **A host that does not start, or stops answering, is not waited on.** When the host a
+  command launched exits before it serves, or is still starting after about two minutes
+  (the wait a worktree's own daemon gets), or when a host stops answering the attach even
+  when asked twice, the command runs on the worktree's own daemon and says why. The fallback is recorded in `host-events.jsonl`. The one
   exception: a host that stopped answering but still holds this worktree's session also
   holds the lock that daemon would take. That command stops and names the host's pid.
 - **A project that reads its own location is not shared.** Identical projects of two
