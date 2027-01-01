@@ -440,6 +440,10 @@ and [<NoComparison; NoEquality>] ProjectGraphAccessor =
         /// to. `None` whenever no model is available or none were published: a result
         /// earned under one model is carried to another only on these.
         ObserveProjectInputs: unit -> (int64 * Map<string, string>) option
+        /// The compiler options of every project of the available model, with the generation
+        /// they belong to: known as soon as the model is, before any file of it is checked.
+        /// `None` whenever no model is available or it was published without them.
+        ObserveProjectOptions: unit -> (int64 * FSharp.Compiler.CodeAnalysis.FSharpProjectOptions list) option
         /// Every registered project, as absolute `.fsproj` paths.
         GetAllProjects: unit -> string list
         /// Projects that directly or transitively ProjectReference the given
@@ -549,6 +553,7 @@ module ProjectGraphAccessor =
         { ObserveModel = fun () -> FsHotWatch.ProjectModel.Observation.Unobserved
           ObserveCheckableFiles = fun () -> None
           ObserveProjectInputs = fun () -> None
+          ObserveProjectOptions = fun () -> None
           GetAllProjects = fun () -> []
           GetTransitiveDependentProjects = fun _ -> []
           GetProjectReferences = fun _ -> []

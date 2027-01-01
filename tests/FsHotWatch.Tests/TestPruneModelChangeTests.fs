@@ -638,8 +638,19 @@ let ``SHADOW: an evidence gap logs the additive-model verdict and runs the moved
                     None
                     FsHotWatch.TestPrune.TestMode.initial }
 
-    let (_, launch), lines =
-        withLogLines (fun () -> buildAndLaunch shadowed (withChangeToLibF shadowed.Handler.Init))
+    let launch, lines =
+        withLogLines (fun () ->
+            let launched, launch =
+                buildAndLaunch shadowed (withChangeToLibF shadowed.Handler.Init)
+
+            // The run's own seal, as a scan that ended while its tests ran leaves it.
+            let tree = ReceiptInputTree.readTree next.Ctx.RepoRoot
+            IndexSeal.save ignore (Path.Combine(next.Ctx.RepoRoot, "tp.db")) (tree |> Option.map _.Identity)
+
+            update shadowed { launched with SealedTree = tree } (finishedGreen launch)
+            |> ignore
+
+            launch)
 
     test
         <@ launch.Selection = Map.ofList [ "ProjA", ProjectClasses(Set.singleton "ProjATests"); "ProjB", ProjectInFull ] @>
@@ -662,7 +673,7 @@ let ``SHADOW: an evidence gap logs the additive-model verdict and runs the moved
 
 /// With no evidence gap there is nothing to shadow: no line.
 [<Fact(Timeout = 30000)>]
-let ``SHADOW: a launch with no evidence gap logs no additive-model line`` () =
+let ``SHADOW: a run with no evidence gap logs no additive-model line`` () =
     let identities = identitiesOf [ "ProjA", "a1"; "ProjB", "b1" ]
     let f = fixture () |> withIdentities identities
     let verified = verifiedUnderModelOne f
@@ -671,7 +682,9 @@ let ``SHADOW: a launch with no evidence gap logs no additive-model line`` () =
     let next = restarted f
 
     let _, lines =
-        withLogLines (fun () -> buildAndLaunch next (withChangeToLibF next.Handler.Init))
+        withLogLines (fun () ->
+            let launched, launch = buildAndLaunch next (withChangeToLibF next.Handler.Init)
+            update next launched (finishedGreen launch))
 
     test <@ lines |> List.forall (fun l -> not (l.Contains "additive-model:")) @>
 

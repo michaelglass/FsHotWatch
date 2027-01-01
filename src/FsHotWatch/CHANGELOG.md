@@ -4,6 +4,8 @@
 
 - feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
   (FSHW-225).
+- feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
+  available model, as soon as the model is discovered (FSHW-229).
 - fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in
   heavy-run's queue, no longer counts that time toward the wedge bound. The daemon stopped itself over the test run after
   65 minutes. Its status says `waiting for build, which is waiting for admission since …`, and `awaitingAdmission` in the

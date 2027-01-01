@@ -615,6 +615,7 @@ type PluginHost
                 { ObserveModel = fun () -> workStore.Snapshot.ProjectModel
                   ObserveCheckableFiles = fun () -> workStore.Snapshot.ProjectModelFiles
                   ObserveProjectInputs = fun () -> workStore.Snapshot.ProjectModelInputs
+                  ObserveProjectOptions = fun () -> workStore.Snapshot.ProjectModelOptions
                   GetAllProjects = fun () -> projectGraphAccessor.GetAllProjects()
                   GetTransitiveDependentProjects = fun p -> projectGraphAccessor.GetTransitiveDependentProjects p
                   GetProjectReferences = fun p -> projectGraphAccessor.GetProjectReferences p

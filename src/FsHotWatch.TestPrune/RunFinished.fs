@@ -98,6 +98,9 @@ type internal RunFinishedEnv =
         /// File the shadow `test-baseline` record this completion may earn, and log the
         /// outcome either way (AUTOMATION-1587 step 2). Nothing reads what it files.
         FileBaseline: PluginCtx<TestPruneMsg> -> TestBaseline.Facts -> unit
+        /// The additive-model shadow's line over a tree the index is sealed at
+        /// (`AdditiveShadow`, AUTOMATION-1900). Logged only: nothing it says reaches a selection.
+        AdditiveShadow: PluginCtx<TestPruneMsg> -> ReceiptTree option -> string
         /// Publish what a restarted daemon would select, from the ledger this completion
         /// leaves (AUTOMATION-1623, ADR-069).
         PublishRestartSelection: FullSuiteBaseline.Baseline option -> unit
@@ -396,6 +399,40 @@ let internal onRunFinishedWith
                 "test-prune"
                 $"Full-suite baseline recorded: run %s{runId} passed every configured project (%d{Set.count runnableProjects}); impact-filtered greens are now relative to it"
 
+        // AUTOMATION-1900, in shadow: what the additive-model narrowing would have decided for
+        // the projects this run took whole for want of evidence under the model. Judged before
+        // the baseline below is filed, or the nearest one would be this very tree's.
+        let state =
+            let hadEvidenceGap =
+                launchedAs.SelectedBy
+                |> List.exists (fun attribution -> attribution.Causes |> List.contains SelectionCause.EvidenceGap)
+
+            // The index describes the receipt tree: its seal stands on disk, with no row written
+            // since, and nothing the index is made from has moved from the one to the other.
+            let sealStands (current: ReceiptTree) =
+                match state.SealedTree with
+                | Some sealedAt when env.LoadSeal() = Some sealedAt.Identity ->
+                    ReceiptInputTree.sealCarriesTo (env.IndexInputs ctx) sealedAt current
+                    |> Result.isOk
+                | Some _
+                | None -> false
+
+            match receipt.CurrentTree with
+            | _ when not hadEvidenceGap -> state
+            | Some current when not (sealStands current) ->
+                Logging.info
+                    "test-prune"
+                    "additive shadow deferred: the index is not sealed at this run's tree; its next seal judges"
+
+                { state with
+                    PendingShadow = ShadowOwed.AtNextSeal }
+            | current ->
+                PostRunStep.timed postRun "fold: additive-model shadow" (fun () ->
+                    Logging.info "test-prune" (env.AdditiveShadow ctx current))
+
+                { state with
+                    PendingShadow = ShadowOwed.Nothing }
+
         // AUTOMATION-1587 step 2: the box-wide, per-TREE record of the same fact, in shadow.
         // Asked on EVERY completion, so the log counts both the baselines written and, for
         // each completion that wrote none, the condition that refused it.
@@ -407,7 +444,9 @@ let internal onRunFinishedWith
                   RunnableProjects = runnableProjects
                   SealedTree = state.SealedTree |> Option.map _.Identity
                   ReceiptTree = receipt.CurrentTree |> Option.map (fun tree -> tree.Identity, tree.Entries)
-                  CompileModel = AdditiveModelChange.ObservedShapes.current state.ObservedShapes })
+                  CompileModel =
+                    AdditiveShadow.shapesIn repoRoot ctx.ProjectGraph
+                    |> Option.defaultValue Map.empty })
 
         // AUTOMATION-1623 (ADR-069): this completion may have moved the ledger's full-suite
         // tree or filed T's record, so what a restart would select is published again now.
