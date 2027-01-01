@@ -733,11 +733,9 @@ type FileTaskCache(cacheDir: string, ?repoRoot: string) =
         let suffix = sanitizeKey ("--" + file)
 
         for f in enumerateEntries "*.json" do
-            let name = Path.GetFileName(f)
-            let atIdx = name.IndexOf('@')
-
-            if atIdx > 0 && name.Substring(0, atIdx).EndsWith(suffix) then
-                File.Delete(f)
+            match entryKeyOfFileName (Path.GetFileName f) with
+            | Some key when key.EndsWith(suffix, StringComparison.Ordinal) -> File.Delete(f)
+            | _ -> ()
 
     let clearPluginFile (plugin: string) (file: string) =
         let prefix = sanitizeKey (plugin + "--" + file) + "@"

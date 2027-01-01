@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: clearing one file's cached results finds a file whose path holds an `@` (`src/@types/x.fs`) (FSHW-246).
+- feat: `ProjectInputs.declaredBy`, the files a project's build reads besides its compile items and project references:
+  what it imports, and what its items name. `ProcessHelper.isToolNotRestored` says whether the SDK refused to run a
+  local tool that is not restored (FSHW-246).
 - fix: a coalesced (must-scan) native event also reports the files deleted in its window, the solutions and root build
   files at the top level, and the files a `fileCommands` pattern matches. It named only the F# inputs still there
   (AUTOMATION-1562).

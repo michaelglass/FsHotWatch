@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- fix: the format-check key covers the `.gitignore` files above each file and the root's `.fantomasignore`, so a file one
+  of them stops ignoring is checked instead of replayed as "no files to check" (FSHW-246).
+- fix: Fantomas exit 99 (a file needs formatting) whose output names none of the files it was given is a failure of the
+  tool. It was read as "format OK" (FSHW-246).
+
 ## 0.7.0-alpha.45 - 2026-12-26
 
 - fix: a format check whose Fantomas timed out, was killed, is not restored, or failed itself runs again on the next

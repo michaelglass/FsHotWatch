@@ -438,9 +438,9 @@ let internal createFormatCheckWith
       Subscriptions = Set.ofList [ SubscribeFileChanged ]
       CacheKey =
         // Content key: merkle of (file path, file source) for each file in the
-        // FileChanged event, PLUS the two things that decide what the pinned tool
-        // says about those bytes — its version and the `.editorconfig` files above
-        // them. Formatting is deterministic in (version, config, source), so two
+        // FileChanged event, PLUS what decides what the pinned tool says about those
+        // bytes — its version and the `.editorconfig` files above them — and the ignore
+        // files that decide whether it is asked (`ignoreInputs`). Formatting is deterministic in (version, config, source), so two
         // daemons agree on the cache value regardless of working-copy state, and a
         // pin bump or a config edit is a miss rather than a replayed `format OK`.
         // REPO-RELATIVE spelling of a path, for both the label and the value. Fantomas
@@ -468,6 +468,16 @@ let internal createFormatCheckWith
 
                 None
 
+        // What decides which of the event's files are checked at all (`formattable`): every
+        // `.gitignore` from the root down to each file, and the root's `.fantomasignore`.
+        let ignoreInputs (repoRoot: string) (files: string list) =
+            FsHotWatch.CacheInputs.configChainInputs repoRoot ".gitignore" "gitignore" files
+            @ FsHotWatch.CacheInputs.configChainInputs
+                repoRoot
+                ".fantomasignore"
+                "fantomasignore"
+                [ Path.Combine(repoRoot, ".fantomasignore") ]
+
         let cacheKey (repoRoot: string) (event: PluginEvent<unit>) : ContentHash option =
             match event with
             | FileChanged(SourceChanged files) when not (List.isEmpty files) ->
@@ -488,10 +498,10 @@ let internal createFormatCheckWith
                 | Ok pin, Some fileInputs ->
                     Some(
                         FsHotWatch.TaskCache.merkleCacheKey (
-                            // v3 orphans every entry written under the path-ABSOLUTE
-                            // key (v2), which no other checkout could have read.
-                            [ "plugin-version", "format-check-pinned-tool-v3"; "fantomas-pin", pin.Version ]
+                            // v4 orphans the entries of a key that named no ignore file.
+                            [ "plugin-version", "format-check-pinned-tool-v4"; "fantomas-pin", pin.Version ]
                             @ FsHotWatch.CacheInputs.editorConfigInputs repoRoot sortedFiles
+                            @ ignoreInputs repoRoot sortedFiles
                             @ fileInputs
                         )
                     )

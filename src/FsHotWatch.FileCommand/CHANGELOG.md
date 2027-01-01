@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: a command that failed because its local .NET tool is not restored runs again on the next change, instead of
+  replaying that failure after `dotnet tool restore` (FSHW-246).
+
 ## 0.7.0-alpha.38 - 2026-12-26
 
 - fix: a file command that timed out, was killed by a signal, or could not be started runs again on the next check

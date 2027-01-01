@@ -269,6 +269,65 @@ let ``a refused set has no cache key: nothing it did not analyse is filed or rep
         test <@ key = None @>)
 
 [<Fact(Timeout = 60000)>]
+let ``a set whose analyzers are deleted in mid-session fails every run until they are back`` () =
+    withTempDir "az-emptied" (fun root ->
+        let dir = fixtureCopy root
+        let dll = Path.Combine(dir, FixtureName)
+        let saved = File.ReadAllBytes dll
+        let handler, host = registered root [ dir ]
+        check host root "A.fs" 1L
+        test <@ not (isFailed host) @>
+
+        File.Delete dll
+        check host root "B.fs" 2L
+        check host root "C.fs" 3L
+        test <@ isFailed host @>
+
+        let errors =
+            analyzerEntries host
+            |> List.filter (fun e -> e.Severity = DiagnosticSeverity.Error)
+
+        // One fact about the set, naming the path, however many files were checked.
+        test <@ List.length errors = 1 @>
+        test <@ errors.Head.Message.Contains dir @>
+
+        // Nothing it did not analyse is filed or replayed.
+        let keyOf = handler.CacheKey.Value handler.Init
+        let file = Path.Combine(root, "src", "B.fs")
+        let key = keyOf (FsHotWatch.Events.FileChecked(fakeFileCheckResult file))
+        test <@ key = None @>
+
+        File.WriteAllBytes(dll, saved)
+        check host root "B.fs" 4L
+        test <@ not (isFailed host) @>
+
+        test
+            <@
+                analyzerEntries host
+                |> List.forall (fun e -> e.Severity <> DiagnosticSeverity.Error)
+            @>)
+
+[<Fact(Timeout = 60000)>]
+let ``one emptied path of two fails the run, as it refuses a start`` () =
+    withTempDir "az-emptied-one" (fun root ->
+        let first = fixtureCopy root
+        let second = Path.Combine(root, "second")
+        Directory.CreateDirectory second |> ignore
+        let secondDll = Path.Combine(second, "SecondAnalyzer.dll")
+        File.Copy(Path.Combine(first, FixtureName), secondDll)
+        let _, host = registered root [ first; second ]
+        check host root "A.fs" 1L
+        test <@ not (isFailed host) @>
+
+        File.Delete secondDll
+        check host root "B.fs" 2L
+        test <@ isFailed host @>
+
+        let named = analyzerEntries host |> List.filter (fun e -> e.Message.Contains second)
+
+        test <@ List.length named = 1 @>)
+
+[<Fact(Timeout = 60000)>]
 let ``a path reloaded after its analyzer was rebuilt against another band refuses the whole set`` () =
     withTempDir "az-fcs-reload" (fun root ->
         let dir = fixtureCopy root
