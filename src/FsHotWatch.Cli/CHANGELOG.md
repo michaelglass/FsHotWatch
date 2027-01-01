@@ -6,6 +6,8 @@
   both durations and the load during the first attempt (`starvation.onTimeout: "rerun-tests"`, FSHW-231).
 - BREAKING (API): `SuiteVerdict.StarvedRerun` is `SuiteVerdict.Rerun`, a `Verdict.Rerun option`. The verdict file's
   `starvedRerun` is unchanged. `TestProjectConfig.Starvation` is a `Starvation.Declared option`.
+- fix: `fshw status` and a check's progress lines say when a test run waits for a build that is itself waiting in
+  heavy-run's queue, and the daemon no longer stops itself over that wait (FSHW-238).
 
 ## 0.14.0-alpha.179 - 2027-01-01
 
