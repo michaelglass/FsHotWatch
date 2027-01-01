@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- fix: a coalesced (must-scan) native event also reports the files deleted in its window, the solutions and root build
+  files at the top level, and the files a `fileCommands` pattern matches. It named only the F# inputs still there
+  (AUTOMATION-1562).
+- fix: deleting or renaming a file the watcher had no event for since it started is a change. It was dropped
+  (AUTOMATION-1562).
+- fix: the portable watcher (Linux, Windows) asks for a full refresh when the system reports lost events, and a rename
+  reports the old name too. Lost events went unnoticed (AUTOMATION-1562).
+- fix: an edit that reaches the daemon together with the echo of a preprocessor's rewrite is checked. The echo is told by
+  the bytes the preprocessor wrote, no longer by the path alone (AUTOMATION-1562).
+- fix: the changes of a batch that fails for any reason, its deadline included, run again with the next change. Only a
+  batch whose project model kept changing kept them (AUTOMATION-1562).
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
 

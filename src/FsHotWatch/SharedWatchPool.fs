@@ -69,7 +69,8 @@ type private Subscriber
     member _.Root = root
 
     /// Record that this session's native stream is starting now.
-    member _.StreamStarting() = ledger.StreamStarting()
+    member _.StreamStarting() =
+        ledger.StreamStarting(rules.Rescan root)
 
     /// Run `work` under the context this session subscribed from.
     member _.InContext(work: unit -> unit) =
@@ -83,10 +84,7 @@ type private Subscriber
 
     /// Rescan what `dir` covers of what this session watches.
     member _.Rescan(dir: string) =
-        rules.Rescan dir
-        |> Seq.iter (fun path ->
-            if ledger.ObserveRescanned path then
-                onChange (classifyChange path))
+        rules.Rescan dir |> ledger.Rescan dir |> List.iter (classifyChange >> onChange)
 
 /// The sessions under one anchor. Routes to the subscribers themselves; a subscriber
 /// is its own key.

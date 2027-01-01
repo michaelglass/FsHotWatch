@@ -177,34 +177,36 @@ let internal acceptsUnderRoot (root: string) (extraPatterns: FilePattern list) :
         || (extraPatterns |> List.exists (fun p -> FilePattern.matches p path)
             && not (PathFilter.isGeneratedUnder root path))
 
-/// The F# inputs a must-scan of `dir` finds under `root`'s discovery roots: the part
-/// of `dir` inside one, or the whole discovery root when `dir` contains it.
-let internal rescanUnderRoot (root: string) (dir: string) : string seq =
-    seq {
-        for discoveryRoot in Discovery.discoveryRoots root do
-            let target =
-                if WatchRouter.isWithin discoveryRoot dir then
-                    Some dir
-                elif WatchRouter.isWithin dir discoveryRoot then
-                    Some discoveryRoot
-                else
-                    None
+/// The part of `scope` a must-scan of `dir` covers: `dir` when it lies inside `scope`, all of
+/// `scope` when `dir` contains it. `None` when they do not meet, or nothing is there.
+let private rescanned (dir: string) (scope: string) : string option =
+    if WatchRouter.isWithin scope dir then Some dir
+    elif WatchRouter.isWithin dir scope then Some scope
+    else None
+    |> Option.filter Directory.Exists
 
-            match target with
-            | Some target when Directory.Exists target ->
-                for pattern in
-                    [| "*.fs"
-                       "*.fsi"
-                       "*.fsx"
-                       "*.fsproj"
-                       "*.props"
-                       "*.targets"
-                       "project.assets.json" |] do
-                    yield!
-                        SafeWalk.bestEffortFilePaths SafeWalk.ToolingExcludedDirs pattern target
-                        |> Seq.filter (isRelevantFileUnder root)
-            | _ -> ()
+/// The files a must-scan of `dir` finds that `acceptsUnderRoot` accepts: F# inputs under
+/// `root`'s discovery roots, the solutions and root build files at its top level, and the
+/// files its FileCommand patterns match.
+let internal rescanUnderRoot (root: string) (extraPatterns: FilePattern list) (dir: string) : string seq =
+    let accepts = acceptsUnderRoot root extraPatterns
+
+    let sources (target: string) =
+        SafeWalk.bestEffortFilePaths SafeWalk.SourceExcludedDirs "*" target
+
+    seq {
+        for target in Discovery.discoveryRoots root |> List.choose (rescanned dir) do
+            yield! sources target
+            // The one input that lives in build output.
+            yield! SafeWalk.bestEffortFilePaths SafeWalk.ToolingExcludedDirs "project.assets.json" target
+
+        if WatchRouter.isWithin dir root then
+            yield! SafeWalk.filesIn root "*" |> Result.defaultValue [||]
+
+        if not extraPatterns.IsEmpty then
+            yield! rescanned dir root |> Option.toList |> Seq.collect sources
     }
+    |> Seq.filter accepts
 
 /// What the stream over one root passes on, and what a must-scan of it finds: the fixed
 /// rules (`acceptsUnderRoot`), and the files the tests under `root` declare they depend on
@@ -233,7 +235,7 @@ type internal RootRules(root: string, extraPatterns: FilePattern list) =
         let targets =
             (DeclaredTestInputs.ofRepo root).Declarations |> DeclaredTestInputs.resolve root
 
-        Seq.append (rescanUnderRoot root dir) (targets.Files |> Seq.filter (WatchRouter.isWithin dir))
+        Seq.append (rescanUnderRoot root extraPatterns dir) (targets.Files |> Seq.filter (WatchRouter.isWithin dir))
         |> Seq.distinct
 
 /// The one question both watchers ask of a path: have its BYTES changed since we
@@ -284,26 +286,37 @@ let internal predatesStream (streamStartedAt: DateTime option) (lastWriteUtc: Da
     | Some started -> lastWriteUtc < started - coalescedFirstSightMargin
     | None -> false
 
+/// What a `ContentLedger` last knew of a path.
+[<RequireQualifiedAccess>]
+type private Sighting =
+    /// A file was there when the watcher started. Its bytes were not read.
+    | Listed
+    /// It held these bytes (`ContentHash`).
+    | Holding of hash: string
+    /// Nothing was there.
+    | Gone
+
 /// What a watcher last saw at each path it reported on.
 ///
-/// Starts empty: the first notification for a path finds nothing recorded, reads as
-/// a creation, and emits. That costs one redundant change per path over a daemon's
-/// lifetime and no startup tree walk, and it errs toward reporting rather than
-/// toward missing an edit made before the watcher existed.
+/// Starts with the NAMES of the files that are there (`StreamStarting`), so a file deleted
+/// while the watcher runs is missed by nobody, and with none of their bytes: the first
+/// notification for a path has nothing to compare against and emits, whether the file is
+/// there or gone. That costs one redundant change per path over a daemon's lifetime, and
+/// it errs toward reporting rather than toward missing an edit made before the watcher
+/// existed.
 ///
-/// A coalesced rescan is the exception (`ObserveRescanned`): it names every file
-/// under a root, so a cold ledger would report the whole tree as created. There, a
-/// first sighting of a file last written before the stream started is recorded
-/// silently (`predatesStream`).
+/// A coalesced rescan is the exception (`Rescan`): it names every file under a root, so a
+/// ledger without bytes would report the whole tree as created. There, a first sighting of
+/// a file last written before the stream started is recorded silently (`predatesStream`).
 ///
 /// FSEvents callbacks arrive on their own thread, so read-hash-record is one step
 /// under the lock rather than three racing ones.
 type internal ContentLedger() =
     let syncRoot = obj ()
-    let mutable known: Map<string, string> = Map.empty
+    let mutable known: Map<string, Sighting> = Map.empty
     let mutable streamStartedAt: DateTime option = None
 
-    // `silentFirstSight` sees a path the ledger has no record of, holding a readable
+    // `silentFirstSight` sees a path whose bytes the ledger never read, holding a readable
     // file; true records its hash without reporting a change.
     let observe (silentFirstSight: string -> bool) (path: string) : bool =
         lock syncRoot (fun () ->
@@ -315,31 +328,62 @@ type internal ContentLedger() =
                 else
                     None
 
-            known <-
+            let now =
                 match current with
-                | Some hash -> Map.add path hash known
-                | None -> Map.remove path known
+                | Some hash -> Sighting.Holding hash
+                | None -> Sighting.Gone
+
+            known <- Map.add path now known
 
             match previous, current with
-            | None, Some hash when ContentHash.isReadable hash && silentFirstSight path -> false
-            | _ -> ContentChange.differs previous current)
+            | (None | Some Sighting.Listed), Some hash when ContentHash.isReadable hash && silentFirstSight path ->
+                false
+            // A path nobody had recorded and nothing is at was deleted before it was ever seen.
+            | (None | Some Sighting.Listed), _ -> true
+            | Some Sighting.Gone, _ -> ContentChange.differs None current
+            | Some(Sighting.Holding prior), _ -> ContentChange.differs (Some prior) current)
 
-    /// Record that the native stream feeding this ledger is starting now. Called
-    /// before the stream is created, so the recorded time is never later than the
-    /// stream's real start.
-    member _.StreamStarting() =
-        lock syncRoot (fun () -> streamStartedAt <- Some DateTime.UtcNow)
+    // `Observe` for a path a coalesced rescan found: a first sighting of a file last written
+    // before the stream started is recorded without reporting a change. The bytes are read
+    // BEFORE the write time, so a write landing between the two moves the time past the start
+    // and is reported.
+    let observeRescanned =
+        observe (fun path -> predatesStream streamStartedAt (File.GetLastWriteTimeUtc path))
+
+    /// Record that the native stream feeding this ledger is starting now, over a tree that
+    /// holds `files`. Called before the stream is created, so the recorded time is never
+    /// later than the stream's real start. A start tried again keeps what is recorded.
+    member _.StreamStarting(files: string seq) =
+        let listed = List.ofSeq files
+
+        lock syncRoot (fun () ->
+            streamStartedAt <- Some DateTime.UtcNow
+
+            for path in listed do
+                if not (known.ContainsKey path) then
+                    known <- known.Add(path, Sighting.Listed))
 
     /// Read `path`, record what is there now, and report whether it differs from
     /// the last recorded observation.
     member _.Observe(path: string) : bool = observe (fun _ -> false) path
 
-    /// `Observe` for a path a coalesced rescan found: a first sighting of a file last
-    /// written before the stream started is recorded without reporting a change. The
-    /// bytes are read BEFORE the write time, so a write landing between the two moves
-    /// the time past the start and is reported.
-    member _.ObserveRescanned(path: string) : bool =
-        observe (fun path -> predatesStream streamStartedAt (File.GetLastWriteTimeUtc path)) path
+    /// The paths that changed under `dir`, given the files a must-scan of it found: each of
+    /// those whose bytes changed, and each file recorded there that is there no longer, which
+    /// no walk of the tree can name.
+    member _.Rescan (dir: string) (found: string seq) : string list =
+        let found = List.ofSeq found
+
+        let recorded =
+            lock syncRoot (fun () -> known)
+            |> Map.toList
+            |> List.choose (fun (path, sighting) ->
+                match sighting with
+                | Sighting.Gone -> None
+                | Sighting.Listed
+                | Sighting.Holding _ -> if WatchRouter.isWithin dir path then Some path else None)
+
+        let missing = List.except found recorded
+        found @ missing |> List.filter observeRescanned
 
 /// One content-addressed view of the files a polling watcher is responsible for.
 type internal PollingSnapshot =
@@ -566,7 +610,17 @@ module FileWatcher =
           IncludeSubdirectories: bool
           Filters: string list }
 
-    type internal SystemWatcherFactory = (string -> unit) -> SystemWatcherSpec -> IDisposable
+    /// What a system watcher tells its owner.
+    [<NoComparison; NoEquality>]
+    type internal SystemWatcherEvents =
+        {
+            /// Something happened at this path.
+            OnPath: string -> unit
+            /// Events were lost, a full kernel buffer among the causes: nothing says which.
+            OnLost: exn -> unit
+        }
+
+    type internal SystemWatcherFactory = SystemWatcherEvents -> SystemWatcherSpec -> IDisposable
     type internal PollingWatcherFactory = string -> (FileChangeKind -> unit) -> FilePattern list -> IDisposable
 
     /// Bounded backoff for a native stream macOS transiently refuses.
@@ -661,9 +715,8 @@ module FileWatcher =
         |> List.exists (fun filter ->
             System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(filter, fileName, true))
 
-    let private defaultSystemWatcherFactory handle spec =
-        let watcher = new FileSystemWatcher(spec.Directory)
-
+    /// Start `watcher` on what `spec` names, telling `events`. Disposes it if it will not start.
+    let internal startSystemWatcher (watcher: FileSystemWatcher) (events: SystemWatcherEvents) spec : IDisposable =
         try
             watcher.NotifyFilter <- NotifyFilters.LastWrite ||| NotifyFilters.FileName
             watcher.IncludeSubdirectories <- spec.IncludeSubdirectories
@@ -674,17 +727,27 @@ module FileWatcher =
 
             let handleEvent (event: FileSystemEventArgs) =
                 if specAccepts spec event.FullPath then
-                    handle event.FullPath
+                    events.OnPath event.FullPath
 
             watcher.Changed.Add(handleEvent)
             watcher.Created.Add(handleEvent)
             watcher.Deleted.Add(handleEvent)
-            watcher.Renamed.Add(handleEvent)
+            // A rename names both ends, and the old one is a deletion.
+            watcher.Renamed.Add(fun renamed ->
+                if specAccepts spec renamed.OldFullPath then
+                    events.OnPath renamed.OldFullPath
+
+                handleEvent renamed)
+
+            watcher.Error.Add(fun failed -> events.OnLost(failed.GetException()))
             watcher.EnableRaisingEvents <- true
             watcher :> IDisposable
         with ex ->
             watcher.Dispose()
             raise ex
+
+    let private defaultSystemWatcherFactory events spec =
+        startSystemWatcher (new FileSystemWatcher(spec.Directory)) events spec
 
     let private defaultPollingWatcherFactory repoRoot onChange extraPatterns =
         new PollingFileWatcher(repoRoot, onChange, extraPatterns, true, None, None) :> IDisposable
@@ -724,16 +787,22 @@ module FileWatcher =
 
         // A coalesced native event means Apple requires a recursive scan of that subtree.
         let onCoalesced dirPath =
-            for rules in rules do
-                for path in rules.Rescan dirPath do
-                    if ledger.ObserveRescanned path then
-                        onChange (classifyChange path)
+            rules
+            |> Seq.collect _.Rescan(dirPath)
+            |> ledger.Rescan dirPath
+            |> List.iter (classifyChange >> onChange)
+
+        // Once, before the first start: a file deleted while a refused start is retried is gone
+        // from the tree, and no stream saw it go.
+        let filesAtStart =
+            List.zip roots rules
+            |> List.collect (fun (root, rules) -> rules.Rescan root |> List.ofSeq)
 
         // Matched OUTSIDE any exception handler: the refusal is a value here, so
         // the polling fallback below cannot catch it (case 2).
         match
             startNativeWithRetry nativeStartRetry (fun () ->
-                ledger.StreamStarting()
+                ledger.StreamStarting filesAtStart
                 nativeStreamFactory [ watchRoot ] (kernelExclusions watchRoot) handle onCoalesced latencySeconds)
         with
         | Started nativeStream ->
@@ -810,7 +879,12 @@ module FileWatcher =
     /// opened when a source first declares it and kept until the daemon stops. A directory that
     /// does not exist yet gets one at the first source edit after it does.
     type private DeclaredSystemWatchers
-        (repoRoot: string, onChange: FileChangeKind -> unit, systemWatcherFactory: SystemWatcherFactory) =
+        (
+            repoRoot: string,
+            onChange: FileChangeKind -> unit,
+            onLost: exn -> unit,
+            systemWatcherFactory: SystemWatcherFactory
+        ) =
         let gate = obj ()
         let declared = DeclaredTestInputs.Watched repoRoot
         let mutable opened: Map<SystemWatcherSpec, IDisposable> = Map.empty
@@ -840,7 +914,7 @@ module FileWatcher =
                 if not disposed then
                     for spec in wanted do
                         if not (opened.ContainsKey spec) then
-                            opened <- opened.Add(spec, systemWatcherFactory handle spec))
+                            opened <- opened.Add(spec, systemWatcherFactory { OnPath = handle; OnLost = onLost } spec))
 
         interface IDisposable with
             member _.Dispose() =
@@ -858,8 +932,17 @@ module FileWatcher =
         (extraPatterns: FilePattern list)
         (systemWatcherFactory: SystemWatcherFactory)
         : FileWatcher =
+        // Nothing names the lost events' paths, so everything is looked at again, as the
+        // polling watcher asks for what it could not read.
+        let requestRefresh (failure: exn) =
+            Logging.warn
+                "watcher"
+                $"file events were lost (%s{failure.Message}); requesting a conservative full refresh"
+
+            onChange SolutionChanged
+
         let declaredWatchers =
-            new DeclaredSystemWatchers(repoRoot, onChange, systemWatcherFactory)
+            new DeclaredSystemWatchers(repoRoot, onChange, requestRefresh, systemWatcherFactory)
 
         let handle (path: string) =
             if DeclaredTestInputs.isSource path then
@@ -871,10 +954,18 @@ module FileWatcher =
             then
                 onChange (classifyChange path)
 
+        let events =
+            { OnPath = handle
+              OnLost =
+                fun failure ->
+                    // One of the lost events may have been a source's.
+                    declaredWatchers.SourcesMoved()
+                    requestRefresh failure }
+
         // Top level: solutions, and the root build and toolchain files.
         let slnWatcher =
             systemWatcherFactory
-                handle
+                events
                 { Directory = repoRoot
                   IncludeSubdirectories = false
                   Filters = [ "*.sln"; "*.slnx" ] @ (VerdictInputs.ToolKnownRootFileNames |> Set.toList) }
@@ -885,7 +976,7 @@ module FileWatcher =
             extraPatterns
             |> List.map (fun pattern ->
                 systemWatcherFactory
-                    handle
+                    events
                     { Directory = repoRoot
                       IncludeSubdirectories = true
                       Filters = [ FilePattern.toString pattern ] })
@@ -894,7 +985,7 @@ module FileWatcher =
             if Directory.Exists(dir) then
                 Some(
                     systemWatcherFactory
-                        handle
+                        events
                         { Directory = dir
                           IncludeSubdirectories = true
                           Filters =

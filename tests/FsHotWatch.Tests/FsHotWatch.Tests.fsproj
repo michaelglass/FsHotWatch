@@ -150,6 +150,7 @@
     <Compile Include="SharedWatchPoolTests.fs" />
     <Compile Include="SessionScopeTests.fs" />
     <Compile Include="DaemonTests.fs" />
+    <Compile Include="ChangeCohortTests.fs" />
     <Compile Include="VcsQuietDaemonTests.fs" />
     <Compile Include="InProcessEvaluationTests.fs" />
     <Compile Include="ColdScanCeilingTests.fs" />
