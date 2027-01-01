@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
+  (FSHW-225).
 - feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
   available model, as soon as the model is discovered (FSHW-229).
 
