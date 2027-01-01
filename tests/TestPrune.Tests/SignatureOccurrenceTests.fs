@@ -151,12 +151,20 @@ module ``Analysis seam`` =
             |> List.map (fun symbol -> symbol.FullName, symbol.Kind, symbol.SourceFile, symbol.LineStart)
             |> List.sort
 
-        test <@ shape plain = [ "Plain", Module, "Plain.fs", 1; "Plain.helper", Function, "Plain.fs", 2 ] @>
+        let scope = SyntheticScopePrefix + "Plain@Plain.fs"
+
+        test
+            <@
+                shape plain = [ "Plain", Module, "Plain.fs", 1
+                                "Plain.helper", Function, "Plain.fs", 2
+                                scope, Module, "Plain.fs", 0 ]
+            @>
 
         test
             <@
                 plain.Dependencies |> List.map (fun edge -> edge.FromSymbol, edge.ToSymbol) = [ "Plain.helper",
-                                                                                                "Microsoft.FSharp.Core.Operators.(*)" ]
+                                                                                                "Microsoft.FSharp.Core.Operators.(*)"
+                                                                                                "Plain.helper", scope ]
             @>
 
         let consumerTargets =

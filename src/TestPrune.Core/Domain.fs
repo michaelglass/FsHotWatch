@@ -174,6 +174,9 @@ type SelectionReason =
     | MultipleChanges of symbolNames: string list
     | TransitiveDependency of chain: string list
     | FsprojChanged of file: string
+    /// A file that is not F# but decides what the build compiles or links: MSBuild props and
+    /// targets, `global.json`, a C# project or source.
+    | BuildInputChanged of file: string
     | NewFileNotIndexed of file: string
     | AnalysisFailedFallback of file: string
     | FileDependencyChanged of path: string * symbolName: string
@@ -189,6 +192,7 @@ module SelectionReason =
             let path = chain |> String.concat " -> "
             $"Transitive dependency: %s{path}"
         | FsprojChanged file -> $"Project file changed: '%s{file}'"
+        | BuildInputChanged file -> $"Build input changed: '%s{file}'"
         | NewFileNotIndexed file -> $"New file not yet indexed: '%s{file}'"
         | AnalysisFailedFallback file -> $"Analysis failed, selecting as fallback: '%s{file}'"
         | FileDependencyChanged(path, symbolName) ->

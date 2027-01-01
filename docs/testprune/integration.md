@@ -142,7 +142,8 @@ match selection with
 <!-- sync:select:end -->
 
 `RunSubset` carries a list of specific test methods. `RunAll` is the
-safe fallback for `.fsproj` changes, brand-new files, or analysis
+safe fallback for `.fsproj` changes, other build inputs (`.props`,
+`.targets`, `global.json`, C# files), brand-new files, or analysis
 failures — anything where TestPrune can't be sure what's affected. The
 `reason` says which.
 

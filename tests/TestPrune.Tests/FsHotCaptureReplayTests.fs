@@ -291,12 +291,19 @@ type ``faithful FsHot FCS capture``() =
                 test <@ pluginResult |> Result.isOk @>
                 test <@ testsResult |> Result.isOk @>
 
-                // AUTOMATION-1733 added `StaticInit` edges; every other edge is unchanged.
+                // AUTOMATION-1733 added `StaticInit` edges and AUTOMATION-1572 the edges of
+                // module scopes; every other edge is unchanged.
+                let touchesScope (d: Dependency) =
+                    [ d.FromSymbol; d.ToSymbol ]
+                    |> List.exists _.StartsWith(SyntheticScopePrefix, StringComparison.Ordinal)
+
                 let edgeCounts (result: Result<AnalysisResult, string>) =
                     result
                     |> Result.map (fun r ->
-                        r.Dependencies |> List.filter (fun d -> d.Kind <> StaticInit) |> List.length,
-                        r.Dependencies |> List.filter (fun d -> d.Kind = StaticInit) |> List.length)
+                        let others = r.Dependencies |> List.filter (touchesScope >> not)
+
+                        others |> List.filter (fun d -> d.Kind <> StaticInit) |> List.length,
+                        others |> List.filter (fun d -> d.Kind = StaticInit) |> List.length)
 
                 test <@ edgeCounts pluginResult = Ok(1549, 2) @>
                 test <@ edgeCounts testsResult = Ok(9629, 8) @>

@@ -283,9 +283,10 @@ type Overloads =
 
 /// What the symbol-use comparison cannot see in the files a judgement relied on. LOG FIELDS
 /// only: they refuse nothing and select nothing.
-///   * A use the analyser could not attach to an enclosing symbol (a top-level `do`, a bare
-///     module-level expression) is counted in `AnalysisDiagnostics.DroppedEdges` and recorded
-///     nowhere, so a rebinding there leaves the use set as it was.
+///   * A use the analyser could not attach to an enclosing symbol is counted in
+///     `AnalysisDiagnostics.DroppedEdges` and recorded nowhere, so a rebinding there leaves the
+///     use set as it was. A use outside every definition (a top-level `do`) is not one: it
+///     belongs to its module's scope (AUTOMATION-1572).
 ///   * The analyser names every overload of an entity by its member name, so a rebinding
 ///     between two overloads of one entity leaves the use set as it was.
 type BlindSpots =

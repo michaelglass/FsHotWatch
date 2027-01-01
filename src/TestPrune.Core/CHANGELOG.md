@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- fix: editing any overload of a member is reported. Overloads share one name, and only the last one's hash was kept, so
+  an edit to another selected nothing. Each now carries a hash of all of them (AUTOMATION-1572).
+- fix: text that no definition holds is no longer invisible (AUTOMATION-1572). Each module has a scope symbol
+  (`SyntheticScopePrefix`) for its `open`s, attributes, module abbreviations, module-level `do`s and `let`s that bind no
+  name. The module's definitions depend on it, so a change there selects the tests that reach the module, and a use inside
+  a `do` keeps its edge. An edited `open` therefore selects more than before. `isModuleScope` tells these symbols apart.
+- fix: a pattern `let` (`let a, b = f ()`) is indexed under each name it binds (AUTOMATION-1572).
+- fix: a changed `.props` or `.targets` file, `global.json`, `.csproj` or `.cs` file selects every test
+  (`BuildInputChanged`). It selected none (AUTOMATION-1572).
+- BREAKING (API): `SelectionReason` gains `BuildInputChanged`. Index schema 28 (`SchemaVersion` 27 -> 28): the index is
+  rebuilt once.
+
 ## 17.5.0 - 2026-12-26
 
 - feat: `SafeWalk.enumerateEntries` lists every file and directory under a root. A directory the walk does not enter (an

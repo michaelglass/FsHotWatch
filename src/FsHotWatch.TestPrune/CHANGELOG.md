@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: an edit to any overload, an `open`, a module-level `do`, a pattern `let` or a module attribute selects the tests
+  that reach it (TestPrune.Core, AUTOMATION-1572). The index is rebuilt once. **KEY CHANGE:** `AnalysisSchema` is
+  `fshw-testprune-analysis-semantics-v4`, so each file is analysed again once.
 - feat: `tests.projects[].starvation` takes `"onTimeout": "rerun-tests"` (ADR-085, FSHW-231). When every failure of a
   project ended at a time limit, exactly those tests run once more, by themselves, after the rest of the run, and the
   project is green only when they pass there. A failed assertion is never run again. `<Project>.timeout-rerun.json` in the

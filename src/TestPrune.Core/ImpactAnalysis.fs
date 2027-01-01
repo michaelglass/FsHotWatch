@@ -131,11 +131,21 @@ let selectTests
     let getStoredSymbols = store.GetSymbolsInFile
     let queryAffectedTests = store.QueryAffectedTests
 
-    match changedFiles, changedFiles |> List.tryFind DiffParser.isFsproj with
+    // No symbol diff can say what these affect, so any one of them selects everything.
+    let buildChange =
+        changedFiles
+        |> List.tryPick (fun file ->
+            if DiffParser.isFsproj file then
+                Some(FsprojChanged file)
+            elif DiffParser.isBuildInput file then
+                Some(BuildInputChanged file)
+            else
+                None)
+
+    match changedFiles, buildChange with
     | [], _ -> RunSubset [], []
-    | _, Some fsproj -> RunAll(FsprojChanged fsproj), []
+    | _, Some reason -> RunAll reason, []
     | _, None ->
-        // No .fsproj reaches here: any one of them selects everything above.
         let diffs =
             changedFiles |> List.map (diffFile getStoredSymbols currentSymbolsByFile)
 

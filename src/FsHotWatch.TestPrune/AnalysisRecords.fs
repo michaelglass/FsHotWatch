@@ -38,7 +38,7 @@ let Schema = "fshw-testprune-analysis-v2"
 /// id moved with every build, so every release re-analysed every file.
 /// `RecordKeyGoldenTests` pins the key and fails on any change to how it is computed.
 [<Literal>]
-let AnalysisSchema = "fshw-testprune-analysis-semantics-v3"
+let AnalysisSchema = "fshw-testprune-analysis-semantics-v4"
 
 /// The analyser identity, from its parts: TestPrune.Core's release (`name@version`) and
 /// the plugin's analysis `schema`.

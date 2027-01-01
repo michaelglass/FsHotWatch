@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: the scope symbols TestPrune.Core now gives each module are left out when a method is placed by line: they have no
+  lines (AUTOMATION-1572).
+
 ## 0.13.0 - 2026-12-27
 
 - perf!: `TraceSelect.select` takes the traces of its tests as `StoredTraces` (`Store.ReadByScope`) in place of a

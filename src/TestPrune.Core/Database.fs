@@ -482,6 +482,12 @@ let private openConnectionWaiting (busyTimeout: TimeSpan) (dbPath: string) =
 ///          runs (AUTOMATION-1733). A file not re-indexed would keep none, so a change to a type
 ///          one of its values constructs would not select the readers of the file's other
 ///          values.
+/// v28    — no schema text change; a REBUILD, because stored hashes changed meaning and the
+///          graph gained symbols and edges an unchanged file would never get. Overloads
+///          share one hash of all their bodies, a pattern `let` is indexed under each name it
+///          binds, and each module has a scope symbol (`AstAnalyzer.SyntheticScopePrefix`)
+///          for its `open`s, `do`s and attributes, which its definitions depend on
+///          (AUTOMATION-1572). A file not re-indexed would report no edit to any of these.
 ///
 /// A `SchemaVersion` bump rebuilds the tables core's DDL creates and nothing else
 /// (FsHotWatch ADR-059 §5). Every other table in the file (a plugin's, a host's such as FsHotWatch's)
@@ -499,7 +505,7 @@ let private openConnectionWaiting (busyTimeout: TimeSpan) (dbPath: string) =
 /// the newer open path. A consumer that only needs its own plugin table needs no probe:
 /// `Ports.pluginStoreAt` opens the file without core's version check or DDL.
 [<Literal>]
-let SchemaVersion = 27
+let SchemaVersion = 28
 
 /// The `source_files.path` that owns the edges an extension contributes
 /// (see `Database.ReplaceExtensionEdges`). The leading underscore keeps it out of the

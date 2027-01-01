@@ -1,8 +1,9 @@
 /// AUTOMATION-1900 shadow, blind-spot fields: two things the per-file symbol-use comparison
 /// cannot see, logged beside every additive-model judgement so the shadow week can weigh them.
-///   * DROPPED EDGES: a use the analyser could not attach to an enclosing symbol (a top-level
-///     `do`, a bare module-level expression) is counted (`AnalysisDiagnostics.DroppedEdges`)
-///     and recorded nowhere, so a rebinding there leaves the use set unchanged.
+///   * DROPPED EDGES: a use the analyser could not attach to an enclosing symbol is counted
+///     (`AnalysisDiagnostics.DroppedEdges`) and recorded nowhere, so a rebinding there leaves
+///     the use set unchanged. A top-level `do` or bare expression is not such a use: it is
+///     recorded under its module's scope (AUTOMATION-1572).
 ///   * OVERLOADS: the analyser names every overload of one entity by its member name, so a
 ///     rebinding between two overloads of that entity leaves the use set unchanged.
 /// Both are LOG FIELDS only: they never refuse and never change a selection.
@@ -73,7 +74,7 @@ let private overloadedLib =
 let private plainConsumer =
     "Consumer.fs", "module P.Consumer\nlet run (c: P.Counter) = P.Helpers.value () + c.Value\n"
 
-/// A top-level `do` whose uses have no enclosing symbol to attach to.
+/// A top-level `do`, whose uses sit in no definition.
 let private consumerWithDo =
     "Consumer.fs",
     "module P.Consumer\nlet run (c: P.Counter) = c.Value\ndo printfn \"%d\" (P.Helpers.value ())\ndo ignore (P.Helpers.value ())\n"
@@ -84,18 +85,21 @@ let private overloadConsumer =
 let private reliedOnBoth = [ "Lib.fs"; "Consumer.fs" ]
 
 [<Fact(Timeout = 180000)>]
-let ``REAL COMPILER: a top-level do's uses are dropped edges, counted per relied-on file and named by the worst file``
-    ()
-    =
+let ``REAL COMPILER: a top-level do's uses are recorded, not dropped`` () =
     withTempDir "blind-dropped" (fun dir ->
         let analyses = analyse dir [ lib; consumerWithDo ]
-        let dropped = analyses["Consumer.fs"].Diagnostics.DroppedEdges
-
-        test <@ dropped > 0 @>
 
         test
             <@
-                BlindSpots.ofAnalyses reliedOnBoth analyses = { Dropped = DroppedEdges(dropped, "Consumer.fs", dropped)
+                SymbolUses.ofAnalysis analyses["Consumer.fs"]
+                |> Set.exists (fun used ->
+                    used.To = "P.Helpers.value"
+                    && used.From.StartsWith(SyntheticScopePrefix, System.StringComparison.Ordinal))
+            @>
+
+        test
+            <@
+                BlindSpots.ofAnalyses reliedOnBoth analyses = { Dropped = NoDroppedEdges
                                                                 Overloads = NoOverloads }
             @>)
 

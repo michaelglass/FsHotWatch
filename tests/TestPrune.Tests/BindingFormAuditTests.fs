@@ -551,6 +551,49 @@ let consume () = B 1
       // Tracked, but with NO consumer edge: see
       // `computation-expression builder members have no consumer edge` below,
       // which pins both the absence and the compensating coverage.
+      { Name = "overloaded member"
+        Symbol = "M.Thing.Do"
+        Kind = Function
+        Consumer = consumer
+        Note = "The edit is in the FIRST overload: both share one name, and a store keeps one occurrence of it."
+        Edit = ("x + 1", "x + 2")
+        Source =
+          """
+module M
+type Thing() =
+    member _.Do(x: int) = x + 1
+    member _.Do(x: string) = x.Length
+let consume () = Thing().Do 1
+"""   }
+
+      { Name = "overloaded member, last overload"
+        Symbol = "M.Thing.Do"
+        Kind = Function
+        Consumer = consumer
+        Note = ""
+        Edit = ("x.Length", "x.Length + 1")
+        Source =
+          """
+module M
+type Thing() =
+    member _.Do(x: int) = x + 1
+    member _.Do(x: string) = x.Length
+let consume () = Thing().Do 1
+"""   }
+
+      { Name = "tuple pattern let"
+        Symbol = "M.first"
+        Kind = Value
+        Consumer = consumer
+        Note = ""
+        Edit = ("(1, 2)", "(1, 3)")
+        Source =
+          """
+module M
+let first, second = (1, 2)
+let consume () = first
+"""   }
+
       { Name = "computation-expression Bind"
         Symbol = "M.MyBuilder.Bind"
         Kind = Function
@@ -709,6 +752,9 @@ let private changesBetween (stored: AnalysisResult) (current: AnalysisResult) =
 [<InlineData "property getter multiline body">]
 [<InlineData "auto property multiline initializer">]
 [<InlineData "DU case">]
+[<InlineData "overloaded member">]
+[<InlineData "overloaded member, last overload">]
+[<InlineData "tuple pattern let">]
 [<InlineData "computation-expression Bind">]
 [<InlineData "computation-expression Return">]
 let ``binding form is indexed under its exact qualified name`` (formName: string) =
@@ -780,6 +826,9 @@ let ``every form in the table has an audit case`` () =
               "property getter multiline body"
               "auto property multiline initializer"
               "DU case"
+              "overloaded member"
+              "overloaded member, last overload"
+              "tuple pattern let"
               "computation-expression Bind"
               "computation-expression Return" ]
 

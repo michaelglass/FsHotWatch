@@ -101,9 +101,14 @@ let private beforeAndAfter
 let private errorsOf (checks: Map<string, Checked>) =
     checks |> Map.toList |> List.collect (fun (_, c) -> c.Errors)
 
-/// The targets the unchanged file's uses name from `from`.
+/// The targets the unchanged file's uses name from `from`, leaving out the module scope every
+/// definition depends on: no text names it.
 let private targetsFrom (from: string) (uses: Set<SymbolUse>) =
-    uses |> Set.filter (fun u -> u.From = from) |> Set.map _.To
+    uses
+    |> Set.filter (fun u ->
+        u.From = from
+        && not (u.To.StartsWith(SyntheticScopePrefix, System.StringComparison.Ordinal)))
+    |> Set.map _.To
 
 [<Literal>]
 let private Consumer = "Consumer.fs"

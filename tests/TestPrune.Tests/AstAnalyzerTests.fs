@@ -2221,11 +2221,16 @@ module ``Generic type parameter edges`` =
     [<Fact>]
     let ``recreated uses of one declared symbol share generic traversal work`` () =
         let sourceWithUses count =
-            let calls = [ 1..count ] |> List.map (fun _ -> "consume []") |> String.concat "\n"
+            let calls =
+                [ 1..count ] |> List.map (fun _ -> "consume wrapped") |> String.concat "\n"
 
+            // Named types throughout: `list` and `unit` are abbreviations with no qualified
+            // name, and a traversal that cannot name a type is never cached.
             "module RepeatedDeclaredSymbol\n"
             + "type Leaf = { Value: int }\n"
-            + "let consume (_: list<list<list<Leaf>>>) = ()\n"
+            + "type Wrap<'T> = { Item: 'T }\n"
+            + "let consume (wrap: Wrap<Wrap<Leaf>>) = wrap\n"
+            + "let wrapped: Wrap<Wrap<Leaf>> = { Item = { Item = { Value = 1 } } }\n"
             + calls
 
         let relevantEdges result =
@@ -2236,6 +2241,12 @@ module ``Generic type parameter edges`` =
                 && edge.Kind = UsesType)
 
         let single = sourceWithUses 1 |> analyze |> relevantEdges
+
+        let visits count =
+            sourceWithUses count |> analyzeWithPolicy 32768 true |> snd
+
+        let perCount = [ 1; 2; 50; 2500 ] |> List.map visits
+        test <@ perCount = List.replicate 4 perCount.Head @>
 
         let repeated =
             match sourceWithUses 2500 |> analyzeWithPolicy 100 true |> fst with

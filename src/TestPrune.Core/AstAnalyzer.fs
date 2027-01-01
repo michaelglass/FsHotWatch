@@ -137,6 +137,14 @@ let InlineAttributeName = "TestPrune.Inline"
 [<Literal>]
 let SyntheticCollectionPrefix = "TestPrune.__Collection__."
 
+/// Prefix for the synthetic symbol that stands for a module's LOOSE text: what no binding,
+/// member, case or type header hashes (`open` declarations, module-level `do` and bare
+/// expressions, a `let` that binds no name, module abbreviations and the module's
+/// attributes). The full name is `<prefix><module>@<file name>`: a namespace is declared by
+/// many files, and one file's `open` says nothing about another's. See `moduleScopes`.
+[<Literal>]
+let SyntheticScopePrefix = "TestPrune.__Scope__."
+
 /// Prefix for the synthetic join node used when a test and a production symbol contain
 /// the same prose-shaped string literal (see `SharedLiterals`).
 [<Literal>]
@@ -168,6 +176,11 @@ type DependencyKind =
     /// file's static initializer, which evaluates every other such value of the file: it
     /// depends on them without naming them (`staticInitEdges`).
     | StaticInit
+
+/// Whether the symbol is a module's scope (`SyntheticScopePrefix`): it holds no lines and no
+/// declaration, so a reader placing text or compiled code by line must leave it out.
+let isModuleScope (symbol: SymbolInfo) =
+    symbol.FullName.StartsWith(SyntheticScopePrefix, StringComparison.Ordinal)
 
 /// A directed dependency from one symbol to another, with its kind.
 type Dependency =
@@ -1153,6 +1166,36 @@ let private extractBindingName (pat: SynPat) : string option =
     | SynPat.Named(ident = SynIdent(id, _)) -> Some id.idText
     | _ -> None // INT-WILDCARD-001:ok — SynPat has many cases; we only extract names from LongIdent/Named
 
+/// Every name a pattern binds, in source order: `a` and `b` of `a, { X = b }`.
+let rec private patternNames (pat: SynPat) : string list =
+    match pat with
+    | SynPat.Named(ident = SynIdent(id, _)) -> [ id.idText ]
+    | SynPat.Paren(pat = inner)
+    | SynPat.Typed(pat = inner)
+    | SynPat.Attrib(pat = inner) -> patternNames inner
+    | SynPat.Tuple(elementPats = pats)
+    | SynPat.ArrayOrList(elementPats = pats)
+    | SynPat.Ands(pats = pats) -> List.collect patternNames pats
+    | SynPat.As(lhsPat = left; rhsPat = right)
+    | SynPat.Or(lhsPat = left; rhsPat = right)
+    | SynPat.ListCons(lhsPat = left; rhsPat = right) -> patternNames left @ patternNames right
+    | SynPat.Record(fieldPats = fields) ->
+        fields
+        |> List.collect (fun (NamePatPairField(pat = inner)) -> patternNames inner)
+    | SynPat.LongIdent(argPats = SynArgPats.Pats pats) -> List.collect patternNames pats
+    | SynPat.LongIdent(argPats = SynArgPats.NamePatPairs(pats = fields)) ->
+        fields
+        |> List.collect (fun (NamePatPairField(pat = inner)) -> patternNames inner)
+    | _ -> [] // INT-WILDCARD-001:ok — constants, wildcards, null and type tests bind nothing
+
+/// The names a module-level `let` binds: its one name, or each name of its pattern
+/// (`let a, b = f ()`, `let (Some x) = f ()`). Without the parentheses, `let Some x = …`
+/// defines a function named `Some`.
+let private moduleBindingNames (pat: SynPat) : string list =
+    match extractBindingName pat with
+    | Some name -> [ name ]
+    | None -> patternNames pat
+
 /// Walk all module declarations in an impl file, recursing into nested modules.
 let private walkImplDecls (tree: ParsedInput) (visitDecl: SynModuleDecl -> unit) =
     let rec walk (decl: SynModuleDecl) =
@@ -1179,29 +1222,30 @@ let private exceptionName (SynExceptionDefn(exnRepr = SynExceptionDefnRepr(caseN
 /// The attributes written on an exception declaration (`[<Serializable>] exception …`).
 let private exceptionAttributes (SynExceptionDefn(exnRepr = SynExceptionDefnRepr(attributes = attributes))) = attributes
 
-/// Extract a binding's name and compute its full range (from attributes through body end).
+/// A binding's full range, from its attributes through the end of its body.
+let private bindingFullRange (SynBinding(attributes = attributes; expr = bodyExpr; range = bindingRange)) : range =
+    // The binding's `range` only covers the pattern (e.g. `let main args =`).
+    // We need a range that spans from the binding start to the end of the body
+    // so that nested local `let` bindings are contained within their parent.
+    // Also include preceding attributes so that attribute changes affect the hash.
+    let rangeStart =
+        match attributes with
+        | first :: _ -> first.Range.Start
+        | [] -> bindingRange.Start
+
+    Range.mkRange bindingRange.FileName rangeStart bodyExpr.Range.End
+
+/// Add a binding's full range under each name it binds.
 /// Shared by module-level and type member range collection.
 let private addBindingRange
-    (extractName: SynPat -> string option)
+    (extractNames: SynPat -> string list)
     (results: ResizeArray<string * range>)
     (binding: SynBinding)
     =
-    match binding with
-    | SynBinding(attributes = attributes; headPat = headPat; expr = bodyExpr; range = bindingRange) ->
-        match extractName headPat with
-        | Some n ->
-            // The binding's `range` only covers the pattern (e.g. `let main args =`).
-            // We need a range that spans from the binding start to the end of the body
-            // so that nested local `let` bindings are contained within their parent.
-            // Also include preceding attributes so that attribute changes affect the hash.
-            let rangeStart =
-                match attributes with
-                | first :: _ -> first.Range.Start
-                | [] -> bindingRange.Start
+    let (SynBinding(headPat = headPat)) = binding
 
-            let fullRange = Range.mkRange bindingRange.FileName rangeStart bodyExpr.Range.End
-            results.Add(n, fullRange)
-        | None -> ()
+    for name in extractNames headPat do
+        results.Add(name, bindingFullRange binding)
 
 /// Extract the member method name from a SynPat head pattern.
 /// Member patterns include the self identifier (e.g. `_.methodName` or `this.methodName`),
@@ -1274,7 +1318,7 @@ let private visitModuleBindingRanges (results: ResizeArray<string * range>) (dec
     match decl with
     | SynModuleDecl.Let(bindings = bindings) ->
         for binding in bindings do
-            addBindingRange extractBindingName results binding
+            addBindingRange moduleBindingNames results binding
     | _ -> ()
 
 let collectModuleBindingRanges (tree: ParsedInput) : (string * range) list =
@@ -1288,7 +1332,8 @@ let collectModuleBindingRanges (tree: ParsedInput) : (string * range) list =
 let private visitTypeMemberRanges (results: ResizeArray<string * range>) (decl: SynModuleDecl) =
     let rec walkMember (memberDefn: SynMemberDefn) =
         match memberDefn with
-        | SynMemberDefn.Member(memberDefn = binding) -> addBindingRange extractMemberName results binding
+        | SynMemberDefn.Member(memberDefn = binding) ->
+            addBindingRange (extractMemberName >> Option.toList) results binding
 
         // `interface I with member _.Do x = ...` nests its members in their own
         // list rather than as `Member`s. Without this recursion `Do` gets no
@@ -1358,6 +1403,131 @@ let collectTypeDefnRanges (tree: ParsedInput) : (string * range) list =
     let results = ResizeArray()
     walkImplDecls tree (visitTypeDefnRanges results)
     results |> Seq.toList
+
+/// One module's (or namespace fragment's) loose text: see `SyntheticScopePrefix`.
+type private ModuleScope =
+    {
+        /// The module's dotted name, as written.
+        Name: string
+        /// The whole declaration, its attributes included.
+        Range: range
+        /// The module around it, None for a top-level module or namespace.
+        Parent: string option
+        /// What nothing else hashes, in source order.
+        Loose: range list
+        /// Whether the file's static initializer runs any of `Loose`.
+        RunsAtInit: bool
+        IsRecursive: bool
+    }
+
+/// A piece of text one declaration leaves to its module's scope.
+[<RequireQualifiedAccess>]
+type private LooseText =
+    | Declared of range
+    | RunsAtInit of range
+
+/// What a declaration leaves to its module's scope. Every case is named, so the compiler
+/// reports a new declaration form until someone decides who hashes it.
+let private looseTextOf (decl: SynModuleDecl) : LooseText list =
+    match decl with
+    | SynModuleDecl.Open(range = r)
+    | SynModuleDecl.ModuleAbbrev(range = r)
+    | SynModuleDecl.Attributes(range = r)
+    | SynModuleDecl.HashDirective(range = r)
+    | SynModuleDecl.NamespaceFragment(SynModuleOrNamespace(range = r)) -> [ LooseText.Declared r ]
+    | SynModuleDecl.Expr(range = r) -> [ LooseText.RunsAtInit r ]
+    | SynModuleDecl.Let(bindings = bindings) ->
+        bindings
+        |> List.filter (fun (SynBinding(headPat = headPat)) -> List.isEmpty (moduleBindingNames headPat))
+        |> List.map (bindingFullRange >> LooseText.RunsAtInit)
+    // Hashed by their own symbols, or walked as a scope of their own.
+    | SynModuleDecl.Types _
+    | SynModuleDecl.Exception _
+    | SynModuleDecl.NestedModule _ -> []
+
+/// `looseTextOf` for a signature file.
+let private looseTextOfSignature (decl: SynModuleSigDecl) : LooseText list =
+    match decl with
+    | SynModuleSigDecl.Open(range = r)
+    | SynModuleSigDecl.ModuleAbbrev(range = r)
+    | SynModuleSigDecl.HashDirective(range = r)
+    | SynModuleSigDecl.NamespaceFragment(SynModuleOrNamespaceSig(range = r)) -> [ LooseText.Declared r ]
+    | SynModuleSigDecl.Val _
+    | SynModuleSigDecl.Types _
+    | SynModuleSigDecl.Exception _
+    | SynModuleSigDecl.NestedModule _ -> []
+
+let private dottedName (ids: LongIdent) =
+    match ids with
+    | [] -> GlobalNamespaceQualifier
+    | _ -> ids |> List.map _.idText |> String.concat "."
+
+/// Every module and namespace fragment of a file, outermost first, with its loose text. A
+/// module with none is listed too: an `open` added to it later must be a change to a
+/// symbol its members already depend on.
+let private moduleScopes (tree: ParsedInput) : ModuleScope list =
+    let scope name parent isRecursive (attributes: SynAttributes) moduleRange (loose: LooseText list) =
+        { Name = name
+          Range = rangeWithAttributes attributes moduleRange
+          Parent = parent
+          Loose =
+            (attributes |> List.map _.Range)
+            @ (loose
+               |> List.map (function
+                   | LooseText.Declared r
+                   | LooseText.RunsAtInit r -> r))
+          RunsAtInit = loose |> List.exists _.IsRunsAtInit
+          IsRecursive = isRecursive }
+
+    let rec nested parent (decls: SynModuleDecl list) =
+        decls
+        |> List.collect (function
+            | SynModuleDecl.NestedModule(
+                moduleInfo = SynComponentInfo(attributes = attributes) as info
+                isRecursive = isRecursive
+                decls = decls
+                range = r) ->
+                let name = $"%s{parent}.%s{dottedName info.LongIdent}"
+
+                scope name (Some parent) isRecursive attributes r (List.collect looseTextOf decls)
+                :: nested name decls
+            | _ -> []) // INT-WILDCARD-001:ok — `looseTextOf` decides every other form
+
+    let rec nestedSignatures parent (decls: SynModuleSigDecl list) =
+        decls
+        |> List.collect (function
+            | SynModuleSigDecl.NestedModule(
+                moduleInfo = SynComponentInfo(attributes = attributes) as info
+                isRecursive = isRecursive
+                moduleDecls = decls
+                range = r) ->
+                let name = $"%s{parent}.%s{dottedName info.LongIdent}"
+
+                scope name (Some parent) isRecursive attributes r (List.collect looseTextOfSignature decls)
+                :: nestedSignatures name decls
+            | _ -> []) // INT-WILDCARD-001:ok — `looseTextOfSignature` decides every other form
+
+    match tree with
+    | ParsedInput.ImplFile(ParsedImplFileInput(contents = modules)) ->
+        modules
+        |> List.collect
+            (fun
+                (SynModuleOrNamespace(
+                    longId = ids; isRecursive = isRecursive; decls = decls; attribs = attributes; range = r)) ->
+                let name = dottedName ids
+
+                scope name None isRecursive attributes r (List.collect looseTextOf decls)
+                :: nested name decls)
+    | ParsedInput.SigFile(ParsedSigFileInput(contents = modules)) ->
+        modules
+        |> List.collect
+            (fun
+                (SynModuleOrNamespaceSig(
+                    longId = ids; isRecursive = isRecursive; decls = decls; attribs = attributes; range = r)) ->
+                let name = dottedName ids
+
+                scope name None isRecursive attributes r (List.collect looseTextOfSignature decls)
+                :: nestedSignatures name decls)
 
 /// A span of a type definition that one of the type's own symbols hashes: a union case
 /// or a member. `Name` is the short name that symbol is looked up by.
@@ -2077,6 +2247,7 @@ type private SyntaxIndex =
         /// `visitPropertyRanges` for why they are not enclosing ranges.
         PropertyRangeMap: Map<string, range list>
         TypeShapes: TypeDefnShape list
+        ModuleScopes: ModuleScope list
         SourceIndex: SourceIndex
         UnionCaseRangeMap: Map<string, range list>
     }
@@ -2118,6 +2289,7 @@ let private indexSyntax (tree: ParsedInput) (source: string) : SyntaxIndex =
       TypeDefnRangeMap = groupRangesByName typeDefnRanges
       PropertyRangeMap = groupRangesByName (List.ofSeq properties)
       TypeShapes = typeShapes
+      ModuleScopes = moduleScopes tree
       SourceIndex = SourceIndex source
       UnionCaseRangeMap =
         typeShapes
@@ -2204,6 +2376,111 @@ let private enclosingResolver
             | ValueNone -> None
 
     findEnclosing
+
+/// A file's module scopes as symbols (`SyntheticScopePrefix`).
+type private ScopeSymbols =
+    {
+        Symbols: SymbolInfo list
+        /// The scope of the innermost module holding a range.
+        Enclosing: range -> SymbolInfo option
+        /// The scopes whose loose text the file's static initializer runs.
+        RunAtInit: string list
+        /// Each nested module's scope depends on the one around it: an outer `open` reaches in.
+        Edges: Dependency list
+    }
+
+let private scopeSymbols (syntax: SyntaxIndex) (sourceFileName: string) : ScopeSymbols =
+    let symbolName (moduleName: string) =
+        $"%s{SyntheticScopePrefix}%s{moduleName}@%s{System.IO.Path.GetFileName sourceFileName}"
+
+    let scopes =
+        syntax.ModuleScopes
+        |> List.map (fun scope ->
+            let loose = scope.Loose |> List.map syntax.SourceIndex.Text
+
+            let text =
+                (if scope.IsRecursive then "rec" :: loose else loose) |> String.concat "\n"
+
+            // No lines of its own: the lines its text sits on belong to no one definition,
+            // and a line range would claim the definitions between them.
+            scope,
+            { FullName = symbolName scope.Name
+              Kind = Module
+              Location = InSource(sourceFileName, 0, 0, hashText text) })
+
+    let enclosing (r: range) =
+        let holds (scope: ModuleScope, _) =
+            scope.Range.StartLine <= r.StartLine && r.EndLine <= scope.Range.EndLine
+
+        // Outermost first, so the last one that holds the range is the innermost.
+        scopes
+        |> List.tryFindBack holds
+        |> Option.orElse (List.tryHead scopes)
+        |> Option.map snd
+
+    { Symbols = scopes |> List.map snd
+      Enclosing = enclosing
+      RunAtInit =
+        scopes
+        |> List.filter (fun (scope, _) -> scope.RunsAtInit)
+        |> List.map (fun (_, si) -> si.FullName)
+      Edges =
+        scopes
+        |> List.choose (fun (scope, si) ->
+            scope.Parent
+            |> Option.map (fun parent -> coreEdge References si.FullName (symbolName parent))) }
+
+/// Each tracked definition depends on its module's scope: an `open` decides what its names
+/// mean, and a `do` runs before the module's values are read. A module itself does not: a
+/// file that opens it would then depend on everything IT opens.
+let private scopeEdges
+    (scopes: ScopeSymbols)
+    (symbols: SymbolInfo list)
+    (definitions: (SymbolInfo * FSharpSymbolUse) list)
+    : Dependency list =
+    let tracked = symbols |> List.map _.FullName |> Set.ofList
+
+    definitions
+    |> List.filter (fun (si, _) -> si.Kind <> Module && tracked.Contains si.FullName)
+    |> List.choose (fun (si, u) ->
+        scopes.Enclosing u.Range
+        |> Option.map (fun scope -> coreEdge References si.FullName scope.FullName))
+    |> List.distinct
+
+/// The names one pattern `let` binds share its body, and a use inside it is an edge from the
+/// first of them (`enclosingResolver`). The others depend on that one.
+let private patternSiblingEdges
+    (syntax: SyntaxIndex)
+    (symbols: SymbolInfo list)
+    (definitions: (SymbolInfo * FSharpSymbolUse) list)
+    : Dependency list =
+    let tracked = symbols |> List.map _.FullName |> Set.ofList
+
+    let patterns =
+        syntax.MemberBindingRanges
+        |> List.groupBy snd
+        |> List.filter (fun (_, names) -> List.length names > 1)
+        |> List.map (fun (r, names) -> r, names |> List.map fst |> Set.ofList)
+
+    if List.isEmpty patterns then
+        []
+    else
+        let values =
+            definitions
+            |> List.filter (fun (si, _) -> (si.Kind = Value || si.Kind = Function) && tracked.Contains si.FullName)
+
+        patterns
+        |> List.collect (fun (r, names) ->
+            values
+            |> List.filter (fun (si, u) ->
+                Range.rangeContainsRange r u.Range
+                && names.Contains(canonicalShortName si.FullName))
+            |> List.sortBy (fun (_, u) -> u.Range.StartLine, u.Range.StartColumn)
+            |> List.map (fun (si, _) -> si.FullName)
+            |> List.distinct
+            |> function
+                | [] -> []
+                | first :: others -> others |> List.map (fun other -> coreEdge References other first))
 
 /// The edges a file's symbol uses contribute, each from the tracked definition enclosing
 /// the use. Also what FCS classified each edge target as (the extern pass needs it as
@@ -2319,7 +2596,12 @@ let private isStaticallyInitialized (symbol: FSharpSymbol) =
 /// The edges are a ring, not a product: the members point at each other in declaration
 /// order and the last points back at the first, so each reaches all the others with
 /// `members` edges instead of `members²`.
+///
+/// A module-level `do` runs in the same initializer, so the ring also leads to each scope
+/// holding one (`runAtInit`). It does not lead back: calling a function of that module runs
+/// no initializer.
 let private staticInitEdges
+    (runAtInit: string list)
     (typeShapes: TypeDefnShape list)
     (definitions: (SymbolInfo * FSharpSymbolUse) list)
     (symbols: SymbolInfo list)
@@ -2345,12 +2627,19 @@ let private staticInitEdges
         |> List.map (fun (si, _) -> si.FullName)
         |> List.distinct
 
-    match values with
-    | []
-    | [ _ ] -> []
-    | first :: _ ->
-        List.pairwise (values @ [ first ])
-        |> List.map (fun (from, target) -> coreEdge StaticInit from target)
+    let ring =
+        match values with
+        | []
+        | [ _ ] -> []
+        | first :: _ -> List.pairwise (values @ [ first ])
+
+    let effects =
+        values
+        |> List.truncate 1
+        |> List.collect (fun first -> runAtInit |> List.map (fun scope -> first, scope))
+
+    ring @ effects
+    |> List.map (fun (from, target) -> coreEdge StaticInit from target)
 
 /// What the entity definitions of a file declare before any member is read: each
 /// collection definition (name -> synthetic name, fixture), each test class's collection
@@ -2836,6 +3125,29 @@ let private trackedDefinitions
                 | _ -> si, u
             | _ -> si, u)
 
+    // Overloads share one name, and every store and `SymbolDiff` keep one occurrence of a
+    // name per file. Each occurrence therefore carries the hash of ALL of them, so an edit
+    // to any one overload changes the hash that is kept, whichever that is. Sorted:
+    // the order of the overloads means nothing.
+    let sharedHashes =
+        definitions
+        |> List.map fst
+        |> List.filter (fun si -> not si.IsExtern && isTrackedSymbol si)
+        |> List.groupBy _.FullName
+        |> List.choose (fun (name, occurrences) ->
+            match occurrences |> List.map _.ContentHash |> List.distinct |> List.sort with
+            | []
+            | [ _ ] -> None
+            | hashes -> Some(name, hashText (String.concat "\n" hashes)))
+        |> Map.ofList
+
+    let definitions =
+        definitions
+        |> List.map (fun (si, u) ->
+            match sharedHashes |> Map.tryFind si.FullName with
+            | Some hash -> SymbolInfo.withContentHash hash si, u
+            | None -> si, u)
+
     let symbols =
         definitions
         |> List.choose (fun (symbolInfo, _) -> if isTrackedSymbol symbolInfo then Some symbolInfo else None)
@@ -2897,7 +3209,12 @@ let private extractResults
 
             trace "symbols"
 
-            let findEnclosing = enclosingResolver syntax definitions
+            let scopes = scopeSymbols syntax sourceFileName
+
+            // A use outside every definition belongs to its module's scope, so its edge is kept.
+            let findEnclosing =
+                let inDefinition = enclosingResolver syntax definitions
+                fun r -> inDefinition r |> Option.orElseWith (fun () -> scopes.Enclosing r)
 
             let dependencies, classifiedTargetKinds, droppedEdgeCount =
                 useEdges allUses findEnclosing genericEdgesForSymbol
@@ -2970,7 +3287,7 @@ let private extractResults
                 collectionSynthesis sourceFileName collectionDefinitions
 
             let literalSynthSymbols, literalSynthEdges =
-                sharedLiteralBridges parseResults.ParseTree findEnclosing symbols testMethods
+                sharedLiteralBridges parseResults.ParseTree findEnclosing (symbols @ scopes.Symbols) testMethods
 
             trace "shared-literals"
 
@@ -2983,10 +3300,19 @@ let private extractResults
                 @ collectionSynthEdges
                 @ literalSynthEdges
                 @ inherited.Edges
-                @ staticInitEdges syntax.TypeShapes definitions symbols
+                @ staticInitEdges scopes.RunAtInit syntax.TypeShapes definitions symbols
+                @ patternSiblingEdges syntax symbols definitions
+                @ scopeEdges scopes symbols definitions
+                @ scopes.Edges
+
+            let filteredDefinitionCount = definitions.Length - symbols.Length
 
             let symbols =
-                symbols @ collectionSynthSymbols @ literalSynthSymbols @ inherited.Symbols
+                symbols
+                @ scopes.Symbols
+                @ collectionSynthSymbols
+                @ literalSynthSymbols
+                @ inherited.Symbols
 
             let externSymbols = externPlaceholders symbols dependencies classifiedTargetKinds
 
@@ -3015,8 +3341,7 @@ let private extractResults
 
             trace "local-definitions"
 
-            let filteredSymbolCount =
-                localDefinitionCount + (definitions.Length - symbols.Length)
+            let filteredSymbolCount = localDefinitionCount + filteredDefinitionCount
 
             let result =
                 { Symbols = allSymbols

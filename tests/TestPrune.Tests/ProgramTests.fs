@@ -2078,7 +2078,7 @@ module ``runIndexWith`` =
             Directory.Delete(tmpDir, true)
 
     [<Fact>]
-    let ``prints warning when dropped edges occur`` () =
+    let ``a use in a module-level do is indexed, with no dropped-edge warning`` () =
         let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
         let srcDir = Path.Combine(tmpDir, "src", "Lib")
         Directory.CreateDirectory(srcDir) |> ignore
@@ -2092,8 +2092,7 @@ module ``runIndexWith`` =
 </Project>"""
         )
 
-        // Module-level "do" expression references x but isn't inside a let binding,
-        // so findEnclosing returns None and the edge is dropped.
+        // The `do` reads x outside every definition: its edge belongs to the module's scope.
         File.WriteAllText(Path.Combine(srcDir, "Lib.fs"), "module Lib\nlet x = 1\ndo printfn \"%d\" x\n")
 
         let sw = new StringWriter()
@@ -2106,7 +2105,15 @@ module ``runIndexWith`` =
 
             test <@ exitCode = 0 @>
             let errOutput = sw.ToString()
-            test <@ errOutput.Contains("dropped") @>
+            test <@ not (errOutput.Contains "dropped") @>
+
+            let db = Database.create (Path.Combine(tmpDir, ".test-prune.db"))
+
+            test
+                <@
+                    db.GetDependenciesFromFile "src/Lib/Lib.fs"
+                    |> List.exists (fun d -> d.FromSymbol = SyntheticScopePrefix + "Lib@Lib.fs" && d.ToSymbol = "Lib.x")
+                @>
         finally
             Console.SetError(oldErr)
             Directory.Delete(tmpDir, true)
