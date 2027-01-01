@@ -2,16 +2,23 @@
 
 ## Unreleased
 
-- feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
-  (FSHW-225).
-- feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
-  available model, as soon as the model is discovered (FSHW-229).
 - fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in
   heavy-run's queue, no longer counts that time toward the wedge bound. The daemon stopped itself over the test run after
   65 minutes. Its status says `waiting for build, which is waiting for admission since …`, and `awaitingAdmission` in the
   status reply names the plugin in `behind`. A run silent for the bound after the admission is still stopped (FSHW-238).
 - feat!: `PluginHost.AdmissionWait` and `PhaseStamp.AwaitingAdmission` say whose admission is awaited (`AwaitedRun`), and
   `SharedRunScheduler.ClaimOrQueue` takes the claiming plugin's name (FSHW-238).
+
+## 0.10.0-alpha.142 - 2027-01-01
+
+- feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file
+  (FSHW-225).
+- feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
+  available model, as soon as the model is discovered (FSHW-229).
+- fix: a scan is cancelled after `FSHW_VERDICT_DEADLINE_SEC` (60 minutes) without a file checked, no longer that long
+  after it began. A cold scan of over an hour was cancelled while it was still checking, and started again (FSHW-228).
+- feat: `DaemonOptions.ScheduleDeadline` and `PluginHost`'s `scheduleDeadline`, which arm the deadlines of scans and
+  change batches (FSHW-228).
 
 ## 0.10.0-alpha.141 - 2026-12-29
 

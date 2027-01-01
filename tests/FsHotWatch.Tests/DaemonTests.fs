@@ -3837,7 +3837,13 @@ type private PublicationFixture =
         Seals: System.Collections.Concurrent.ConcurrentQueue<BatchChecked>
     }
 
-let private withPublicationFixture (name: string) (body: PublicationFixture -> unit) =
+/// `later` are the project's files after `Late.fs`, each reading `Early.value`.
+let private withPublicationFixtureOf
+    (daemonOptions: Daemon.DaemonOptions)
+    (later: string list)
+    (name: string)
+    (body: PublicationFixture -> unit)
+    =
     withTempDir name (fun root ->
         let directory = Path.Combine(root, "src")
         Directory.CreateDirectory directory |> ignore
@@ -3847,6 +3853,15 @@ let private withPublicationFixture (name: string) (body: PublicationFixture -> u
         File.WriteAllText(project, "<Project Sdk=\"Microsoft.NET.Sdk\" />")
         File.WriteAllText(early, "module Early\nlet value = 1\n")
         File.WriteAllText(late, "module Late\nlet other = Early.value + 1\n")
+
+        let laterFiles =
+            later
+            |> List.map (fun moduleName ->
+                let file = Path.Combine(directory, $"%s{moduleName}.fs")
+                File.WriteAllText(file, $"module %s{moduleName}\nlet other = Early.value + 1\n")
+                file)
+
+        let sources = early :: late :: laterFiles
         let assets = FsHotWatch.DepsFreshness.assetsPath project
         Directory.CreateDirectory(Path.GetDirectoryName assets) |> ignore
         File.WriteAllText(assets, "{}")
@@ -3865,13 +3880,13 @@ let private withPublicationFixture (name: string) (body: PublicationFixture -> u
         let options =
             { options with
                 ProjectFileName = project
-                SourceFiles = [| early; late |] }
+                SourceFiles = Array.ofList sources }
 
         // One outcome, repeated: every rediscovery succeeds and installs a new generation.
         let loader =
             SequencedWorkspaceLoader(
                 [ [ { minimalLoadedProject project with
-                        SourceFiles = [ early; late ] } ] ]
+                        SourceFiles = sources } ] ]
             )
 
         loader.Resume(0)
@@ -3889,7 +3904,7 @@ let private withPublicationFixture (name: string) (body: PublicationFixture -> u
             Daemon.createWithWorkspaceLoaderAndWatcher
                 checker
                 root
-                { watchingDaemonOptions with
+                { daemonOptions with
                     LiveResultBound = 1 }
                 loader
                 (fun _ -> [ options ])
@@ -3928,6 +3943,9 @@ let private withPublicationFixture (name: string) (body: PublicationFixture -> u
                   Seals = seals }
         finally
             waitUntil (fun () -> not daemon.Host.WorkSnapshot.IsBusy) 15000)
+
+let private withPublicationFixture =
+    withPublicationFixtureOf watchingDaemonOptions []
 
 /// The files of the results published about `generation`.
 let private filesPublishedAbout generation (fixture: PublicationFixture) =
@@ -3971,6 +3989,40 @@ let ``each file a scan checks counts as progress`` () =
 
         test <@ lastPublication.Value > DateTime.MinValue @>
         test <@ daemon.Host.LastProgressAt() >= lastPublication.Value @>)
+
+/// Scan nine files one at a time, `betweenFiles` passing on the scan's deadline as each is checked.
+let private scanNineFilesSlowly (name: string) (betweenFiles: TimeSpan) (verify: PublicationFixture -> unit) =
+    let timers = FakeClock.ManualTimers()
+
+    let options =
+        { watchingDaemonOptions with
+            // Two checks at once could each pass the time before either counts as progress.
+            MaxConcurrentChecks = FsHotWatch.WorkScheduler.CheckConcurrency.tryCreate 1 |> Option.get
+            ScheduleDeadline = timers.Schedule }
+
+    withPublicationFixtureOf options [ for n in 3..9 -> $"Later%d{n}" ] name (fun fixture ->
+        fixture.Daemon.HoldScanPublications(fun _ -> timers.Advance betweenFiles)
+        verify fixture)
+
+// FSHW-228: a cold scan was cancelled 60 minutes after it began, while it was still checking files.
+[<Fact(Timeout = 90000)>]
+let ``a scan that checks a file every 10 minutes for 90 minutes checks every file`` () =
+    scanNineFilesSlowly "daemon-scan-slow" (TimeSpan.FromMinutes 10.0) (fun fixture ->
+        fixture.Daemon.ScanAll() |> Async.RunSynchronously
+        waitUntil (fun () -> not fixture.Daemon.Host.WorkSnapshot.IsBusy) 30000
+
+        let checkedFiles = fixture.Results |> Seq.map _.File |> Set.ofSeq
+        test <@ checkedFiles.Count = 9 @>
+        Assert.Empty fixture.Daemon.Host.WorkSnapshot.OperationFaults)
+
+[<Fact(Timeout = 90000)>]
+let ``a scan that checks no file for the length of its deadline is cancelled`` () =
+    scanNineFilesSlowly "daemon-scan-stuck" (TimeSpan.FromMinutes 60.0) (fun fixture ->
+        let failure =
+            Assert.ThrowsAny<Exception>(fun () -> fixture.Daemon.ScanAll() |> Async.RunSynchronously)
+
+        let gaveUp = Assert.IsType<TimeoutException>(failure.GetBaseException())
+        test <@ gaveUp.Message.Contains "scan exceeded its 01:00:00 work deadline" @>)
 
 [<Fact(Timeout = 90000)>]
 let ``a scan whose model is replaced at every publication fails by name at the attempt limit`` () =

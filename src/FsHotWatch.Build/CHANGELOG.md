@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.67 - 2027-01-01
+
 - fix: a compile error's ledger entry holds in `detail` the line the build printed, which names the source file. The
   entry is filed under `<build>`, so nothing named it before (FSHW-225).
 

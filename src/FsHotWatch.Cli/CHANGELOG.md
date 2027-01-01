@@ -2,13 +2,16 @@
 
 ## Unreleased
 
+- fix: `fshw status` and a check's progress lines say when a test run waits for a build that is itself waiting in
+  heavy-run's queue, and the daemon no longer stops itself over that wait (FSHW-238).
+
+## 0.14.0-alpha.179 - 2027-01-01
+
 - fix: a `test-rerun` whose build does not compile lists the errors, with file, line and message, and asks the daemon for
   no tests, so no `beforeRun` hook runs over the old output and blames it. It also waits for a build that an edit
   started in a daemon already running, and has the daemon read the disk again before it repeats an error from an
   earlier build. An in-process rerun lists the same errors, where it gave the last five lines of
   the build's output. Past 20 errors the list is cut and names the file that holds them all (FSHW-225).
-- fix: `fshw status` and a check's progress lines say when a test run waits for a build that is itself waiting in
-  heavy-run's queue, and the daemon no longer stops itself over that wait (FSHW-238).
 
 ## 0.14.0-alpha.178 - 2026-12-29
 

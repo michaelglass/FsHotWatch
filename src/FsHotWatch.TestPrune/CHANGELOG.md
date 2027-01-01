@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0-alpha.140 - 2027-01-01
+
 - fix: the additive-model shadow compares the whole project model, not the projects checked so far (FSHW-229). At a cold
   start it named every project not yet checked as removed, so it never judged a change that adds a source file. It now
   judges once the index is sealed at the tree: as the run completes, or at the next seal when the scan outlasts the run,

@@ -147,7 +147,10 @@ type PluginHost
         ?liveResultBound: int,
         // The awake clock as a `DateTime` that host activity and each Running plugin's age are
         // measured on. `HostClock.awakeUtc` when absent; a test passes a hand-moved one.
-        ?awakeNow: unit -> System.DateTime
+        ?awakeNow: unit -> System.DateTime,
+        // Arms the deadline of each scan and change batch: calls the function once the time has
+        // passed, unless disposed first. The thread pool's timer when absent.
+        ?scheduleDeadline: System.TimeSpan -> (unit -> unit) -> System.IDisposable
     ) =
     // Every task-cache lookup that missed, by plugin and reason (AUTOMATION-1607). The
     // plugins see the same cache; this only counts its misses.
@@ -218,7 +221,11 @@ type PluginHost
     // The one publication of owned work: every registered plugin's owner row, plus the
     // host's own operations (dispatch fan-out, preprocessor passes). Busy, progress and
     // fault answers are read from one pinned snapshot of it.
-    let workStore = PluginWorkOwner.Store()
+    let workStore =
+        PluginWorkOwner.Store(
+            { AsyncRuntime.pool with
+                Schedule = defaultArg scheduleDeadline AsyncRuntime.pool.Schedule }
+        )
 
     // Ticks of the most recent host-level activity (event dispatch, plugin status change,
     // preprocessor run) on the AWAKE clock (`HostClock.awakeUtc`). Idle-exit and the wedge
