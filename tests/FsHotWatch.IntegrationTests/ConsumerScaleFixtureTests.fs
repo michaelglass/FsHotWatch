@@ -49,10 +49,10 @@ let private consumerProject (name: string) =
     <ProjectReference Include="../../src/Subject/Subject.fsproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
-    <PackageReference Include="xunit.v3" Version="4.0.0" />
-    <PackageReference Include="xunit.v3.mtp-v2" Version="4.0.0" />
-    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.9.0" />
+    %s{RepositoryPins.fsharpCore}
+    %s{RepositoryPins.reference "xunit.v3"}
+    %s{RepositoryPins.reference "xunit.v3.mtp-v2"}
+    %s{RepositoryPins.reference "Microsoft.Testing.Extensions.CodeCoverage"}
   </ItemGroup>
 </Project>
 """
@@ -71,10 +71,10 @@ let private writeRepo clock root (name: string) (tests: string) (entry: string) 
 
     File.WriteAllText(
         Path.Combine(subject, "Subject.fsproj"),
-        """<Project Sdk="Microsoft.NET.Sdk">
+        $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
   <ItemGroup><Compile Include="Value.fs" /></ItemGroup>
-  <ItemGroup><PackageReference Update="FSharp.Core" Version="10.1.*" /></ItemGroup>
+  <ItemGroup>%s{RepositoryPins.fsharpCore}</ItemGroup>
 </Project>
 """
     )

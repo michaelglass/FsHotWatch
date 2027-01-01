@@ -2,6 +2,7 @@ module FsHotWatch.Tests.TestRootTests
 
 open System
 open System.IO
+open System.Xml.Linq
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.TestRoots
@@ -95,6 +96,19 @@ let ``the physical path names the same directory with no symlinked component`` (
 let ``this process's root carries the repository's global.json`` () =
     let copied = Path.Combine(processRoot.Value, "global.json")
     test <@ File.ReadAllText copied = File.ReadAllText(RepositoryTree.path "global.json") @>
+
+// FSHW-241: what ScratchRestoreTests proves with a real restore, in the suite every check runs.
+[<Fact(Timeout = 15000)>]
+let ``a restore under this process's root has the package cache as its only source`` () =
+    let config = XDocument.Load(Path.Combine(processRoot.Value, "nuget.config"))
+
+    let sources =
+        config.Descendants(XName.Get "packageSources").Elements()
+        |> Seq.map (fun element -> element.Name.LocalName, [ for a in element.Attributes() -> a.Value ])
+        |> Seq.toList
+
+    let cache = NuGetCache.root ()
+    test <@ sources = [ "clear", []; "add", [ "packages-on-disk"; cache ] ] @>
 
 [<Fact(Timeout = 15000)>]
 let ``repository and test-binary paths resolve named files and refuse a climb`` () =

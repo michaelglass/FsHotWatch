@@ -34,13 +34,13 @@ let private library =
 %s{compiles}
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """
 
 let private app =
-    """<Project Sdk="Microsoft.NET.Sdk">
+    $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
@@ -51,7 +51,7 @@ let private app =
     <ProjectReference Include="../Lib/Lib.fsproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """

@@ -19,7 +19,7 @@ type private Child =
       Stdout: System.Threading.Tasks.Task<string>
       Stderr: System.Threading.Tasks.Task<string> }
 
-let private start root executable (arguments: string list) =
+let private start (environment: (string * string) list) root executable (arguments: string list) =
     let info = ProcessStartInfo(executable: string)
     info.WorkingDirectory <- root
     info.UseShellExecute <- false
@@ -29,6 +29,10 @@ let private start root executable (arguments: string list) =
     // servers behind after the directly owned command/daemon has exited.
     info.Environment["MSBUILDDISABLENODEREUSE"] <- "1"
     info.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] <- "0"
+
+    for name, value in environment do
+        info.Environment[name] <- value
+
     arguments |> List.iter info.ArgumentList.Add
     let childProcess = Process.Start info
 
@@ -64,14 +68,18 @@ let private output clock child =
     Assert.True(child.Stderr.Wait(remaining clock 10000), "owned child's stderr did not close")
     child.Stdout.Result + "\n" + child.Stderr.Result
 
-let run clock root executable arguments =
-    let child = start root executable arguments
+/// `run`, with `environment` added to what the child inherits.
+let runWith environment clock root executable arguments =
+    let child = start environment root executable arguments
 
     try
         Assert.True(child.Process.WaitForExit(remaining clock Int32.MaxValue), $"timed out: {executable} {arguments}")
         child.Process.ExitCode, output clock child
     finally
         disposeChild child
+
+let run clock root executable arguments =
+    runWith [] clock root executable arguments
 
 let cliAssembly () =
     let assembly =
@@ -81,7 +89,7 @@ let cliAssembly () =
     assembly
 
 let project =
-    """<Project Sdk="Microsoft.NET.Sdk">
+    $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -92,10 +100,10 @@ let project =
     <Compile Include="Tests.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
-    <PackageReference Include="xunit.v3" Version="3.2.2" />
-    <PackageReference Include="xunit.v3.mtp-v2" Version="3.2.2" />
-    <PackageReference Include="Microsoft.Testing.Extensions.CodeCoverage" Version="18.9.0" />
+    %s{RepositoryPins.fsharpCore}
+    %s{RepositoryPins.reference "xunit.v3"}
+    %s{RepositoryPins.reference "xunit.v3.mtp-v2"}
+    %s{RepositoryPins.reference "Microsoft.Testing.Extensions.CodeCoverage"}
   </ItemGroup>
 </Project>
 """
@@ -277,7 +285,7 @@ let withDaemonOutput requireCold clock root body =
     let pipe = Program.computePipeName (physicalDirectory.Trim())
     // Program.Start synchronously runs RunWithIpc. Own that foreground daemon,
     // never the detached launcher used by ensureDaemon.
-    let daemon = start root "dotnet" [ cli; "start" ]
+    let daemon = start [] root "dotnet" [ cli; "start" ]
 
     let outcome =
         try

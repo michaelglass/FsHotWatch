@@ -18,7 +18,7 @@ open FsHotWatch.Tests.TestHelpers
 open FsHotWatch.Tests.ColdCheckFixture
 
 let private library =
-    """<Project Sdk="Microsoft.NET.Sdk">
+    $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ProduceReferenceAssembly>true</ProduceReferenceAssembly>
@@ -27,7 +27,7 @@ let private library =
     <Compile Include="Lib.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """

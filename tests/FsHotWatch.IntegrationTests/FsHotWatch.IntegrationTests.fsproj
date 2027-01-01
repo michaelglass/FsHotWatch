@@ -25,6 +25,7 @@
     <Compile Include="../FsHotWatch.Tests/QuotationWarmup.fs" Link="QuotationWarmup.fs" />
     <Compile Include="../FsHotWatch.Tests/RuntimeDotnet.fs" Link="RuntimeDotnet.fs" />
     <Compile Include="UserHomeIsolationStartup.fs" />
+    <Compile Include="RepositoryPins.fs" />
     <Compile Include="QuotationWarmupTests.fs" />
     <Compile Include="../FsHotWatch.Tests/WallClock.fs" Link="WallClock.fs" />
     <Compile Include="../FsHotWatch.Tests/FileEventControl.fs" Link="FileEventControl.fs" />
@@ -42,6 +43,7 @@
     <Compile Include="NuGetToolBarrierOracleTests.fs" />
     <Compile Include="WorkingDirectoryDeletionTests.fs" />
     <Compile Include="ColdCheckFixture.fs" />
+    <Compile Include="ScratchRestoreTests.fs" />
     <Compile Include="ColdCheckCommandTests.fs" />
     <Compile Include="RerunDaemonCommandTests.fs" />
     <Compile Include="DeclaredFileCommandTests.fs" />

@@ -18,6 +18,11 @@
     <!-- NU5104: the TestPrune packages have stable versions and depend on our FCS, whose `-mg.N`
          label makes it a prerelease on purpose (docs/upstream-fcs.md). -->
     <NoWarn>$(NoWarn);NU5104</NoWarn>
+
+    <!-- NU1900: the vulnerability list could not be fetched. That says the network failed, not
+         that a package is vulnerable, and TreatWarningsAsErrors made it fail a restore whose
+         packages were all on disk (FSHW-241). A real finding, NU1901 to NU1904, stays an error. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
   </PropertyGroup>
 
   <!-- Package versions live in Directory.Packages.props (Central Package Management), including
