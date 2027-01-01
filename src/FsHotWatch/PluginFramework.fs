@@ -120,25 +120,29 @@ let private finishSharedStartFailure (release: unit -> unit) (afterRelease: Resu
 
     afterRelease outcome
 
+/// A run queued for a shared resource.
+[<NoComparison; NoEquality>]
+type private SharedRunWaiter =
+    { Plugin: string
+      Start: SharedResourceState -> SharedRunStart }
+
 /// Fair host-wide scheduler for resources shared by otherwise independent plugins.
 /// Ownership is handed directly to the oldest waiter, so a releasing plugin cannot
 /// repeatedly reacquire ahead of already-owed work.
 type SharedRunScheduler() =
     let gate = System.Threading.Lock()
-    let owners = System.Collections.Generic.HashSet<string>()
+    /// Resource → the plugin whose run holds it.
+    let owners = System.Collections.Generic.Dictionary<string, string>()
 
     let resourceStates =
         System.Collections.Generic.Dictionary<string, SharedResourceState>()
 
     let waiters =
-        System.Collections.Generic.Dictionary<
-            string,
-            System.Collections.Generic.Queue<SharedResourceState -> SharedRunStart>
-         >()
+        System.Collections.Generic.Dictionary<string, System.Collections.Generic.Queue<SharedRunWaiter>>()
 
-    member _.ClaimOrQueue(key: string, start: SharedResourceState -> SharedRunStart) =
+    member _.ClaimOrQueue(plugin: string, key: string, start: SharedResourceState -> SharedRunStart) =
         Locking.locked gate (fun () ->
-            if owners.Add key then
+            if owners.TryAdd(key, plugin) then
                 match resourceStates.TryGetValue key with
                 | true, state -> Some state
                 | _ -> Some Ready
@@ -147,14 +151,29 @@ type SharedRunScheduler() =
                     match waiters.TryGetValue key with
                     | true, existing -> existing
                     | _ ->
-                        let created =
-                            System.Collections.Generic.Queue<SharedResourceState -> SharedRunStart>()
-
+                        let created = System.Collections.Generic.Queue<SharedRunWaiter>()
                         waiters[key] <- created
                         created
 
-                queue.Enqueue start
+                queue.Enqueue { Plugin = plugin; Start = start }
                 None)
+
+    /// The plugins whose runs hold a resource that a run of `plugin` is queued for.
+    member _.HoldersAheadOf(plugin: string) : string list =
+        Locking.locked gate (fun () ->
+            waiters
+            |> Seq.filter (fun queued -> queued.Value |> Seq.exists (fun waiter -> waiter.Plugin = plugin))
+            |> Seq.map (fun queued -> owners[queued.Key])
+            |> List.ofSeq)
+
+    /// The plugins with a run queued for a resource that a run of `plugin` holds.
+    member _.QueuedBehind(plugin: string) : string list =
+        Locking.locked gate (fun () ->
+            waiters
+            |> Seq.filter (fun queued -> owners[queued.Key] = plugin)
+            |> Seq.collect _.Value
+            |> Seq.map _.Plugin
+            |> List.ofSeq)
 
     member _.Release(key: string, resourceState: SharedResourceState) =
         let rec handOff state =
@@ -163,7 +182,10 @@ type SharedRunScheduler() =
                     resourceStates[key] <- state
 
                     match waiters.TryGetValue key with
-                    | true, queue when queue.Count > 0 -> Some(queue.Dequeue())
+                    | true, queue when queue.Count > 0 ->
+                        let next = queue.Dequeue()
+                        owners[key] <- next.Plugin
+                        Some next.Start
                     | _ ->
                         owners.Remove key |> ignore
                         waiters.Remove key |> ignore
@@ -316,7 +338,9 @@ type PluginCtx<'Msg> =
         /// Dispose the handle once the work is admitted, or will never be. Until then the
         /// silence is not held against the run (`PluginWedge`), and the status says since when
         /// it waits; disposing counts as progress (`ReportProgress`), so the wedge bound
-        /// counts from the admission. A plugin holds at most one handle at a time.
+        /// counts from the admission. A run of another plugin queued behind this one
+        /// (`RunExclusiveShared`) waits with it, and is judged the same way. A plugin holds at
+        /// most one handle at a time.
         AwaitAdmission: unit -> System.IDisposable
         /// Append an activity log line. Also routes to Logging.info.
         Log: string -> unit

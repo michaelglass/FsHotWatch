@@ -10,7 +10,8 @@ open FsHotWatch.Logging
 /// working is never stopped for its age (FSHW-130). There is no cap on a progressing run
 /// here: each test host has its own timeout. Nor is a run stopped while its work waits for
 /// admission outside fshw, as a build in heavy-run's queue does: it has not started, and the
-/// bound counts from its admission (FSHW-218).
+/// bound counts from its admission (FSHW-218). The same holds for a run queued behind that
+/// one, as a test run is behind the build whose outputs it needs (FSHW-238).
 ///   1. Report — `fshw status` and the daemon log both use `wedgedText`. Under the
 ///      bound the verdict is "still running … (no completion posted)": the detector
 ///      cannot yet tell, and never claims healthy by default.
@@ -98,7 +99,8 @@ let ambientTiming () : MonitorTiming =
 type RunningHealth =
     /// Under the bound: running, no completion posted — cannot tell yet.
     | StillRunning of elapsed: TimeSpan * quietFor: TimeSpan
-    /// Its work has not started: it waits for admission, however long that takes.
+    /// Its work has not started: it waits for its admission, or for that of the run it is
+    /// queued behind, however long that takes.
     | AwaitingAdmission of elapsed: TimeSpan * wait: PluginHost.AdmissionWait
     /// No progress for the bound: by definition wedged.
     | Wedged of since: DateTime * quietFor: TimeSpan
@@ -124,7 +126,13 @@ let wedgedText (since: DateTime) (quietFor: TimeSpan) : string =
 /// progress lines and the daemon log, with the time of day it began on the reader's clock.
 let admissionWaitText (wait: PluginHost.AdmissionWait) : string =
     let since = wait.Since.ToLocalTime().ToString "HH:mm:ss"
-    $"waiting for admission since %s{since} (%s{formatElapsed wait.WaitedFor}): queued, its work has not started"
+
+    let behind =
+        match wait.Awaited with
+        | PluginHost.AwaitedRun.Itself -> ""
+        | PluginHost.AwaitedRun.HeldBy plugin -> $"waiting for %s{plugin}, which is "
+
+    $"%s{behind}waiting for admission since %s{since} (%s{formatElapsed wait.WaitedFor}): queued, its work has not started"
 
 /// The clause a wait line adds for a run that waits for admission; nothing for any other.
 let admissionSuffix (clock: PluginHost.RunningClock) : string =

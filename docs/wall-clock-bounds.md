@@ -76,7 +76,8 @@ progress (`awakeElapsedMs` and `quietElapsedMs`, from `PluginHost.RunningClockOf
 `fshw status` and the verdict judge a wedge from the second, never from their own wall clock
 against the daemon's wall-clock `since`. A run that waits for admission outside fshw, such
 as a build in heavy-run's queue, is never judged a wedge: the reply says so in
-`awaitingAdmission` (FSHW-218). A reply without the ages (an older daemon) falls back to the
+`awaitingAdmission` (FSHW-218). Nor is a run queued behind that one, such as a test run that
+needs the build's outputs: its `awaitingAdmission` names the plugin in `behind` (FSHW-238). A reply without the ages (an older daemon) falls back to the
 wall age, which is never shorter than the awake age, so it can call a running plugin wedged
 but never hide a wedge. `ProductDeadlineTests` refuses
 a wall-clock age of a Running plugin in `src/FsHotWatch.Cli/` outside that one fallback
