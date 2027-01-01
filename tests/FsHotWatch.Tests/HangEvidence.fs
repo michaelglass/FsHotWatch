@@ -20,8 +20,39 @@ open System.IO
 open System.Runtime.InteropServices
 open FsHotWatch
 
+/// Why a command gave no output to use. `detail` is for a person to read.
+type RunFailure =
+    /// It was still running at the runner's limit, and was stopped there.
+    | OutOfTime of detail: string
+    /// It ended, and said no.
+    | Refused of detail: string
+
 /// Runs `command args` to completion and returns its output, or why it did not.
-type Runner = string -> string -> Result<string, string>
+type Runner = string -> string -> Result<string, RunFailure>
+
+/// A command that takes a child's stacks.
+type StackTool =
+    | Sample
+    | Createdump
+
+/// A part of a capture that failed.
+type CaptureError =
+    /// The stacks of a child that was still running.
+    | StacksNotTaken of tool: StackTool * pid: int * failure: RunFailure
+    /// Any other step: the process listing, the tree file, a kept log.
+    | StepFailed of step: string * reason: string
+
+let private detail (failure: RunFailure) : string =
+    match failure with
+    | OutOfTime detail
+    | Refused detail -> detail
+
+/// The line `capture-errors.txt` holds for `error`.
+let describe (error: CaptureError) : string =
+    match error with
+    | StacksNotTaken(Sample, pid, failure) -> $"sample %d{pid}: %s{detail failure}"
+    | StacksNotTaken(Createdump, pid, failure) -> $"createdump %d{pid}: %s{detail failure}"
+    | StepFailed(step, reason) -> $"%s{step}: %s{reason}"
 
 /// At most this many children get stacks taken: a stuck tree is a handful of processes,
 /// and a dump each is not free.
@@ -88,35 +119,35 @@ let captureToOn
     (dir: string)
     (rootPid: int)
     (keep: string list)
-    : string list =
+    : CaptureError list =
     Directory.CreateDirectory dir |> ignore
-    let errors = ResizeArray<string>()
+    let errors = ResizeArray<CaptureError>()
     let skips = ResizeArray<string>()
 
     // A stack step that fails for a child no longer running lost a race the capture
     // expects (the tree holds other tests' short-lived children too): a skip, not an
     // error. One still running whose stacks could not be taken is a real failure.
-    let stackStep (what: string) (pid: int) (result: Result<string, string>) =
+    let stackStep (tool: StackTool) (pid: int) (result: Result<string, RunFailure>) =
         match result with
         | Ok _ -> ()
         | Error _ when not (alive pid) ->
             if not (skips.Contains $"%d{pid} exited before its stacks were taken") then
                 skips.Add $"%d{pid} exited before its stacks were taken"
-        | Error reason -> errors.Add $"%s{what} %d{pid}: %s{reason}"
+        | Error failure -> errors.Add(StacksNotTaken(tool, pid, failure))
 
     let attempt (what: string) (step: unit -> unit) =
         try
             step ()
         with ex ->
-            errors.Add $"%s{what}: %s{ex.Message}"
+            errors.Add(StepFailed(what, ex.Message))
 
     let tree =
         match run "ps" "-A -o pid=,ppid=,etime=,stat=,command=" with
         | Ok text ->
             descendants rootPid (parsePs text)
             |> List.filter (fun (_, line) -> not (line.Contains "ps -A -o pid="))
-        | Error reason ->
-            errors.Add $"ps: %s{reason}"
+        | Error failure ->
+            errors.Add(StepFailed("ps", detail failure))
             []
 
     attempt "tree" (fun () -> File.WriteAllLines(Path.Combine(dir, "tree.txt"), tree |> List.map snd))
@@ -129,17 +160,17 @@ let captureToOn
         let dumpFile = Path.Combine(dir, $"dump-%d{pid}.dmp")
 
         if onMac then
-            stackStep "sample" pid (run "sample" $"%d{pid} 2 -file %s{sampleFile}")
+            stackStep Sample pid (run "sample" $"%d{pid} 2 -file %s{sampleFile}")
 
         if isDotnet line then
-            stackStep "createdump" pid (run createdump $"--triage -f %s{dumpFile} %d{pid}")
+            stackStep Createdump pid (run createdump $"--triage -f %s{dumpFile} %d{pid}")
 
     for source in keep do
         for file, name in keptFiles source do
             attempt $"keep %s{file}" (fun () -> File.Copy(file, Path.Combine(dir, name), true))
 
     if errors.Count > 0 then
-        File.WriteAllLines(Path.Combine(dir, "capture-errors.txt"), errors)
+        File.WriteAllLines(Path.Combine(dir, "capture-errors.txt"), errors |> Seq.map describe)
 
     if skips.Count > 0 then
         File.WriteAllLines(Path.Combine(dir, "capture-skips.txt"), skips)
@@ -147,22 +178,26 @@ let captureToOn
     List.ofSeq errors
 
 /// `captureToOn` this platform.
-let captureTo (run: Runner) (alive: int -> bool) (dir: string) (rootPid: int) (keep: string list) : string list =
+let captureTo (run: Runner) (alive: int -> bool) (dir: string) (rootPid: int) (keep: string list) : CaptureError list =
     captureToOn (RuntimeInformation.IsOSPlatform OSPlatform.OSX) run alive dir rootPid keep
 
+/// What a runner answers for a command that ended as `outcome`.
+let answer (outcome: ProcessHelper.ProcessOutcome) : Result<string, RunFailure> =
+    match outcome with
+    | ProcessHelper.Succeeded output -> Ok(ProcessHelper.ProcessOutput.text output)
+    | ProcessHelper.TimedOut _ -> Error(OutOfTime $"%A{outcome}")
+    | ProcessHelper.Failed _ -> Error(Refused $"%A{outcome}")
+
 /// The real runner: the command, bounded at 20 seconds.
-let private realRunner: Runner =
+let realRunner: Runner =
     fun command args ->
-        match
-            ProcessHelper.runProcess
-                command
-                args
-                (FsHotWatch.TestRoots.TestBinary.directory ())
-                []
-                (ProcessHelper.ProcessBounds.silent (TimeSpan.FromSeconds 20.0))
-        with
-        | ProcessHelper.Succeeded output -> Ok(ProcessHelper.ProcessOutput.text output)
-        | other -> Error $"%A{other}"
+        ProcessHelper.runProcess
+            command
+            args
+            (FsHotWatch.TestRoots.TestBinary.directory ())
+            []
+            (ProcessHelper.ProcessBounds.silent (TimeSpan.FromSeconds 20.0))
+        |> answer
 
 /// Whether process `pid` is still running.
 let private running (pid: int) =
