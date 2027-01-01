@@ -48,7 +48,7 @@ let private ledger source severity =
 let ``analyze is a one-shot host that brings no daemon up`` () =
     test <@ CommandTree.CommandTree.parse commandTree [| "analyze" |] = Ok Analyze @>
     test <@ runModeFor Analyze = FsHotWatch.Daemon.Daemon.RunMode.OneShot @>
-    test <@ not (needsDaemon Analyze) @>
+    test <@ not (needsDaemon None Analyze) @>
     test <@ agentGateFor Analyze = AgentGate.OwnOutput @>
     test <@ commandToken Analyze = "analyze" @>
 

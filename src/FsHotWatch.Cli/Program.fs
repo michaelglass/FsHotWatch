@@ -5722,8 +5722,12 @@ let classifyParse (parsed: Result<GlobalFlag list * Command, ParseError>) : Pars
     | Error(UnknownCommand(input, rest, []) as err) -> RootUnknownCommand(input, rest, err)
     | Error err -> RepoIndependent(reportParseError err)
 
-/// Launch the repository host detached, from its control directory.
-let private launchHost (repoRoot: string) (control: FsHotWatch.RepositoryIdentity.RepositoryControlPaths) =
+/// Launch the repository host detached, from its control directory. Returns how to ask
+/// whether it is still starting.
+let private launchHost
+    (repoRoot: string)
+    (control: FsHotWatch.RepositoryIdentity.RepositoryControlPaths)
+    : unit -> bool =
     let entryDll =
         System.Reflection.Assembly.GetEntryAssembly()
         |> Option.ofObj
@@ -5735,12 +5739,27 @@ let private launchHost (repoRoot: string) (control: FsHotWatch.RepositoryIdentit
 
     DetachedLaunch.launch
         control.Directory
-        (RepositoryHostMode.hostShellCommand exe toolPrefix repoRoot control.HostLog)
+        (RepositoryHostMode.hostShellCommand
+            exe
+            toolPrefix
+            repoRoot
+            control.HostLog
+            (RepositoryHostMode.launchedPidFile control))
+
+    fun () -> RepositoryHostMode.hostStarting control
 
 /// Whether a command brings this worktree's daemon up (in host mode: attaches a
 /// session). `status` and `stop` only ever observe the one that is already there.
-let internal needsDaemon (command: Command) : bool =
+///
+/// `launchedLog` is set in a `start` another command launched
+/// (`DaemonLog.LaunchedEnvVar`), and that process IS the daemon. The command that launched
+/// it has chosen the worktree's own daemon and waits for that one's pipe, so it must not
+/// choose again: when it did, it found the host whose slow start the command had given up
+/// on, attached to it and exited, and the command waited out its limit for a daemon that
+/// never came (FSHW-236).
+let internal needsDaemon (launchedLog: string option) (command: Command) : bool =
     match command with
+    | Start -> launchedLog.IsNone
     | Check flags
     | Format flags when isRunOnce flags -> false
     | Confirm flags when confirmsRunOnce flags -> false
@@ -5761,6 +5780,12 @@ let internal needsDaemon (command: Command) : bool =
     | Host _ -> false
     | _ -> true
 
+/// How long an attach waits for a repository host it launched, while that host is still
+/// starting: what a worktree's own daemon is given (`DaemonStartupWaitSeconds`). A host
+/// reads its SDK's version before it serves, which alone may take 30 s (`sdkVersion`), so
+/// the 30 s the whole start was once given ran out on a busy machine (FSHW-236).
+let private hostStartupWait = TimeSpan.FromSeconds DaemonStartupWaitSeconds
+
 /// How this invocation reaches its daemon: `None` for the worktree's own daemon, a
 /// `HostLink` for a repository-host session, or an exit code when it must stop here.
 /// How this invocation reaches its daemon, and the IPC it sends through: the
@@ -5773,6 +5798,7 @@ let private chooseLink
     (opts: GlobalOptions)
     (config: DaemonConfiguration)
     (configText: string)
+    (launchedLog: string option)
     (command: Command)
     : Result<DaemonLink * IpcOps, int> =
     let ownDaemon =
@@ -5794,7 +5820,7 @@ let private chooseLink
                         RepositoryHostMode.attach
                             (FsHwPaths.stateHome ())
                             (launchHost repoRoot)
-                            (TimeSpan.FromSeconds 30.0)
+                            hostStartupWait
                             repoRoot
                             configText
                     with
@@ -5819,15 +5845,10 @@ let private chooseLink
     | Findings _, Some record -> linkTo record.Endpoint record.Session
     | Status(_, flags), Some record
     | Stop flags, Some record when not (List.contains Repository flags) -> linkTo record.Endpoint record.Session
-    | _ when not (needsDaemon command) -> ownDaemon
+    | _ when not (needsDaemon launchedLog command) -> ownDaemon
     | _ when enabled ->
         match
-            RepositoryHostMode.attach
-                (FsHwPaths.stateHome ())
-                (launchHost repoRoot)
-                (TimeSpan.FromSeconds 30.0)
-                repoRoot
-                configText
+            RepositoryHostMode.attach (FsHwPaths.stateHome ()) (launchHost repoRoot) hostStartupWait repoRoot configText
         with
         | RepositoryHostMode.Attach.Serving(endpoint, session) -> linkTo endpoint session
         | RepositoryHostMode.Attach.OwnDaemon reason ->
@@ -5963,7 +5984,7 @@ let internal runCli (args: string array) : int =
 
                 let loadedIdentity = configContentHash configSource
 
-                match chooseLink repoRoot pipeName opts config configSource command with
+                match chooseLink repoRoot pipeName opts config configSource launchedLog command with
                 | Error exitCode -> exitCode
                 | Ok(link, ipc) ->
                     executeCommandWith

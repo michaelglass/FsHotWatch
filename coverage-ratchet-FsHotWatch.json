@@ -2417,9 +2417,9 @@
     ],
     "ProjectInputs.fs": [
       {
-        "line": 96,
-        "branch": 79,
-        "reason": "FSHW-246. Measured 98.5% line / 83.3% branch (75/90) on macOS from BuildPluginTests alone, not a full run. The branches left are ones the compiler generates for list comprehensions and string matches. Set below the measurement (ADR 0019); re-baseline from the first full run.",
+        "line": 97,
+        "branch": 81,
+        "reason": "FSHW-246. Measured 98.5% line / 83.3% branch (75/90) on macOS by the full unit suite (mise run coverage-check, 2027-01-01), the same as from BuildPluginTests alone. The branches left are ones the compiler generates for list comprehensions and string matches. Set a little below the measurement (ADR 0019).",
         "platform": "macos"
       },
       {

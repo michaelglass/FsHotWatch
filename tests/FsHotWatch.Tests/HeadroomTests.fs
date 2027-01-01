@@ -19,7 +19,7 @@ let private written = DateTime(2026, 10, 31, 12, 0, 0, DateTimeKind.Utc)
 [<Fact(Timeout = 5000)>]
 let ``headroom parses, is report-only and needs no daemon`` () =
     test <@ CommandTree.parse commandTree [| "headroom" |] = Ok Command.Headroom @>
-    test <@ not (needsDaemon Command.Headroom) @>
+    test <@ not (needsDaemon None Command.Headroom) @>
     test <@ commandToken Command.Headroom = "headroom" @>
     test <@ agentGateFor Command.Headroom = AgentGate.OwnOutput @>
 

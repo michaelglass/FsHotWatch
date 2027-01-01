@@ -8,11 +8,11 @@ open FsHotWatch.Logging
 open FsHotWatch.Plugin
 
 /// What one pass of every registered preprocessor did, for the caller that needs more
-/// than the suppression set: `fshw format` renders `Lines` as its reply and `Refused`
+/// than the rewritten files: `fshw format` renders `Lines` as its reply and `Refused`
 /// as its failure, so the reply names the formatter that ran — or the reason none did.
 type PreprocessorsRun =
     {
-        /// Union of every preprocessor's `Modified` — the daemon's watcher-suppression set.
+        /// Union of every preprocessor's `Modified` — whose content the daemon records as seen.
         Modified: string list
         /// One status line per preprocessor that ran (`format: rewrote 0 of 12 file(s) — …`).
         Lines: string list

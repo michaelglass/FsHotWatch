@@ -922,6 +922,36 @@ let ``a native notification for a deleted file emits`` () =
             test <@ changes |> Seq.toList = [ SourceChanged [ file ] ] @>))
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``deleting or renaming a file no event had named emits`` () =
+    withTempDir "watcher-content-cold-delete" (fun tmpDir ->
+        let deleted = Path.Combine(tmpDir, "src", "Lib.fs")
+        let renamed = Path.Combine(tmpDir, "src", "Old.fs")
+        let target = Path.Combine(tmpDir, "src", "New.fs")
+
+        withNativeNotifications tmpDir (fun handle changes ->
+            File.WriteAllText(deleted, "let x = 1")
+            File.WriteAllText(renamed, "let y = 1")
+
+            File.Delete deleted
+            handle deleted
+            // FSEvents names both ends of a rename.
+            File.Move(renamed, target)
+            handle renamed
+            handle target
+
+            let once =
+                [ SourceChanged [ deleted ]
+                  SourceChanged [ renamed ]
+                  SourceChanged [ target ] ]
+
+            test <@ changes |> Seq.toList = once @>
+
+            // Reported once: a later event naming a path still gone says nothing new.
+            handle deleted
+            handle renamed
+            test <@ changes |> Seq.toList = once @>))
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a native notification for a file the watcher does not track emits nothing`` () =
     // FSEvents reports every file under a watched root, not only F# sources. The
     // relevance filter must drop the rest before the ledger ever hashes them, or an
@@ -1053,12 +1083,12 @@ type RealFileWatcherTests() =
 /// not, and RealFileWatcherTests covers that against live events.
 type private FakeSystemWatchers() =
     let created =
-        ResizeArray<FileWatcher.SystemWatcherSpec * (string -> unit) * bool ref>()
+        ResizeArray<FileWatcher.SystemWatcherSpec * FileWatcher.SystemWatcherEvents * bool ref>()
 
     member _.Factory: FileWatcher.SystemWatcherFactory =
-        fun handle spec ->
+        fun events spec ->
             let disposed = ref false
-            created.Add((spec, handle, disposed))
+            created.Add((spec, events, disposed))
 
             { new IDisposable with
                 member _.Dispose() = disposed.Value <- true }
@@ -1075,9 +1105,68 @@ type private FakeSystemWatchers() =
             || spec.IncludeSubdirectories
                && parent.StartsWith(spec.Directory + string Path.DirectorySeparatorChar)
 
-        for spec, handle, disposed in Seq.toList created do
+        for spec, events, disposed in Seq.toList created do
             if not disposed.Value && covers spec && FileWatcher.specAccepts spec path then
-                handle path
+                events.OnPath path
+
+    /// Every live watcher loses events, one after another.
+    member _.Overflow() =
+        for _, events, disposed in Seq.toList created do
+            if not disposed.Value then
+                events.OnLost(InternalBufferOverflowException "too many changes at once")
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``events a portable system watcher lost ask for a full refresh`` () =
+    withTempDir "watcher-portable-lost" (fun tmpDir ->
+        let declaring = Path.Combine(tmpDir, "tests", "T.fs")
+        Directory.CreateDirectory(Path.GetDirectoryName declaring) |> ignore
+        Directory.CreateDirectory(Path.Combine(tmpDir, "data")) |> ignore
+        File.WriteAllText(declaring, "module T\n[<DependsOnFile(\"data/x.json\")>]\nlet t () = ()\n")
+        let received = ResizeArray<FileChangeKind>()
+        let system = FakeSystemWatchers()
+
+        use _watcher =
+            FileWatcher.createPortable tmpDir received.Add [ FilePattern.parse "*.ratchet.json" ] system.Factory
+            :> IDisposable
+
+        // The discovery root, the top level, the pattern and the declared file's directory.
+        let watchers = system.Specs.Length
+        test <@ watchers = 4 @>
+        system.Overflow()
+        test <@ received |> Seq.toList = List.replicate watchers SolutionChanged @>)
+
+/// A system watcher whose events the test raises, as the kernel's would be.
+type private RaisableSystemWatcher(directory: string) =
+    inherit FileSystemWatcher(directory)
+    member this.Lose(failure: exn) = this.OnError(ErrorEventArgs failure)
+
+    member this.Rename(directory: string, oldName: string, newName: string) =
+        this.OnRenamed(RenamedEventArgs(WatcherChangeTypes.Renamed, directory, newName, oldName))
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a started system watcher passes on its errors and both ends of a rename`` () =
+    withTempDir "watcher-system-events" (fun tmpDir ->
+        let paths = ResizeArray<string>()
+        let lost = ResizeArray<string>()
+        let system = new RaisableSystemWatcher(tmpDir)
+
+        use _started =
+            FileWatcher.startSystemWatcher
+                system
+                { OnPath = paths.Add
+                  OnLost = fun failure -> lost.Add failure.Message }
+                { Directory = tmpDir
+                  IncludeSubdirectories = false
+                  Filters = [ "*.fs" ] }
+
+        system.Lose(InternalBufferOverflowException "too many changes at once")
+        test <@ List.ofSeq lost = [ "too many changes at once" ] @>
+
+        system.Rename(tmpDir, "Old.fs", "New.fs")
+        // An editor's save: only the end it names a source by is one.
+        system.Rename(tmpDir, "Lib.fs.tmp", "Lib.fs")
+
+        test <@ List.ofSeq paths = [ for name in [ "Old.fs"; "New.fs"; "Lib.fs" ] -> Path.Combine(tmpDir, name) ] @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``portable watcher routes every built-in recursive filter through one root watcher`` () =
@@ -1554,7 +1643,13 @@ let ``a coalesced native event rescans its subtree and emits only relevant files
         changes.Clear()
         rescan src
         rescan (Path.Combine(tmpDir, "removed"))
-        test <@ changes |> Seq.toList |> List.isEmpty @>)
+        test <@ changes |> Seq.toList |> List.isEmpty @>
+
+        // A file deleted inside the coalesced window is a change, once.
+        File.Delete lib
+        rescan src
+        rescan src
+        test <@ changes |> Seq.toList = [ SourceChanged [ lib ] ] @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a coalesced native event on the repository root rescans every discovery root and nothing outside them`` () =
@@ -1609,7 +1704,8 @@ let private writeAged (root: string) (relative: string) (text: string) =
 
 /// Start the macOS watcher over `tmpDir` on a fake native stream; `body` gets the
 /// stream's per-file and must-scan callbacks and the changes emitted so far.
-let private withNativeCallbacks
+let private withNativeCallbacksFor
+    (patterns: FilePattern list)
     (tmpDir: string)
     (body: (string -> unit) -> (string -> unit) -> ResizeArray<FileChangeKind> -> unit)
     =
@@ -1624,7 +1720,7 @@ let private withNativeCallbacks
         FileWatcher.createWithFactories
             tmpDir
             changes.Add
-            []
+            patterns
             0.05
             FileWatcher.NativeStartRetry.none
             native
@@ -1633,6 +1729,8 @@ let private withNativeCallbacks
     match callbacks with
     | Some(onFile, onCoalesced) -> body onFile onCoalesced changes
     | None -> failwith "the macOS watcher never installed its native callbacks"
+
+let private withNativeCallbacks tmpDir body = withNativeCallbacksFor [] tmpDir body
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a coalesced rescan right after start does not report files last written before the stream started`` () =
@@ -1692,6 +1790,80 @@ let ``a coalesced rescan still reports an unreadable pre-stream file`` () =
                 test <@ changes |> Seq.toList = [ SourceChanged [ a ] ] @>)
         finally
             File.SetUnixFileMode(a, UnixFileMode.UserRead ||| UnixFileMode.UserWrite))
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a coalesced rescan reports a deleted file nothing had seen since the watcher started`` () =
+    // The daemon's first must-scan can be the one that stands for the deletion.
+    withTempDir "watcher-coalesced-cold-delete" (fun tmpDir ->
+        let gone = writeAged tmpDir "src/P/Gone.fs" "let a = 1"
+        let goneDir = writeAged tmpDir "tests/Q/Q.fsproj" "<Project />"
+        writeAged tmpDir "src/P/Kept.fs" "let b = 1" |> ignore
+
+        withNativeCallbacks tmpDir (fun _ rescan changes ->
+            File.Delete gone
+            Directory.Delete(Path.GetDirectoryName goneDir, true)
+            rescan tmpDir
+
+            test
+                <@
+                    changes |> Seq.toList |> List.sort = List.sort
+                        [ SourceChanged [ gone ]; ProjectChanged [ goneDir ] ]
+                @>))
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a coalesced rescan reports only the deletions under the directory it names`` () =
+    withTempDir "watcher-coalesced-delete-scope" (fun tmpDir ->
+        let inside = writeAged tmpDir "src/P/A.fs" "let a = 1"
+        let outside = writeAged tmpDir "src/PQ/B.fs" "let b = 1"
+
+        withNativeCallbacks tmpDir (fun _ rescan changes ->
+            File.Delete inside
+            File.Delete outside
+            rescan (Path.GetDirectoryName inside)
+            test <@ changes |> Seq.toList = [ SourceChanged [ inside ] ] @>))
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a coalesced rescan of the root reports top-level solutions, root build files and FileCommand patterns`` () =
+    withTempDir "watcher-coalesced-root-files" (fun tmpDir ->
+        withNativeCallbacksFor [ FilePattern.parse "*.ratchet.json" ] tmpDir (fun _ rescan changes ->
+            let write (relative: string) =
+                let path = Path.Combine(tmpDir, relative)
+                Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
+                File.WriteAllText(path, relative)
+                path
+
+            let solution = write "App.sln"
+            let props = write "Directory.Build.props"
+            let ratchet = write "docs/coverage.ratchet.json"
+            write "App.slnx" |> ignore
+            write "sub/Nested.sln" |> ignore // a solution below the top level
+            write "docs/Script.fs" |> ignore // an F# file outside the discovery roots
+            write "src/App/obj/x.ratchet.json" |> ignore // build output
+            write ".workspaces/other/y.ratchet.json" |> ignore // another checkout
+            rescan tmpDir
+
+            test
+                <@
+                    changes |> Seq.toList |> List.sort = List.sort
+                        [ SolutionChanged
+                          SolutionChanged
+                          ProjectChanged [ props ]
+                          SourceChanged [ ratchet ] ]
+                @>
+
+            // Below the root, a must-scan finds the pattern files of its own subtree only.
+            changes.Clear()
+            File.WriteAllText(ratchet, "edited")
+            File.WriteAllText(solution, "edited")
+            rescan (Path.Combine(tmpDir, "docs"))
+            test <@ changes |> Seq.toList = [ SourceChanged [ ratchet ] ] @>
+
+            // And their deletion, as any file's.
+            changes.Clear()
+            File.Delete ratchet
+            File.Delete solution
+            rescan tmpDir
+            test <@ changes |> Seq.toList |> List.sort = List.sort [ SolutionChanged; SourceChanged [ ratchet ] ] @>))
 
 [<Fact(Timeout = 15000)>]
 let ``predatesStream needs a recorded start and a write before it, less the margin`` () =

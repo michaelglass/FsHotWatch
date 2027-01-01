@@ -45,9 +45,12 @@ let ``a worktree opts in through its config, and the environment overrides it ei
 [<Fact(Timeout = 5000)>]
 let ``the host is launched with every path quoted for the shell`` () =
     let line =
-        RepositoryHostMode.hostShellCommand "/bin/fs hw" "tool run " "/r/it's" "/s/host.log"
+        RepositoryHostMode.hostShellCommand "/bin/fs hw" "tool run " "/r/it's" "/s/host.log" "/s/a b.pid"
 
-    test <@ line = "nohup '/bin/fs hw' tool run host '/r/it'\\''s' >> '/s/host.log' 2>&1 < /dev/null &" @>
+    test
+        <@
+            line = "nohup '/bin/fs hw' tool run host '/r/it'\\''s' >> '/s/host.log' 2>&1 < /dev/null & echo $! > '/s/a b.pid'"
+        @>
 
 // ---------------------------------------------------------------------------
 // Commands
@@ -64,7 +67,7 @@ let ``status, stop and host parse, with --repository where it applies`` () =
 [<Fact(Timeout = 5000)>]
 let ``only commands that bring this worktree's daemon up attach; status and stop only observe`` () =
     for command in [ Start; Check []; Confirm []; Format []; Scan; Invalidate; Rerun "build" ] do
-        test <@ needsDaemon command @>
+        test <@ needsDaemon None command @>
 
     for command in
         [ Check [ RunOnce ]
@@ -79,7 +82,13 @@ let ``only commands that bring this worktree's daemon up attach; status and stop
           Completions
           DeadCode []
           Host "/r" ] do
-        test <@ not (needsDaemon command) @>
+        test <@ not (needsDaemon None command) @>
+
+[<Fact(Timeout = 5000)>]
+let ``a start launched by a command is that command's own daemon, and never attaches to a host`` () =
+    test <@ not (needsDaemon (Some "/r/.fshw/logs/daemon.log") Start) @>
+    // The variable names a launched daemon's log; it says nothing of any other command.
+    test <@ needsDaemon (Some "/r/.fshw/logs/daemon.log") (Check []) @>
 
 [<Fact(Timeout = 5000)>]
 let ``the repository status names the host, each session and the shared watcher`` () =
@@ -207,6 +216,12 @@ let ``the repository status says a session waits for a client after a VCS operat
 // Attaching
 // ---------------------------------------------------------------------------
 
+/// A launched host that is still on its way up however often it is asked.
+let private stillStarting () = true
+
+/// A launch for an attach whose host is up already, is brought up by the test, or never comes.
+let private launchesNothing (_: RepositoryControlPaths) = stillStarting
+
 [<Fact(Timeout = 15000)>]
 let ``a directory that cannot be resolved is refused before anything is launched`` () =
     let launched = ref false
@@ -214,7 +229,9 @@ let ``a directory that cannot be resolved is refused before anything is launched
     match
         RepositoryHostMode.attach
             "/unused"
-            (fun _ -> launched.Value <- true)
+            (fun _ ->
+                launched.Value <- true
+                stillStarting)
             (TimeSpan.FromSeconds 1.0)
             "/definitely/not/here"
             ""
@@ -229,10 +246,33 @@ let ``a host that never comes up leaves the worktree to its own daemon within th
     withTempDir "mode-nohost" (fun dir ->
         Directory.CreateDirectory(Path.Combine(dir, ".jj", "repo")) |> ignore
 
-        match RepositoryHostMode.attach (Path.Combine(dir, "state")) ignore (TimeSpan.FromSeconds 2.0) dir "" with
+        match
+            RepositoryHostMode.attach (Path.Combine(dir, "state")) launchesNothing (TimeSpan.FromSeconds 2.0) dir ""
+        with
         | RepositoryHostMode.Attach.Unavailable u ->
             test <@ u.Reason = HostLifecycle.FallbackReason.HostDidNotStart @>
             test <@ u.Message.Contains "did not start" && u.Message.Contains "host.log" @>
+        | other -> failwith $"%A{other}")
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a launched host is waited for while it is starting, and no longer once it has exited`` () =
+    withTempDir "mode-starting" (fun dir ->
+        Directory.CreateDirectory(Path.Combine(dir, ".jj", "repo")) |> ignore
+        let asked = ref 0
+
+        // Starting for three looks, then gone without ever serving.
+        let launch _ =
+            fun () ->
+                asked.Value <- asked.Value + 1
+                asked.Value <= 3
+
+        // A bound past this test's own timeout: only the host's exit can end the wait.
+        match RepositoryHostMode.attach (Path.Combine(dir, "state")) launch (TimeSpan.FromHours 1.0) dir "" with
+        | RepositoryHostMode.Attach.Unavailable u ->
+            // Not given up on while it was starting.
+            test <@ asked.Value > 3 @>
+            test <@ u.Reason = HostLifecycle.FallbackReason.HostDidNotStart @>
+            test <@ u.Message.Contains "exited before it served" && u.Message.Contains "host.log" @>
         | other -> failwith $"%A{other}")
 
 /// A resolvable jj primary at `dir`, and the reply a host serving it would send.
@@ -255,6 +295,35 @@ let private attachedReplyFor (dir: string) =
         AttachHandshake.encodeResponse (
             AttachHandshake.Attached(id, AttachHandshake.AttachDisposition.NewSession, identity)
         )
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a host is starting while the process launched for it, or the one holding its pid file, is alive`` () =
+    withTempDir "mode-starting-pids" (fun dir ->
+        attachedReplyFor dir |> ignore
+
+        let control =
+            match resolveWorktree dir with
+            | Ok worktree -> repositoryControlPaths (Path.Combine(dir, "state")) worktree.Repository
+            | Error e -> failwith (IdentityError.describe e)
+
+        Directory.CreateDirectory control.Directory |> ignore
+        let launchedPid = RepositoryHostMode.launchedPidFile control
+        let alive = string Environment.ProcessId
+        // No process has this pid: it is past the largest either OS hands out.
+        let gone = string Int32.MaxValue
+
+        // Nothing recorded, as when the launch shell never ran.
+        test <@ not (RepositoryHostMode.hostStarting control) @>
+
+        File.WriteAllText(launchedPid, alive)
+        test <@ RepositoryHostMode.hostStarting control @>
+
+        File.WriteAllText(launchedPid, gone)
+        test <@ not (RepositoryHostMode.hostStarting control) @>
+
+        // Another command's host won the repository's lock, so the one launched here exited.
+        File.WriteAllText(control.PidFile, alive)
+        test <@ RepositoryHostMode.hostStarting control @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a host that leaves between the probe and the reply is relaunched once`` () =
@@ -283,7 +352,9 @@ let ``a host that leaves between the probe and the reply is relaunched once`` ()
                 probe
                 exchange
                 (Path.Combine(dir, "state"))
-                (fun _ -> launches.Value <- launches.Value + 1)
+                (fun _ ->
+                    launches.Value <- launches.Value + 1
+                    stillStarting)
                 (TimeSpan.FromSeconds 5.0)
                 dir
                 ""
@@ -319,7 +390,9 @@ let ``a host that never answers the attach is asked once more, then left to the 
                         return Error(RepositoryIpc.ExchangeError.Unreachable "no connection")
                     })
                 (Path.Combine(dir, "state"))
-                (fun _ -> launches.Value <- launches.Value + 1)
+                (fun _ ->
+                    launches.Value <- launches.Value + 1
+                    stillStarting)
                 (TimeSpan.FromSeconds 5.0)
                 dir
                 ""
@@ -340,7 +413,9 @@ let ``a host that never answers the attach is asked once more, then left to the 
                         return Error(RepositoryIpc.ExchangeError.NoReply RepositoryIpc.FrameError.Truncated)
                     })
                 (Path.Combine(dir, "state"))
-                (fun _ -> launches.Value <- launches.Value + 1)
+                (fun _ ->
+                    launches.Value <- launches.Value + 1
+                    stillStarting)
                 (TimeSpan.FromMilliseconds 200.0)
                 dir
                 ""
@@ -391,7 +466,7 @@ let ``a host that hangs up mid-frame during the attach is left to the worktree's
                         exchanges.Value <- exchanges.Value + 1
                         RepositoryIpc.attach endpoint request)
                     (Path.Combine(dir, "state"))
-                    ignore
+                    launchesNothing
                     (TimeSpan.FromSeconds 5.0)
                     dir
                     ""
@@ -413,7 +488,7 @@ let private attachAnswered (dir: string) (reply: string) =
         (fun _ -> true)
         (fun _ _ -> async { return Ok reply })
         (Path.Combine(dir, "state"))
-        ignore
+        launchesNothing
         (TimeSpan.FromSeconds 5.0)
         dir
         ""
@@ -477,7 +552,7 @@ let ``a host that stopped answering but still holds this worktree's session is a
                 (fun _ -> true)
                 (fun _ _ -> async { return Error(RepositoryIpc.ExchangeError.Unreachable "no connection") })
                 (Path.Combine(dir, "state"))
-                ignore
+                launchesNothing
                 (TimeSpan.FromSeconds 5.0)
                 dir
                 ""
@@ -504,7 +579,7 @@ let ``a fallback is recorded in the repository's event log, naming the host's pi
                     (fun _ -> false)
                     (fun _ _ -> async { return Error(RepositoryIpc.ExchangeError.Unreachable "unused") })
                     (Path.Combine(dir, "state"))
-                    ignore
+                    launchesNothing
                     (TimeSpan.FromMilliseconds 200.0)
                     dir
                     ""
@@ -592,7 +667,7 @@ let private serveInProcessAndStop (root: string) (stateHome: string) (logged: st
         let config = File.ReadAllText(Path.Combine(root, ".fshw.json"))
 
         let endpoint, session =
-            match RepositoryHostMode.attach stateHome ignore (TimeSpan.FromSeconds 60.0) root config with
+            match RepositoryHostMode.attach stateHome launchesNothing (TimeSpan.FromSeconds 60.0) root config with
             | RepositoryHostMode.Attach.Serving(endpoint, session) -> endpoint, session
             | other -> failwith $"%A{other}"
 
@@ -730,7 +805,7 @@ let ``a worktree its own daemon holds stays with that daemon`` () =
         let cts, run = inProcessHost root stateHome daemonFactory
 
         try
-            match RepositoryHostMode.attach stateHome ignore (TimeSpan.FromSeconds 10.0) root "" with
+            match RepositoryHostMode.attach stateHome launchesNothing (TimeSpan.FromSeconds 10.0) root "" with
             | RepositoryHostMode.Attach.OwnDaemon reason -> test <@ reason.Contains "fshw stop" @>
             | other -> failwith $"%A{other}"
         finally
@@ -744,7 +819,7 @@ let ``a session the host cannot build is a stop, not a fallback`` () =
             inProcessHost root stateHome (fun _ -> invalidOp "no projects discovered")
 
         try
-            match RepositoryHostMode.attach stateHome ignore (TimeSpan.FromSeconds 10.0) root "" with
+            match RepositoryHostMode.attach stateHome launchesNothing (TimeSpan.FromSeconds 10.0) root "" with
             | RepositoryHostMode.Attach.Refused reason -> test <@ reason.Contains "no projects discovered" @>
             | other -> failwith $"%A{other}"
         finally
@@ -925,7 +1000,7 @@ let ``an attach reply the host cannot have written is a stop, naming why`` () =
             // Listening the moment it has started, not at some later point a poll must catch.
             test <@ Ipc.IpcServer.acceptsConnection control.Endpoint @>
 
-            match RepositoryHostMode.attach stateHome ignore (TimeSpan.FromSeconds 10.0) root "" with
+            match RepositoryHostMode.attach stateHome launchesNothing (TimeSpan.FromSeconds 10.0) root "" with
             | RepositoryHostMode.Attach.Refused reason -> test <@ reason.Contains "could not be read" @>
             | other -> failwith $"%A{other}"
         finally

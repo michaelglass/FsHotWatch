@@ -97,6 +97,10 @@ type Tracker() =
     /// admitted once more: the cohort that admitted them was never checked.
     member internal _.Forget(path: string) : unit = fileHashes.TryRemove path |> ignore
 
+    /// Forget what the last `Observe` of `path` saw: the discovery that took its content was
+    /// never followed by the checks it was for, so nothing may count as done on its account.
+    member internal _.ForgetObserved(path: string) : unit = observed.TryRemove path |> ignore
+
     /// Record `path`'s current content as already seen, WITHOUT reporting a verdict.
     ///
     /// `HasContentChanged` answers "changed" for a path it has never seen, which is the

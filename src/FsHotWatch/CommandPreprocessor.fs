@@ -6,9 +6,9 @@
 ///
 /// What the command wrote is attributed to it by CONTENT: each declared write is hashed
 /// before and after the run, and only the ones whose bytes changed are `Modified`. The
-/// daemon suppresses the watcher echo of exactly those, and dispatches them with the
-/// batch. A run that changed nothing suppresses nothing, so a later real edit to a
-/// declared file is never swallowed as the command's own echo.
+/// daemon records the bytes of exactly those as seen, and dispatches them with the batch.
+/// The watcher's echo of the write is then unchanged content, while an edit to a declared
+/// file, one that shares the echo's event included, is never swallowed as the command's own.
 module FsHotWatch.CommandPreprocessor
 
 open System
@@ -95,8 +95,8 @@ let private rebase (fromRoot: string) (toRoot: string) (path: string) =
 
 /// The declared write paths in the form the batch's watcher reports them. A native
 /// watcher reports real paths, and a repository root behind a symbolic link then
-/// arrives in a form the configuration never wrote. The daemon suppresses a write's
-/// echo by exact path, so a `Modified` path in the wrong form is an echo that
+/// arrives in a form the configuration never wrote. The daemon records a write's
+/// content by exact path, so a `Modified` path in the wrong form is an echo that
 /// re-triggers the command that wrote it — a loop. The batch is the evidence: when it
 /// holds paths under the real root, that is the form to report.
 let private inWatcherForm (repoRoot: string) (changedFiles: string list) (paths: string list) : string list =
