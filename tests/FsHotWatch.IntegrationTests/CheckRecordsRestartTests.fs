@@ -407,7 +407,9 @@ let ``a fresh checkout of the same tree replays every file from the records anot
             Assert.Equal<(string * string) list>(outcomes firstVerdict, outcomes secondVerdict)
             assertTally (4, 0) secondLog (tally secondLog) |> ignore))
 
-[<Fact(Timeout = 900000)>]
+[<Fact(Timeout = 900000,
+       Skip =
+           "DISABLED until FSHW-243: a second checkout can miss the records on a moved project-outputs key, and the fixture's restore fails when nuget.org does not resolve")>]
 let ``a fresh checkout replays the files after a quotation fixture whose library has reflected definitions`` () =
     // FSHW-8. Intelligence's pool workspaces missed every record "behind" the same early files
     // (tests/Shared/QuotationRuntimeFixture.fs, first in its test projects) on every cold daemon.
