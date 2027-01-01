@@ -39,8 +39,8 @@ let private isQueued (phase: PluginHost.RunPhase option) =
     | Some(PluginHost.RunPhase.AwaitingAdmission _) -> true
     | _ -> false
 
-/// Whether the daemon's monitor would stop the daemon over a wedge now.
-let private monitorStops (host: PluginHost.PluginHost) : bool =
+/// The plugins the daemon's monitor would stop the daemon over now.
+let private wedgedNow (host: PluginHost.PluginHost) : string list =
     PluginWedge.decideTick
         bound
         bound
@@ -52,16 +52,24 @@ let private monitorStops (host: PluginHost.PluginHost) : bool =
           LastActivityAt = host.AwakeNow() }
         Map.empty
     |> fst
-    |> List.exists (function
-        | PluginWedge.TickAction.DeclareWedged _ -> true
-        | _ -> false)
+    |> List.choose (function
+        | PluginWedge.TickAction.DeclareWedged(plugin, _, _) -> Some plugin
+        | _ -> None)
+    |> List.sort
 
-/// `build` in the status reply the daemon sends, as the CLI parses it.
-let private statusOf (host: PluginHost.PluginHost) : ParsedPluginStatus =
-    (parseStatuses (Ipc.DaemonRpcTarget(IpcTests.defaultRpcConfig host).GetPluginStatus "build")).["build"]
+/// Whether the daemon's monitor would stop the daemon over a wedge now.
+let private monitorStops (host: PluginHost.PluginHost) : bool = not (wedgedNow host).IsEmpty
 
-let private rendered (mode: RenderMode) (parsed: ParsedPluginStatus) : string =
-    renderPlugin mode true DateTime.UtcNow "build" parsed |> String.concat "\n"
+/// `plugin` in the status reply the daemon sends, as the CLI parses it.
+let private statusOfPlugin (plugin: string) (host: PluginHost.PluginHost) : ParsedPluginStatus =
+    (parseStatuses (Ipc.DaemonRpcTarget(IpcTests.defaultRpcConfig host).GetPluginStatus plugin)).[plugin]
+
+let private statusOf = statusOfPlugin "build"
+
+let private renderedPlugin (plugin: string) (mode: RenderMode) (parsed: ParsedPluginStatus) : string =
+    renderPlugin mode true DateTime.UtcNow plugin parsed |> String.concat "\n"
+
+let private rendered = renderedPlugin "build"
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a build held in heavy-run's queue past the bound is waiting, and the same build silent past it once admitted is wedged``
@@ -198,9 +206,190 @@ let ``a daemon keeps running while a plugin waits for admission past the bound, 
             test <@ recovery.Contains "wedged on 'build'" @>
         | other -> failwith $"the silence after the admission must stop the daemon, got %A{other}")
 
+/// The run a client asks for with `run-tests`, of one project whose host passes at once.
+let private testPrune (dir: string) =
+    TestPrune.TestPrunePlugin.create
+        (Path.Combine(dir, "test-prune.db"))
+        dir
+        (Some
+            [ { TestPrune.PluginTypes.TestConfig.Project = "QuickTests"
+                Command = "true"
+                Args = ""
+                Group = "default"
+                Environment = []
+                FilterTemplate = None
+                ClassJoin = " "
+                TimeoutSec = None
+                ReportVerificationFormat = TestPrune.PluginTypes.AutoDetect
+                Starvation = None
+                CheckSkip = None
+                NameHungTests = false
+                Weight = 1.0
+                AlwaysClasses = [] } ])
+        None
+        None
+        None
+        None
+        []
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a test run behind a build in heavy-run's queue waits with it, and is wedged when silent past the bound after the admission``
+    ()
+    =
+    withTempDir "queued-build-tests" (fun dir ->
+        let clock = ManualClock()
+
+        let host =
+            PluginHost.PluginHost(sharedChecker.Value, dir, awakeNow = HostClock.awakeUtcOn clock.Clock)
+
+        File.WriteAllText(Path.Combine(dir, "build.sh"), queuedBuild)
+        host.RegisterHandler(BuildPlugin.create "sh" "build.sh" [] (ProjectGraph()) [] None [] (Some 600))
+        host.RegisterHandler(testPrune dir)
+        host.EmitFileChanged(SourceChanged [ Path.Combine(dir, "Lib.fs") ])
+
+        try
+            waitUntilOr "the build to queue" (fun () -> isQueued (phaseOf host "build")) HangWaitMs
+            let asked = Async.StartAsTask(host.RunCommand("run-tests", [| "{}" |]))
+
+            waitUntilOr "the test run to be claimed" (fun () -> (phaseOf host "test-prune").IsSome) HangWaitMs
+            clock.Advance(bound * 3.0)
+
+            test <@ (wedgedNow host).IsEmpty @>
+
+            let waiting = statusOfPlugin "test-prune" host
+            test <@ Verdict.pluginOutcomeOf true DateTime.UtcNow waiting = Some Verdict.PluginOutcome.Running @>
+            let sentence = "waiting for build, which is waiting for admission since "
+
+            for mode in [ Compact; Verbose; Agent ] do
+                test <@ (mode, (renderedPlugin "test-prune" mode waiting).Contains sentence) = (mode, true) @>
+
+            File.WriteAllText(Path.Combine(dir, "admit"), "")
+            waitUntilOr "the build's admission" (fun () -> not (isQueued (phaseOf host "build"))) HangWaitMs
+
+            // The bound counts from the admission, for the build and for the run behind it.
+            clock.Advance(bound - TimeSpan.FromMilliseconds 1.0)
+            test <@ (wedgedNow host).IsEmpty @>
+            clock.Advance(TimeSpan.FromMilliseconds 1.0)
+            test <@ wedgedNow host = [ "build"; "test-prune" ] @>
+
+            File.WriteAllText(Path.Combine(dir, "finish"), "")
+            test <@ asked.Wait HangWait @>
+        finally
+            File.WriteAllText(Path.Combine(dir, "admit"), "")
+            File.WriteAllText(Path.Combine(dir, "finish"), "")
+            waitForTerminalStatus host "build" HangWaitMs)
+
+/// A plugin that, on a finished build, runs `work` under `key` and the shared build outputs.
+let private outputsUser
+    (name: string)
+    (key: string)
+    (work: PluginCtx<unit> -> Async<unit>)
+    : PluginHandler<unit, unit> =
+    { Name = PluginName.create name
+      Init = ()
+      Update =
+        fun ctx state event ->
+            async {
+                match event with
+                | BuildCompleted _ ->
+                    ctx.RunExclusiveShared key "build-artifacts" (fun _ -> work ctx) (fun () -> Ready) ignore
+                    |> ignore
+                | Custom() -> ctx.ReportStatus(PluginStatus.completedNow "done" TimeSpan.Zero)
+                | _ -> ()
+
+                return state
+            }
+      Commands = []
+      Subscriptions = Set.ofList [ SubscribeBuildCompleted ]
+      CacheKey = None
+      PrepareCommit = None
+      Teardown = None }
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a daemon keeps running while a test run waits for a build held past the bound, and stops itself once the run is silent after``
+    ()
+    =
+    withTempDir "queued-daemon-tests" (fun dir ->
+        Directory.CreateDirectory(Path.Combine(dir, "src")) |> ignore
+        use admit = new ManualResetEventSlim(false)
+        use release = new ManualResetEventSlim(false)
+        let wedgeBound = TimeSpan.FromSeconds 1.0
+
+        let daemon =
+            Daemon.createWith
+                Unchecked.defaultof<_>
+                dir
+                { oneShotDaemonOptions with
+                    WedgeMonitor =
+                        { Bound = wedgeBound
+                          Every = TimeSpan.FromMilliseconds 50.0 } }
+
+        // Registered first, so it is sent the event first; the test run starts only once the
+        // build holds the outputs.
+        use buildHolds = new ManualResetEventSlim(false)
+
+        daemon.RegisterHandler(
+            outputsUser "build" "build" (fun ctx ->
+                async {
+                    use _ = ctx.AwaitAdmission()
+                    buildHolds.Set()
+                    do! Async.AwaitWaitHandle admit.WaitHandle |> Async.Ignore
+                })
+        )
+
+        let testRun =
+            outputsUser "test-prune" "tests" (fun _ -> Async.AwaitWaitHandle release.WaitHandle |> Async.Ignore)
+
+        daemon.RegisterHandler
+            { testRun with
+                Update =
+                    fun ctx state event ->
+                        async {
+                            do! Async.AwaitWaitHandle buildHolds.WaitHandle |> Async.Ignore
+                            return! testRun.Update ctx state event
+                        } }
+
+        use cts = new CancellationTokenSource()
+        let run = Async.StartAsTask(daemon.RunWithIpc($"fshw-{Guid.NewGuid():N}", cts))
+
+        let ended () =
+            try
+                run.Wait(HangWait)
+            with :? AggregateException ->
+                run.IsCompleted
+
+        try
+            test <@ daemon.Ready.Wait(HangWait) @>
+            daemon.Host.EmitBuildCompleted(BuildSucceeded)
+
+            waitUntilOr
+                "a wait of three bounds, or the daemon's end"
+                (fun () ->
+                    run.IsCompleted
+                    || match
+                        daemon.Host.RunningStamps()
+                        |> List.tryFind (fun stamp -> stamp.Plugin = "test-prune")
+                       with
+                       | Some stamp -> daemon.Host.AwakeNow() - stamp.StartedAt >= wedgeBound * 3.0
+                       | None -> false)
+                HangWaitMs
+
+            test <@ not run.IsCompleted && not cts.IsCancellationRequested @>
+            admit.Set()
+            test <@ ended () @>
+        finally
+            admit.Set()
+            release.Set()
+
+        match Interruption.tryRead dir with
+        | Some { Cause = Interruption.Stopped(DaemonStop.Wedged recovery) } ->
+            test <@ recovery.Contains "wedged on 'test-prune'" @>
+        | other -> failwith $"the test run's silence after the admission must stop the daemon, got %A{other}")
+
 [<Theory>]
 [<InlineData("""{"since":"soon","awakeElapsedMs":1}""")>]
 [<InlineData("""{"since":"2026-01-01T00:00:00Z"}""")>]
+[<InlineData("""{"since":"2026-01-01T00:00:00Z","awakeElapsedMs":1,"behind":7}""")>]
 [<InlineData("true")>]
 let ``a wait for admission that cannot be read makes the status unreadable`` (wait: string) =
     let reply =

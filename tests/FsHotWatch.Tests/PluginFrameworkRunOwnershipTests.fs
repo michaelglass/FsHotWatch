@@ -17,10 +17,11 @@ let ``failed queued starter is acknowledged after the tail accepts handoff`` () 
     use releaseTail = new System.Threading.ManualResetEventSlim(false)
     use acknowledged = new System.Threading.ManualResetEventSlim(false)
     let scheduler = SharedRunScheduler()
-    Assert.Equal(Some Ready, scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted))
+    Assert.Equal(Some Ready, scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted))
 
     let failed =
         scheduler.ClaimOrQueue(
+            "plugin",
             "artifacts",
             fun _ ->
                 SharedStartFailed(fun outcome ->
@@ -33,6 +34,7 @@ let ``failed queued starter is acknowledged after the tail accepts handoff`` () 
 
     let tail =
         scheduler.ClaimOrQueue(
+            "plugin",
             "artifacts",
             fun state ->
                 Assert.Equal(Ready, state)
@@ -55,7 +57,7 @@ let ``failed queued starter is acknowledged after the tail accepts handoff`` () 
 
     Assert.True(acknowledged.IsSet, "completed handoff must acknowledge the failed starter")
     scheduler.Release("artifacts", Ready)
-    Assert.Equal(Some Ready, scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted))
+    Assert.Equal(Some Ready, scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted))
 
 [<Theory(Timeout = SyncHangBackstopMs)>]
 [<InlineData("classification")>]
@@ -74,7 +76,7 @@ let ``exclusive ownership survives shared completion processing`` (blockedStage:
     let services =
         { defaultServices with
             Processes = None
-            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+            ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
             ReleaseSharedRun =
                 fun key state ->
                     pause "handoff"
@@ -404,7 +406,7 @@ let ``shared classification or release failure retires work without folding a su
         registerHandler
             { defaultServices with
                 Processes = None
-                ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue(key, start)
+                ClaimOrQueueSharedRun = fun key start -> scheduler.ClaimOrQueue("plugin", key, start)
                 ReleaseSharedRun =
                     fun key state ->
                         scheduler.Release(key, state)
@@ -428,7 +430,7 @@ let ``shared classification or release failure retires work without folding a su
     | Ready -> Assert.True(releaseFails)
     | Invalid unusable -> Assert.Contains("classifier faulted", Unusable.describe unusable)
 
-    Assert.Equal(Some resource, scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted))
+    Assert.Equal(Some resource, scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted))
     scheduler.Release("artifacts", Ready)
 
 [<Fact(Timeout = 15000)>]
@@ -511,7 +513,7 @@ let ``a terminal before shared admission cannot cache work that is claimed or qu
     let scheduler = SharedRunScheduler()
 
     if queued then
-        Assert.Equal(Some Ready, scheduler.ClaimOrQueue("artifacts", fun _ -> SharedStarted))
+        Assert.Equal(Some Ready, scheduler.ClaimOrQueue("plugin", "artifacts", fun _ -> SharedStarted))
 
     let release = System.Threading.Tasks.TaskCompletionSource<unit>()
     let entered = System.Threading.Tasks.TaskCompletionSource<unit>()
@@ -564,7 +566,7 @@ let ``a terminal before shared admission cannot cache work that is claimed or qu
             { defaultServices with
                 TaskCache = Some cache
                 Processes = None
-                ClaimOrQueueSharedRun = fun resource start -> scheduler.ClaimOrQueue(resource, start)
+                ClaimOrQueueSharedRun = fun resource start -> scheduler.ClaimOrQueue("plugin", resource, start)
                 ReleaseSharedRun = fun resource state -> scheduler.Release(resource, state) }
             handler
 
