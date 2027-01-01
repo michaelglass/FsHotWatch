@@ -6,7 +6,9 @@
 /// overrunning its 600 s budget, with 60 s per-test cancellations as the knock-on, and
 /// every class passed when re-run alone. Nothing told those reds apart from real ones.
 ///
-/// The rule this module encodes, and nothing looser:
+/// A project may instead declare that exactly its timed-out tests are re-run, whatever the
+/// load: that rule is `TimeoutRerun`'s (ADR-085). The rule this module encodes for a whole
+/// project, and nothing looser:
 ///
 ///   * a project DECLARES that a timeout under measured starvation means "re-run alone"
 ///     (`.fshw.json` `tests.projects[].starvation`), optionally for named classes only;
@@ -30,8 +32,7 @@ open System.Text.RegularExpressions
 open FsHotWatch
 open FsHotWatch.Events
 
-/// What a project declared. Its presence is the declaration: there is one behaviour,
-/// "re-run alone", and a project that does not declare it is never re-run.
+/// When a whole project that timed out is re-run alone (`"onTimeout": "rerun-alone"`).
 type Policy =
     {
         /// The classes the declaration covers; empty covers the whole project.
@@ -70,9 +71,26 @@ module Policy =
         || policy.Classes
            |> List.exists (fun declared -> testClass = declared || testClass.StartsWith(declared + "+"))
 
+/// The `onTimeout` a declaration names, before the keys that go with it are read.
+[<RequireQualifiedAccess; Struct>]
+type private Behaviour =
+    | WholeProject
+    | OnlyTests
+
+/// What a project declared in `tests.projects[].starvation`. A project that declares nothing
+/// is never re-run.
+[<RequireQualifiedAccess>]
+type Declared =
+    /// `"rerun-alone"`: the project's whole selection, when the box was measured starved.
+    | ProjectWhenStarved of Policy
+    /// `"rerun-tests"`: exactly the timed-out tests, whatever the load (`TimeoutRerun`,
+    /// ADR-085). The regular expressions are `Policy.TimeoutMessages`'.
+    | TimedOutTests of timeoutMessages: string list
+
+module Declared =
     /// Parse `tests.projects[].starvation`. Refuses anything it cannot honour, so a typo
     /// is a config error rather than a declaration that silently never applies.
-    let parse (key: string) (element: JsonElement) : Result<Policy, string> =
+    let parse (key: string) (element: JsonElement) : Result<Declared, string> =
         let number (name: string) (fallback: float) (valid: float -> bool) (expected: string) =
             match element.TryGetProperty name with
             | true, v when v.ValueKind = JsonValueKind.Number && valid (v.GetDouble()) -> Ok(v.GetDouble())
@@ -82,18 +100,15 @@ module Policy =
         if element.ValueKind <> JsonValueKind.Object then
             Error $"%s{key}: expected an object such as {{ \"onTimeout\": \"rerun-alone\" }}"
         else
-            let unknown =
-                element.EnumerateObject()
-                |> Seq.map _.Name
-                |> Seq.filter (fun name ->
-                    not (List.contains name [ "onTimeout"; "classes"; "loadPerCore"; "share"; "timeoutMessages" ]))
-                |> Seq.toList
-
-            let onTimeout =
+            let behaviour =
                 match element.TryGetProperty "onTimeout" with
-                | true, v when v.ValueKind = JsonValueKind.String && v.GetString() = "rerun-alone" -> Ok()
-                | true, v -> Error $"%s{key}.onTimeout: %s{v.GetRawText()} — the only behaviour is \"rerun-alone\""
-                | false, _ -> Error $"%s{key}: \"onTimeout\" is required (\"rerun-alone\")"
+                | true, v when v.ValueKind = JsonValueKind.String && v.GetString() = "rerun-alone" ->
+                    Ok Behaviour.WholeProject
+                | true, v when v.ValueKind = JsonValueKind.String && v.GetString() = "rerun-tests" ->
+                    Ok Behaviour.OnlyTests
+                | true, v ->
+                    Error $"%s{key}.onTimeout: %s{v.GetRawText()} — expected \"rerun-alone\" or \"rerun-tests\""
+                | false, _ -> Error $"%s{key}: \"onTimeout\" is required (\"rerun-alone\" or \"rerun-tests\")"
 
             let classes =
                 match element.TryGetProperty "classes" with
@@ -140,30 +155,48 @@ module Policy =
                             $"%s{key}.timeoutMessages: expected an array of non-blank regular expressions, each one that compiles"
                 | true, _ -> Error $"%s{key}.timeoutMessages: expected an array of regular expressions"
 
-            match
-                unknown,
-                onTimeout,
-                classes,
-                timeoutMessages,
-                number "loadPerCore" DefaultLoadPerCore (fun v -> v >= 0.0) "a number ≥ 0",
-                number "share" DefaultStarvedShare (fun v -> v > 0.0 && v <= 1.0) "a number in (0, 1]"
-            with
-            | (_ :: _ as names), _, _, _, _, _ ->
-                let listed = names |> String.concat ", "
+            /// Refuse a key the declared behaviour does not read.
+            let onlyKeys (behaviour: string) (known: string list) =
+                match
+                    element.EnumerateObject()
+                    |> Seq.map _.Name
+                    |> Seq.filter (fun name -> not (List.contains name known))
+                    |> Seq.toList
+                with
+                | [] -> Ok()
+                | names ->
+                    let listed = names |> String.concat ", "
+                    let expected = known |> String.concat ", "
+                    Error $"%s{key}: unknown key(s) %s{listed} — \"%s{behaviour}\" takes %s{expected}"
 
-                Error
-                    $"%s{key}: unknown key(s) %s{listed} — expected onTimeout, classes, loadPerCore, share, timeoutMessages"
-            | [], Ok(), Ok classes, Ok timeoutMessages, Ok loadPerCore, Ok share ->
-                Ok
-                    { Classes = classes
-                      LoadPerCore = loadPerCore
-                      StarvedShare = share
-                      TimeoutMessages = timeoutMessages }
-            | [], Error e, _, _, _, _
-            | [], _, Error e, _, _, _
-            | [], _, _, Error e, _, _
-            | [], _, _, _, Error e, _
-            | [], _, _, _, _, Error e -> Error e
+            behaviour
+            |> Result.bind (fun behaviour ->
+                match behaviour with
+                | Behaviour.OnlyTests ->
+                    onlyKeys "rerun-tests" [ "onTimeout"; "timeoutMessages" ]
+                    |> Result.bind (fun () -> timeoutMessages)
+                    |> Result.map Declared.TimedOutTests
+                | Behaviour.WholeProject ->
+                    match
+                        onlyKeys "rerun-alone" [ "onTimeout"; "classes"; "loadPerCore"; "share"; "timeoutMessages" ],
+                        classes,
+                        timeoutMessages,
+                        number "loadPerCore" Policy.DefaultLoadPerCore (fun v -> v >= 0.0) "a number ≥ 0",
+                        number "share" Policy.DefaultStarvedShare (fun v -> v > 0.0 && v <= 1.0) "a number in (0, 1]"
+                    with
+                    | Ok(), Ok classes, Ok timeoutMessages, Ok loadPerCore, Ok share ->
+                        Ok(
+                            Declared.ProjectWhenStarved
+                                { Classes = classes
+                                  LoadPerCore = loadPerCore
+                                  StarvedShare = share
+                                  TimeoutMessages = timeoutMessages }
+                        )
+                    | Error e, _, _, _, _
+                    | _, Error e, _, _, _
+                    | _, _, Error e, _, _
+                    | _, _, _, Error e, _
+                    | _, _, _, _, Error e -> Error e)
 
 /// One reading of the 1-minute load average.
 type Sample = { At: DateTime; Load: float }
@@ -190,14 +223,20 @@ module Reading =
             float (starvedCount policy reading)
             >= policy.StarvedShare * float samples.Length
 
-    /// The load as one sentence: range, cores, and how many samples were over the threshold.
-    let describe (policy: Policy) (reading: Reading) : string =
+    /// The load as its range and the cores it is measured against.
+    let range (reading: Reading) : string =
         match reading.Samples with
         | [] -> $"no load samples (no load average on this platform) on %d{reading.Cores} cores"
         | samples ->
             let loads = samples |> List.map _.Load
+            $"load %.1f{List.min loads}–%.1f{List.max loads} on %d{reading.Cores} cores"
 
-            $"load %.1f{List.min loads}–%.1f{List.max loads} on %d{reading.Cores} cores; \
+    /// The load as one sentence: range, cores, and how many samples were over the threshold.
+    let describe (policy: Policy) (reading: Reading) : string =
+        match reading.Samples with
+        | [] -> range reading
+        | samples ->
+            $"%s{range reading}; \
               %d{starvedCount policy reading} of %d{samples.Length} samples at ≥ %.1f{policy.LoadPerCore}/core"
 
 /// Samples the load average on a timer while one attempt runs.
@@ -277,10 +316,10 @@ let private field (node: JsonNode) (name: string) : string =
 
 /// xUnit's own timeout, or a failure whose message matches one the project declared
 /// (`Policy.TimeoutMessages`, ADR-064).
-let private isTimeoutRow (policy: Policy) (row: JsonNode) =
+let private isTimeoutRow (timeoutMessages: string list) (row: JsonNode) =
     field (row["extra"]) "exception" = "Xunit.Sdk.TestTimeoutException"
     || (field row "message").StartsWith("Test execution timed out after")
-    || policy.TimeoutMessages
+    || timeoutMessages
        |> List.exists (fun pattern ->
            Regex.IsMatch(field row "message", pattern, RegexOptions.CultureInvariant, TimeSpan.FromSeconds 1.0))
 
@@ -294,13 +333,40 @@ let private classOf (row: JsonNode) =
         if dot > 0 then name.Substring(0, dot) else name
     | t -> t
 
+/// A failed row of a CTRF report that ended at a time limit.
+type TimedOutRow =
+    {
+        Name: string
+        Class: string
+        /// `Class.method`, as the runner's method filter takes it; `None` when the row does not
+        /// name its method.
+        FullMethod: string option
+        Duration: TimeSpan
+    }
+
+let private rowOf (row: JsonNode) : TimedOutRow =
+    { Name = field row "name"
+      Class = classOf row
+      FullMethod =
+        // slop: allow a CTRF row is a third-party document, and this is where it is parsed.
+        match field (row["extra"]) "type", field (row["extra"]) "method" with
+        | "", _
+        | _, "" -> None
+        | testClass, testMethod -> Some $"%s{testClass}.%s{testMethod}"
+      Duration =
+        match row["duration"] with
+        | :? JsonValue as v ->
+            match v.TryGetValue<float>() with
+            | true, ms -> TimeSpan.FromMilliseconds ms
+            | _ -> TimeSpan.Zero
+        | _ -> TimeSpan.Zero }
+
 /// The timed-out tests of a CTRF report, when EVERY failed or unrecognised row is a
-/// timeout in a class `policy` covers; otherwise why not. A report with no failed row
-/// names no timeout either.
-let timeoutsOfReport (policy: Policy) (json: string) : Result<string list, string> =
+/// timeout; otherwise why not. A report with no failed row names no timeout either.
+let timedOutRows (timeoutMessages: string list) (json: string) : Result<TimedOutRow list, string> =
     let rows =
         try
-            match JsonNode.Parse json with
+            match Ctrf.parseReport json with
             | null -> None
             | root ->
                 let tests =
@@ -321,11 +387,7 @@ let timeoutsOfReport (policy: Policy) (json: string) : Result<string list, strin
             rows
             |> List.filter (fun r -> not (List.contains (field r "status") [ "passed"; "skipped"; "pending" ]))
 
-        let notTimeouts = red |> List.filter (isTimeoutRow policy >> not)
-
-        let undeclared =
-            red
-            |> List.filter (fun r -> isTimeoutRow policy r && not (Policy.covers policy (classOf r)))
+        let notTimeouts = red |> List.filter (isTimeoutRow timeoutMessages >> not)
 
         // A test that threw a raw exception is counted in `summary.failed` (and
         // `other`) with no row (see `Ctrf`), so rows alone cannot show that every
@@ -337,18 +399,25 @@ let timeoutsOfReport (policy: Policy) (json: string) : Result<string list, strin
             | Some s -> s.Failed + s.Other - red.Length
             | None -> 0
 
-        match red, notTimeouts, undeclared with
+        match red, notTimeouts with
         | _ when rowless > 0 ->
             Error
                 $"its summary counts %d{rowless} failure(s) with no row, which cannot be shown to be a timeout; an assertion failure is never re-run"
-        | [], _, _ -> Error "its report names no failed test"
-        | _, (_ :: _), _ ->
+        | [], _ -> Error "its report names no failed test"
+        | _, (_ :: _) ->
             let names = notTimeouts |> List.map (fun r -> field r "name") |> String.concat ", "
             Error $"not every failure was a timeout (%s{names}); an assertion failure is never re-run"
-        | _, [], (_ :: _) ->
-            let names = undeclared |> List.map classOf |> List.distinct |> String.concat ", "
-            Error $"timed-out class(es) %s{names} are not covered by the starvation declaration"
-        | _, [], [] -> Ok(red |> List.map (fun r -> field r "name"))
+        | _, [] -> Ok(red |> List.map rowOf)
+
+/// The names of `timedOutRows`, when `policy` covers the class of every one.
+let timeoutsOfReport (policy: Policy) (json: string) : Result<string list, string> =
+    timedOutRows policy.TimeoutMessages json
+    |> Result.bind (fun rows ->
+        match rows |> List.filter (fun r -> not (Policy.covers policy r.Class)) with
+        | [] -> Ok(rows |> List.map _.Name)
+        | undeclared ->
+            let names = undeclared |> List.map _.Class |> List.distinct |> String.concat ", "
+            Error $"timed-out class(es) %s{names} are not covered by the starvation declaration")
 
 /// Decide what a project's result becomes. `selection` is the classes the run filtered
 /// the project to (`None` when it ran in full); `reportJson` is its CTRF report.

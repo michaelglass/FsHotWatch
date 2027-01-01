@@ -186,14 +186,21 @@ let private verdictOf (configPath: string) (scope: RunScope) (xmlPaths: string l
     | Result.Error reason -> Unreadable reason
 
 /// The reports `reports` names for the run `runId`: a run-scoped set becomes the exact
-/// files in that run's directory; searched and named reports do not depend on the run.
+/// files in that run's directory, with what the re-run of a project's timed-out tests measured
+/// beside the project's own when there was one (`Ctrf.timeoutRerunDir`); searched and named reports do not depend on the run.
 let reportsForRun (runId: System.Guid) (reports: CoverageReports) : CoverageReports =
     match reports with
     | CoverageReports.OfRun(repoRoot, projects) ->
         let runDir = FsHotWatch.Ctrf.runDir repoRoot runId
 
-        projects
-        |> List.map (FsHotWatch.Ctrf.coverageReportPath runDir)
+        let rerunDir = FsHotWatch.Ctrf.timeoutRerunDir runDir
+
+        let reruns =
+            projects
+            |> List.map (FsHotWatch.Ctrf.coverageReportPath rerunDir)
+            |> List.filter System.IO.File.Exists
+
+        (projects |> List.map (FsHotWatch.Ctrf.coverageReportPath runDir)) @ reruns
         |> CoverageReports.Named
     | CoverageReports.SearchUnder _
     | CoverageReports.Named _ -> reports

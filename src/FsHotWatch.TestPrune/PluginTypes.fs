@@ -375,9 +375,8 @@ type TestConfig =
         /// changed (`.fshw.json` `alwaysClasses`). For tests that read the source
         /// tree as data, which no symbol edge leads to. See `AlwaysClasses`.
         AlwaysClasses: string list
-        /// `starvation`: what a timeout under measured CPU starvation means for this project
-        /// (`Starvation.Policy`). `None`, the default, reports every timeout as it is.
-        Starvation: Starvation.Policy option
+        /// `starvation`: what a timeout means for this project (`Starvation.Declared`). `None`, the default, reports every timeout as it is.
+        Starvation: Starvation.Declared option
         /// `checkSkipClasses`: the classes a `check` leaves out when it widens this project
         /// to whole-project for a reason the change did not cause (`CheckSkip`). `None`,
         /// the default, runs every class on every widening.

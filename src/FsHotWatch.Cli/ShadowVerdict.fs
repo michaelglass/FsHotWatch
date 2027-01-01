@@ -908,7 +908,7 @@ let ofVerdict (repoRoot: string) (v: Verdict.Verdict) : Observation =
                         Passed = s.Passed
                         Failed = s.Failed
                         Skipped = s.Skipped }
-                    Passed = s.Failed = 0 || (s.StarvedRerun |> Option.exists _.PassedAlone)
+                    Passed = s.Failed = 0 || (s.Rerun |> Option.exists _.Passed)
                     FailedTests =
                       namedFailures
                           (timedOut.Contains(runToken run.RunId, s.Project))

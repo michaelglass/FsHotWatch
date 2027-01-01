@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- feat: `tests.projects[].starvation` takes `"onTimeout": "rerun-tests"` (ADR-085, FSHW-231). When every failure of a
+  project ended at a time limit, exactly those tests run once more, by themselves, after the rest of the run, and the
+  project is green only when they pass there. A failed assertion is never run again. `<Project>.timeout-rerun.json` in the
+  run directory names each test with both durations and the load during the first attempt.
+- BREAKING (API): `TestConfig.Starvation` is a `Starvation.Declared option`, and `Starvation.Policy.parse` is
+  `Starvation.Declared.parse`.
+
 ## 0.13.0-alpha.140 - 2027-01-01
 
 - fix: the additive-model shadow compares the whole project model, not the projects checked so far (FSHW-229). At a cold

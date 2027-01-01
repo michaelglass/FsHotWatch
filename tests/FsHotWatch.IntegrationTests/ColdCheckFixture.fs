@@ -1,6 +1,7 @@
 module FsHotWatch.Tests.ColdCheckFixture
 
 open System
+open System.Collections.Concurrent
 open System.Diagnostics
 open System.IO
 open System.Text.Json
@@ -15,9 +16,28 @@ open FsHotWatch.Tests.TestHelpers
 // This does not decide the separate explicit-baseline CLI policy.
 
 type private Child =
-    { Process: Process
-      Stdout: System.Threading.Tasks.Task<string>
-      Stderr: System.Threading.Tasks.Task<string> }
+    {
+        Process: Process
+        Stdout: System.Threading.Tasks.Task<string>
+        /// Each line of stderr as it arrives, where a daemon logs; `Stderr` is all of it, once the
+        /// stream has closed.
+        StderrLines: ConcurrentQueue<string>
+        Stderr: System.Threading.Tasks.Task<string>
+    }
+
+let private readLines (stream: StreamReader) (lines: ConcurrentQueue<string>) =
+    task {
+        let mutable line = ""
+
+        while not (isNull line) do
+            let! next = stream.ReadLineAsync()
+            line <- next
+
+            if not (isNull line) then
+                lines.Enqueue line
+
+        return String.concat "\n" lines
+    }
 
 let private start (environment: (string * string) list) root executable (arguments: string list) =
     let info = ProcessStartInfo(executable: string)
@@ -35,10 +55,12 @@ let private start (environment: (string * string) list) root executable (argumen
 
     arguments |> List.iter info.ArgumentList.Add
     let childProcess = Process.Start info
+    let stderrLines = ConcurrentQueue<string>()
 
     { Process = childProcess
       Stdout = childProcess.StandardOutput.ReadToEndAsync()
-      Stderr = childProcess.StandardError.ReadToEndAsync() }
+      StderrLines = stderrLines
+      Stderr = readLines childProcess.StandardError stderrLines }
 
 let private disposeChild child =
     try
@@ -272,8 +294,9 @@ let withDaemonLog (log: string) (failure: exn) : exn =
     | _ -> Exception($"%s{failure.Message}\n\n--- owned daemon output ---\n%s{log}", failure)
 
 /// Own a foreground daemon in `root` for `body`, then stop it. `requireCold`: no earlier daemon
-/// has run here. The body's result, and the daemon's own output once it has stopped.
-let withDaemonOutput requireCold clock root body =
+/// has run here. `body` also gets a question to ask while the daemon runs: has it logged this
+/// message? The body's result, and the daemon's own output once it has stopped.
+let private withOwnedDaemon requireCold clock root (body: string -> (string -> bool) -> 'T) =
     if requireCold then
         Assert.False(Directory.Exists(Path.Combine(root, ".fshw")))
 
@@ -298,7 +321,14 @@ let withDaemonOutput requireCold clock root body =
                 Assert.Fail(output clock daemon)
 
             Assert.Equal(string daemon.Process.Id, File.ReadAllText(Path.Combine(root, ".fshw", "daemon.pid")))
-            Ok(body cli)
+
+            let logged (message: string) =
+                // slop: allow the daemon's log is text. Callers pass a message built by the product's
+                // own function for it, and a line is that message after its tag and time.
+                daemon.StderrLines
+                |> Seq.exists (fun line -> line.EndsWith(message, StringComparison.Ordinal))
+
+            Ok(body cli logged)
         with failure ->
             Error failure
 
@@ -319,9 +349,17 @@ let withDaemonOutput requireCold clock root body =
 
         raise (withDaemonLog (daemonLog daemon) (Exception(killed, failure)))
 
+/// `withOwnedDaemon` for a body that reads nothing of the daemon's log while it runs.
+let withDaemonOutput requireCold clock root (body: string -> 'T) =
+    withOwnedDaemon requireCold clock root (fun cli _ -> body cli)
+
 /// Own a foreground daemon in a tree no daemon has run in, for `body`.
 let withDaemon clock root body =
     withDaemonOutput true clock root body |> fst
+
+/// `withDaemon`, for a body that also asks whether the running daemon has logged a message.
+let withDaemonLogging clock root body =
+    withOwnedDaemon true clock root body |> fst
 
 /// Run one verb against the owned daemon and read the verdict it left behind.
 let private verb clock root cli (name: string) (flags: string list) =
