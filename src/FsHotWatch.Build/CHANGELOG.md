@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- fix: a finished build is stored under the key of the inputs it was launched with. It was stored under the key of the
+  tree as it stood when the result arrived, so an edit saved while the build ran could replay "built (cached)" over
+  outputs that never held it (FSHW-246).
+- fix: the build key moves when a file a project's items name changes (`EmbeddedResource`, `Content`, `None`, an SDK's
+  default `**/*.resx`), and when a file it imports changes: an explicit `<Import>`, or an outer `Directory.Build.props`
+  the nearest one imports (FSHW-246).
+- **BREAKING**: `BuildMsg.BuildDone` carries a fourth field, `launchedUnder`, the key its result may be stored under.
+
 ## 0.7.0-alpha.67 - 2027-01-01
 
 - fix: a compile error's ledger entry holds in `detail` the line the build printed, which names the source file. The

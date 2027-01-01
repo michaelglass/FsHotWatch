@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: clearing one file's cached results finds a file whose path holds an `@` (`src/@types/x.fs`) (FSHW-246).
+- feat: `ProjectInputs.declaredBy`, the files a project's build reads besides its compile items and project references:
+  what it imports, and what its items name. `ProcessHelper.isToolNotRestored` says whether the SDK refused to run a
+  local tool that is not restored (FSHW-246).
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
 - fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in

@@ -567,8 +567,9 @@ let internal createWith
                                     )
                                 )
                             | ProcessOutcome.Failed(exitCode, _) ->
-                                // A command something killed gave no answer about its inputs.
-                                if (terminatingSignalOf processResult).IsSome then
+                                // A command something killed, or whose tool is not restored, gave
+                                // no answer about its inputs.
+                                if (terminatingSignalOf processResult).IsSome || isToolNotRestored output then
                                     ctx.WithholdFromCache()
 
                                 ctx.ReportErrors

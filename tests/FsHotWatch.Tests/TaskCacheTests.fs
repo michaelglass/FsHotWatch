@@ -596,6 +596,17 @@ let ``FileTaskCache keeps only the newest entry per plugin+file`` () =
         test <@ (cache.TryGet key (hash "v2")).IsNone @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``FileTaskCache ClearFile finds the entry of a file whose path holds an at sign`` () =
+    withTempDir "filecache-at-path" (fun tmpDir ->
+        let cache = FileTaskCache(tmpDir) :> ITaskCache
+        let kept = makeResult "h2"
+        cache.Set (ck "lint" "a/@b/x.fs") (hash "h1") (makeResult "h1")
+        cache.Set (ck "lint" "a/@b/y.fs") (hash "h2") kept
+        cache.ClearFile "a/@b/x.fs"
+        test <@ cache.TryGet (ck "lint" "a/@b/x.fs") (hash "h1") = None @>
+        test <@ cache.TryGet (ck "lint" "a/@b/y.fs") (hash "h2") = Some kept @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``FileTaskCache pruning never touches a DIFFERENT plugin or file`` () =
     withTempDir "ftc-prune-scope" (fun tmpDir ->
         let cache = FileTaskCache(tmpDir) :> ITaskCache

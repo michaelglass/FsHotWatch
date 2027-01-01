@@ -120,7 +120,15 @@ type BuildState =
 /// the outcome via `buildSummary`, the same pure helper the worker logs with, so
 /// the two can never disagree.
 type BuildMsg =
-    | BuildDone of outcome: BuildOutcome * entries: ErrorEntry list * elapsed: TimeSpan
+    /// `launchedUnder` is the build key of the inputs as they were when the command started,
+    /// the only key its result may be stored under: an edit that lands while it runs is in the
+    /// tree by the time this message folds, and not in what was built. `None` when the command
+    /// never started, or its inputs could not be read then: such a result is not stored.
+    | BuildDone of
+        outcome: BuildOutcome *
+        entries: ErrorEntry list *
+        elapsed: TimeSpan *
+        launchedUnder: ContentHash option
     /// The `force-rebuild` command's intent. The command acknowledges once the state
     /// this message folds into is committed.
     | ForceRebuildRequested
@@ -130,9 +138,9 @@ type BuildMsg =
 /// vouch for them.
 let internal classifyBuildMsg (summary: BuildOutcome -> ErrorEntry list -> string) (message: BuildMsg) =
     match message with
-    | BuildDone(BuildPassed _, _, _) -> Ready
-    | BuildDone(BuildArtifactsStale(stale, _), _, _) -> Invalid(Unusable.StaleOutputs stale)
-    | BuildDone((BuildOutputFailed _ | BuildStopped _) as outcome, entries, _) ->
+    | BuildDone(BuildPassed _, _, _, _) -> Ready
+    | BuildDone(BuildArtifactsStale(stale, _), _, _, _) -> Invalid(Unusable.StaleOutputs stale)
+    | BuildDone((BuildOutputFailed _ | BuildStopped _) as outcome, entries, _, _) ->
         Invalid(Unusable.Failed(summary outcome entries))
     | ForceRebuildRequested -> Invalid(Unusable.Failed "a build worker returned a command instead of a build outcome")
 
@@ -396,17 +404,22 @@ let internal computeBuildCacheKey
     (inputsHash: string)
     : ContentHash =
     FsHotWatch.TaskCache.merkleCacheKey
-        // v3: a v2 store can hold the red of a build that was stopped (FSHW-190), as a v1
-        // store can a stale-artifact red. This version writes neither.
-        [ "plugin-version", "build-merkle-v3"
+        // v4: a v3 store can hold a build under the key of an edit it never read. A v2 store
+        // can hold the red of a build that was stopped (FSHW-190), a v1 store a
+        // stale-artifact red. This version writes none of them.
+        [ "plugin-version", "build-merkle-v4"
           "command", buildCommand
           "args", buildArgs
           "depends-on", String.concat "," (List.sort dependsOn)
           "inputs", inputsHash ]
 
 /// build all-inputs merkle. Hashes the on-disk CONTENT of every source
-/// file the project graph knows about, plus every .fsproj — every input, every
-/// `Compute`, with no memo.
+/// file the project graph knows about, plus every project file and what it imports or names
+/// in an item (`ProjectInputs.declaredBy`) — every input, every `Compute`, with no memo.
+///
+/// A compile item the build generates (`obj/…/App.AssemblyInfo.fs`) is an output, not an
+/// input: hashed, it would move the key between a build's launch and the next lookup, and no
+/// first build would ever be replayed.
 ///
 /// Do NOT reintroduce a memo keyed on mtime. `rsync -a`/`cp -p`/`tar -x`/a git
 /// checkout restoring an old mtime all change CONTENT while PRESERVING mtime, so a
@@ -424,10 +437,18 @@ type internal BuildInputsHasher(graph: FsHotWatch.ProjectGraph.IProjectGraphRead
         if not (File.Exists path) then
             None
         else
-            Some(FsHotWatch.CheckCache.sha256Hex (File.ReadAllText path))
+            // The bytes, not the text: an embedded resource may be no text at all.
+            Some(FsHotWatch.ContentHash.ofBytes (File.ReadAllBytes path))
 
     member _.Compute() : string =
-        let sourceFiles = graph.GetAllFiles() |> List.map AbsFilePath.value
+        let sourceFiles =
+            graph.GetAllFiles()
+            |> List.filter (fun file ->
+                graph.GetProjectsForFile file
+                |> List.exists (fun project ->
+                    FsHotWatch.PathFilter.isGeneratedFor (AbsProjectPath.value project) (AbsFilePath.value file))
+                |> not)
+            |> List.map AbsFilePath.value
 
         let projectFiles = graph.GetAllProjects() |> List.map AbsProjectPath.value
 
@@ -444,14 +465,12 @@ type internal BuildInputsHasher(graph: FsHotWatch.ProjectGraph.IProjectGraphRead
         //
         // Found per project by MSBuild's own nearest-ancestor rule
         // (`StructureFiles.implicitImportsFor`), so a file MSBuild would not import
-        // cannot invalidate a build it could not have affected.
-        let implicitImports =
-            projectFiles
-            |> List.collect FsHotWatch.StructureFiles.implicitImportsFor
-            |> List.distinct
+        // cannot invalidate a build it could not have affected. `declaredBy` follows what
+        // those and the project import in turn, and adds the files their items name.
+        let declared = projectFiles |> List.collect FsHotWatch.ProjectInputs.declaredBy
 
         let allInputs =
-            (sourceFiles @ projectFiles @ implicitImports) |> List.distinct |> List.sort
+            (sourceFiles @ projectFiles @ declared) |> List.distinct |> List.sort
 
         let sb = System.Text.StringBuilder()
 
@@ -1818,6 +1837,7 @@ let internal createArmedWith
         (outcome: BuildOutcome)
         (entries: ErrorEntry list)
         (elapsed: TimeSpan)
+        (launchedUnder: ContentHash option)
         =
         match outcome with
         | BuildPassed _ -> ctx.Log(buildSummary outcome entries)
@@ -1828,7 +1848,7 @@ let internal createArmedWith
         | BuildOutputFailed _
         | BuildStopped _ -> ()
 
-        BuildDone(outcome, entries, elapsed)
+        BuildDone(outcome, entries, elapsed, launchedUnder)
 
     /// Run verifyArtifactsFresh on a BuildPassed outcome and demote to
     /// BuildArtifactsStale if any project's DLL is stale. Other outcomes
@@ -1853,6 +1873,21 @@ let internal createArmedWith
             | [] -> outcome
             | stale -> BuildArtifactsStale(stale, out)
         | _ -> outcome
+
+    let inputsHasher = lazy BuildInputsHasher(graph)
+
+    /// The build key of the inputs as they are on disk now.
+    let inputsKey () : ContentHash =
+        computeBuildCacheKey buildCommand buildArgs dependsOn (inputsHasher.Value.Compute())
+
+    /// `inputsKey`, read just before a build's command starts (`BuildDone`). An input that
+    /// cannot be read does not stop the build, which may not need it or will say so itself.
+    let keyAtLaunch () : ContentHash option =
+        try
+            Some(inputsKey ())
+        with ex ->
+            warn "build" $"this build's result will not be cached, its inputs could not be read: %s{ex.Message}"
+            None
 
     /// The outcome of a build whose command, or fshw's own work around it, threw.
     let couldNotRun (ex: exn) : BuildOutcome =
@@ -1921,6 +1956,7 @@ let internal createArmedWith
                         "dotnet build"
                         (async {
                             try
+                                let launchedUnder = keyAtLaunch ()
                                 let ranFrom = FsHotWatch.HostClock.read FsHotWatch.HostClock.system
 
                                 let result, teardown, sideLogReading = runSettled ctx buildCommand buildArgs
@@ -2006,15 +2042,22 @@ let internal createArmedWith
                                     error "build" "Build FAILED"
                                 | _ -> ()
 
-                                return applyBuildOutcome ctx outcome verifiedEntries (DateTime.UtcNow - buildStarted)
+                                return
+                                    applyBuildOutcome
+                                        ctx
+                                        outcome
+                                        verifiedEntries
+                                        (DateTime.UtcNow - buildStarted)
+                                        launchedUnder
                             with ex ->
                                 let crashEntry = ErrorEntry.error ex.Message
                                 // ReportErrors / EmitBuildCompleted belong to the synchronous
                                 // BuildDone handler, not here — see `applyBuildOutcome`.
-                                return BuildDone(couldNotRun ex, [ crashEntry ], DateTime.UtcNow - buildStarted)
+                                return BuildDone(couldNotRun ex, [ crashEntry ], DateTime.UtcNow - buildStarted, None)
                         }))
                 (classifyBuildMsg buildSummary)
-                (fun ex -> BuildDone(couldNotRun ex, [ ErrorEntry.error ex.Message ], DateTime.UtcNow - buildStarted))
+                (fun ex ->
+                    BuildDone(couldNotRun ex, [ ErrorEntry.error ex.Message ], DateTime.UtcNow - buildStarted, None))
 
         // State carries the prior idle lifecycle. The synchronous BuildDone
         // handler advances Lifecycle.start ▸ complete when the framework posts
@@ -2070,6 +2113,7 @@ let internal createArmedWith
                             $"dotnet build ({roots.Length} roots)"
                             (async {
                                 try
+                                    let launchedUnder = keyAtLaunch ()
                                     let mutable failures = []
                                     let mutable outputs = []
 
@@ -2173,6 +2217,7 @@ let internal createArmedWith
                                              |> withRebuiltCount outputWrittenAt buildStarted)
                                             verifiedEntries
                                             (DateTime.UtcNow - buildStarted)
+                                            launchedUnder
                                 with ex ->
                                     error "build" $"Unexpected error: %s{ex.Message}"
 
@@ -2180,12 +2225,18 @@ let internal createArmedWith
                                         BuildDone(
                                             couldNotRun ex,
                                             [ ErrorEntry.error ex.Message ],
-                                            DateTime.UtcNow - buildStarted
+                                            DateTime.UtcNow - buildStarted,
+                                            None
                                         )
                             }))
                     (classifyBuildMsg buildSummary)
                     (fun ex ->
-                        BuildDone(couldNotRun ex, [ ErrorEntry.error ex.Message ], DateTime.UtcNow - buildStarted))
+                        BuildDone(
+                            couldNotRun ex,
+                            [ ErrorEntry.error ex.Message ],
+                            DateTime.UtcNow - buildStarted,
+                            None
+                        ))
 
             { LastBuild = idle
               PendingFiles = retainedOn claim owed
@@ -2350,7 +2401,7 @@ let internal createArmedWith
                     return
                         { state with
                             ForceRebuild = ForceRebuildStamp.request state.ForceRebuild }
-                | Custom(BuildDone(outcome, entries, elapsed)) ->
+                | Custom(BuildDone(outcome, entries, elapsed, _)) ->
                     // The completion message arrives carrying the pre-build idle
                     // lifecycle; advance it through Running ▸ Completed for
                     // activity-log bookkeeping.
@@ -2532,15 +2583,11 @@ let internal createArmedWith
         )
       CacheKey =
         // content-merkle key over all build-relevant files in the project graph.
-        // FileChanged and Custom BuildDone share the same key so a stored result
-        // is found on the next matching FileChanged. The merkle hashes EVERY source
-        // file (test files included), so a test-file edit moves the key → cache miss
-        // → a real build runs and re-emits the test DLL before it's executed.
-        let inputsHasher = lazy BuildInputsHasher(graph)
-
-        let merkleKey () =
-            Some(computeBuildCacheKey buildCommand buildArgs dependsOn (inputsHasher.Value.Compute()))
-
+        // A Custom BuildDone carries the key its build was launched under, which is what a
+        // FileChanged over those same inputs computes, so the stored result is found. The
+        // merkle hashes EVERY source file (test files included), so a test-file edit moves
+        // the key → cache miss → a real build runs and re-emits the test DLL before it's
+        // executed.
         let cacheKey (state: BuildState) (event: PluginEvent<BuildMsg>) : ContentHash option =
             match event with
             // THE STORE, and the only event that is one. A `Custom BuildDone` is this
@@ -2559,8 +2606,9 @@ let internal createArmedWith
             //
             // Except, too, a build that was stopped: it says nothing about the inputs, and
             // stored it made a queue two hours gone fail a green tree (FSHW-190).
-            | Custom(BuildDone((BuildArtifactsStale _ | BuildStopped _), _, _)) -> None
-            | Custom _ -> merkleKey ()
+            | Custom(BuildDone((BuildArtifactsStale _ | BuildStopped _), _, _, _)) -> None
+            | Custom(BuildDone((BuildPassed _ | BuildOutputFailed _), _, _, launchedUnder)) -> launchedUnder
+            | Custom ForceRebuildRequested -> None
 
             // Only events that can actually launch a build are reads, and both gates
             // belong to those reads. Test lifecycle events are state notifications;
@@ -2571,7 +2619,7 @@ let internal createArmedWith
             // the dependencies are satisfied is BUFFERED into `PendingFiles` and the
             // build is launched by the `CommandCompleted` that satisfies the last one —
             // so for exactly the repos that use `dependsOn`, the event that starts the
-            // build fell through to an ungated `merkleKey()`. `confirm`'s force-rebuild
+            // build fell through to an ungated `inputsKey()`. `confirm`'s force-rebuild
             // and the artifact re-verification below were both bypassed
             // on the only lookup that could have applied them.
             //
@@ -2628,7 +2676,7 @@ let internal createArmedWith
             // WEDGE path is now cheaper than the warm path, not dearer.
             | FileChanged _ ->
                 match replayBlockers () with
-                | [] -> merkleKey ()
+                | [] -> Some(inputsKey ())
                 | stale ->
                     info "build" (replayBypassDiagnostic stale)
                     None
@@ -2637,7 +2685,7 @@ let internal createArmedWith
                 match result.Outcome with
                 | CommandSucceeded _ ->
                     match replayBlockers () with
-                    | [] -> merkleKey ()
+                    | [] -> Some(inputsKey ())
                     | stale ->
                         info "build" (replayBypassDiagnostic stale)
                         None

@@ -258,6 +258,16 @@ let ``check reads exit 99 as needs-formatting for the named files`` () =
     test <@ result |> Result.map (fun r -> r.NeedsFormatting) = Ok [ "/w/A.fs" ] @>
 
 [<Fact>]
+let ``check reads exit 99 that names no file it was given as the tool failing`` () =
+    let runner, _ = scripted (Failed(NeedsFormattingExitCode, drained "garbage"))
+
+    match check runner pin "/w" (TimeSpan.FromSeconds 1.0) [ "/w/A.fs" ] with
+    | Error(ToolFailure.Failed(code, output)) ->
+        test <@ code = NeedsFormattingExitCode @>
+        test <@ output = "garbage" @>
+    | other -> failwith $"expected Failed, got %A{other}"
+
+[<Fact>]
 let ``check reads an unrestored pin as the typed NotRestored failure`` () =
     let sdkText =
         "Run \"dotnet tool restore\" to make the \"fantomas\" command available."
