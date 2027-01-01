@@ -73,7 +73,10 @@ module CoverageState =
           Owed = None
           Started = Map.empty }
 
-let private pollForFiles (searchDir: string) (maxAttempts: int) (delayMs: int) =
+/// Wait this many milliseconds between two looks for a report: `Async.Sleep`, or a test's own.
+type internal Pause = int -> Async<unit>
+
+let private pollForFiles (pause: Pause) (searchDir: string) (maxAttempts: int) (delayMs: int) =
     async {
         let mutable result = []
         let mutable attempt = 0
@@ -84,7 +87,7 @@ let private pollForFiles (searchDir: string) (maxAttempts: int) (delayMs: int) =
             if not (List.isEmpty files) then
                 result <- files
             else
-                do! Async.Sleep delayMs
+                do! pause delayMs
                 attempt <- attempt + 1
 
         return result
@@ -92,7 +95,7 @@ let private pollForFiles (searchDir: string) (maxAttempts: int) (delayMs: int) =
 
 /// One coverage check: find this run's Cobertura output, judge it, and gate the raw
 /// result by the scope the run PROVED.
-let private checkWork (sets: FloorSet list) (scope: RunScope) (run: OwedRun) =
+let private checkWork (pause: Pause) (sets: FloorSet list) (scope: RunScope) (run: OwedRun) =
     async {
         let checkStarted = System.DateTime.UtcNow
         let judgements = ResizeArray()
@@ -102,7 +105,7 @@ let private checkWork (sets: FloorSet list) (scope: RunScope) (run: OwedRun) =
 
             let! found =
                 match reports with
-                | CoverageReports.SearchUnder dir -> pollForFiles dir 50 100
+                | CoverageReports.SearchUnder dir -> pollForFiles pause dir 50 100
                 // Named: `reportsForRun` has already resolved a run-scoped set to these.
                 | _ -> async { return [] }
 
@@ -125,6 +128,7 @@ let private checkWork (sets: FloorSet list) (scope: RunScope) (run: OwedRun) =
 /// Either way the holder's fold drains what is kept here, so the trigger waits rather
 /// than disappearing.
 let private startCheck
+    (pause: Pause)
     (ctx: PluginCtx<CoverageMsg>)
     (sets: FloorSet list)
     (scope: RunScope)
@@ -136,7 +140,7 @@ let private startCheck
     // loaded) still folds: as an unreadable verdict, which is red, and which drains a
     // trigger retained behind it exactly as any other verdict does.
     let work =
-        checkWork sets scope run
+        checkWork pause sets scope run
         |> PluginWork.onFailure (fun failure ->
             CheckDone(
                 Judged(Unreadable $"the coverage check faulted: %s{failure.GetType().Name}: %s{failure.Message}"),
@@ -152,20 +156,20 @@ let private startCheck
 /// Run whatever a refused claim left owed. Called from the folds that HOLD
 /// "coverage-check": a result fold may claim the next run under its own key before it
 /// commits, so this is the one place the retained trigger can actually start.
-let private drainOwed (ctx: PluginCtx<CoverageMsg>) (sets: FloorSet list) (state: CoverageState) : CoverageState =
+let private drainOwed
+    (pause: Pause)
+    (ctx: PluginCtx<CoverageMsg>)
+    (sets: FloorSet list)
+    (state: CoverageState)
+    : CoverageState =
     match state.Owed with
     | None -> state
     | Some(scope, run) ->
         { state with
-            Owed = startCheck ctx sets scope run }
+            Owed = startCheck pause ctx sets scope run }
 
-/// <summary>Create a CoveragePlugin handler that checks per-file coverage floors (line and
-/// branch percentages, and covered-line and covered-branch counts) after each
-/// <c>TestRunCompleted</c> event, grading every floor set in <paramref name="sets"/>
-/// against the reports that set names. The check fails when any set falls short.</summary>
-/// <param name="sets">The floors files and the reports each one grades; the first is
-/// the one <c>coverage-ratchet</c> rewrites when it is given no path.</param>
-let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg> =
+/// `createSets`, waiting for a report with `pause`.
+let internal createSetsPausing (pause: Pause) (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg> =
     if List.isEmpty sets then
         invalidArg (nameof sets) "the coverage plugin needs at least one floor set"
 
@@ -292,7 +296,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
                         async {
                             return
                                 { state with
-                                    Owed = startCheck ctx sets scope run }
+                                    Owed = startCheck pause ctx sets scope run }
                         }
 
             | Custom(RatchetRequested(cfgPath, reply)) ->
@@ -360,7 +364,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
 
                     // This fold holds "coverage-check" until it commits, so a trigger
                     // refused while the ratchet ran starts here.
-                    return drainOwed ctx sets state
+                    return drainOwed pause ctx sets state
                 }
 
             | Custom(CheckDone(NotJudged reason, elapsed)) ->
@@ -374,7 +378,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
                         )
                     )
 
-                    return drainOwed ctx sets state
+                    return drainOwed pause ctx sets state
                 }
 
             | Custom(CheckDone(Judged Passed, elapsed)) ->
@@ -393,6 +397,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
                     // drops a terminal reported while one is in flight.
                     return
                         drainOwed
+                            pause
                             ctx
                             sets
                             { state with
@@ -419,7 +424,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
                             $"the last coverage red stands: an impact-filtered run cannot clear it (%s{summary})"
 
                         ctx.ReportStatus(PluginStatus.failedNow reason "coverage red stands" elapsed)
-                        return drainOwed ctx sets state
+                        return drainOwed pause ctx sets state
                     | Some true
                     | None ->
                         // Nothing red to keep: a deterministic ✓ on an unchanged commit,
@@ -433,6 +438,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
 
                         return
                             drainOwed
+                                pause
                                 ctx
                                 sets
                                 { state with
@@ -455,6 +461,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
 
                     return
                         drainOwed
+                            pause
                             ctx
                             sets
                             { state with
@@ -469,6 +476,7 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
 
                     return
                         drainOwed
+                            pause
                             ctx
                             sets
                             { state with
@@ -476,6 +484,14 @@ let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg>
                 }
 
             | _ -> async { return state } }
+
+/// <summary>Create a CoveragePlugin handler that checks per-file coverage floors (line and
+/// branch percentages, and covered-line and covered-branch counts) after each
+/// <c>TestRunCompleted</c> event, grading every floor set in <paramref name="sets"/>
+/// against the reports that set names. The check fails when any set falls short.</summary>
+/// <param name="sets">The floors files and the reports each one grades; the first is
+/// the one <c>coverage-ratchet</c> rewrites when it is given no path.</param>
+let createSets (sets: FloorSet list) : PluginHandler<CoverageState, CoverageMsg> = createSetsPausing Async.Sleep sets
 
 /// <summary>Create a CoveragePlugin handler that checks one floors file against the reports
 /// <paramref name="reports"/> names.</summary>

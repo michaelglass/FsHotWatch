@@ -7,6 +7,10 @@
   started in a daemon already running, and has the daemon read the disk again before it repeats an error from an
   earlier build. An in-process rerun lists the same errors, where it gave the last five lines of
   the build's output. Past 20 errors the list is cut and names the file that holds them all (FSHW-225).
+- feat: the verdict names each test that timed out and was run again by itself: a suite's `timeoutRerun` holds its name,
+  both durations and the load during the first attempt (`starvation.onTimeout: "rerun-tests"`, FSHW-231).
+- BREAKING (API): `SuiteVerdict.StarvedRerun` is `SuiteVerdict.Rerun`, a `Verdict.Rerun option`. The verdict file's
+  `starvedRerun` is unchanged. `TestProjectConfig.Starvation` is a `Starvation.Declared option`.
 
 ## 0.14.0-alpha.178 - 2026-12-29
 

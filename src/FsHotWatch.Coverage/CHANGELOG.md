@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- feat: a run's reports include what the re-run of its timed-out tests measured (FSHW-231).
+
 ## 0.7.0-alpha.42 - 2026-12-26
 
 - fix: a full test run answered from the task cache is graded on the reports of the run it repeats. Coverage looked for

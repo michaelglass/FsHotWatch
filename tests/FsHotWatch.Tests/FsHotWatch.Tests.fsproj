@@ -436,6 +436,7 @@
     <Compile Include="TimeoutMarkerTests.fs" />
     <Compile Include="StarvationTests.fs" />
     <Compile Include="TestPruneStarvationRerunTests.fs" />
+    <Compile Include="TimeoutRerunTests.fs" />
     <Compile Include="ProfileTests.fs" />
     <Compile Include="ProfileConsoleTests.fs" />
     <Compile Include="ProfileChildrenTests.fs" />

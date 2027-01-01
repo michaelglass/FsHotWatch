@@ -416,9 +416,8 @@ type TestProjectConfig =
         /// This project's own `traces.weaveTests` (`"traces": { "weaveTests": ... }`);
         /// `None` takes `tests.traces.weaveTests`.
         TraceWeave: FsHotWatch.TestPrune.TraceWeaveTests option
-        /// `starvation`: what a timeout under measured CPU starvation means for this
-        /// project. `None` when absent: every timeout is reported as it is.
-        Starvation: FsHotWatch.TestPrune.Starvation.Policy option
+        /// `starvation`: what a timeout means for this project. `None` when absent: every timeout is reported as it is.
+        Starvation: FsHotWatch.TestPrune.Starvation.Declared option
         /// `checkSkipClasses` (+ `checkSkipOn`, `excludeFilterTemplate`): the classes a
         /// widened `check` leaves out. `None` when absent.
         CheckSkip: FsHotWatch.TestPrune.CheckSkip option
@@ -1016,15 +1015,15 @@ let private parseTestProject (p: JsonElement) : TestProjectConfig =
     | Result.Ok _ -> ()
     | Result.Error e -> raise (ConfigErrorException $"tests.projects[%s{project}].%s{e}")
 
-    // `starvation`: a timeout under measured CPU starvation is re-run alone once
-    // (`Starvation`). Refused unless it parses: a typo read as "no declaration"
+    // `starvation`: a timeout is re-run once, as a whole project under measured CPU
+    // starvation or test by test (`Starvation.Declared`). Refused unless it parses: a typo read as "no declaration"
     // would silently report every starved timeout red, the defect it exists to fix.
     let starvation =
         match p.TryGetProperty("starvation") with
         | false, _ -> None
         | true, v ->
-            match FsHotWatch.TestPrune.Starvation.Policy.parse $"tests.projects[%s{project}].starvation" v with
-            | Result.Ok policy -> Some policy
+            match FsHotWatch.TestPrune.Starvation.Declared.parse $"tests.projects[%s{project}].starvation" v with
+            | Result.Ok declared -> Some declared
             | Result.Error e -> raise (ConfigErrorException e)
 
     // `checkSkipClasses`: refused unless the whole declaration parses — a skip

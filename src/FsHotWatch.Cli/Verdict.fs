@@ -506,6 +506,20 @@ type ReusedFrom =
       EarnedAt: string
       Key: string }
 
+/// What re-running a project's timeouts came to, by what was run again.
+[<RequireQualifiedAccess>]
+type Rerun =
+    /// Its whole selection, alone, after CPU starvation (`Starvation`).
+    | OfProject of FsHotWatch.TestPrune.Starvation.Stored
+    /// Its timed-out tests only, by themselves (`TimeoutRerun`).
+    | OfTests of FsHotWatch.TestPrune.TimeoutRerun.Record
+
+    /// Whether the re-run passed.
+    member this.Passed =
+        match this with
+        | OfProject stored -> stored.PassedAlone
+        | OfTests record -> record.Passed
+
 /// A pointer to one test project's CTRF report, plus the counts it carries, so "how
 /// many ran? how many failed?" is answered without opening a second file while the
 /// deeper questions still have somewhere to go.
@@ -521,10 +535,10 @@ type SuiteVerdict =
         /// `Some` when this run did not launch the project and filed another run's
         /// evidence for it instead; `None` for a suite this run executed.
         ReusedFrom: ReusedFrom option
-        /// `Some` when the project timed out under CPU starvation and was re-run alone
-        /// (`Starvation`): the record says whether it then passed alone. A suite that passed
-        /// that way is green, and stays told apart from one that passed the first time.
-        StarvedRerun: FsHotWatch.TestPrune.Starvation.Stored option
+        /// `Some` when timeouts of the project were re-run: the record says whether it then
+        /// passed. A suite that passed that way is green, and stays told apart from one that
+        /// passed the first time.
+        Rerun: Rerun option
     }
 
 /// ONE test run — one `.fshw/test-runs/<runId>/` directory — and the reports it
@@ -2538,7 +2552,8 @@ let private jsonOptions = JsonSerializerOptions(WriteIndented = true)
 ///
 /// `reusedFrom` is written only for a reused suite, so a verdict with none reads
 /// exactly as it did before evidence could be reused. `starvedRerun` likewise: only for a
-/// suite re-run alone under CPU starvation.
+/// suite re-run alone under CPU starvation; and `timeoutRerun` only for one whose timed-out
+/// tests were run again.
 let private suiteJson (s: SuiteVerdict) : obj =
     let entry = Collections.Generic.Dictionary<string, obj>()
     entry["project"] <- box s.Project
@@ -2558,8 +2573,10 @@ let private suiteJson (s: SuiteVerdict) : obj =
                    key = r.Key |}
     | None -> ()
 
-    match s.StarvedRerun with
-    | Some r ->
+    match s.Rerun with
+    | Some(Rerun.OfTests record) ->
+        entry["timeoutRerun"] <- box (FsHotWatch.TestPrune.TimeoutRerun.Record.toJson record)
+    | Some(Rerun.OfProject r) ->
         entry["starvedRerun"] <-
             box
                 {| passedAlone = r.PassedAlone
@@ -3484,6 +3501,25 @@ let private parsePlugins (root: JsonElement) : Result<PluginVerdict list, string
         |> Result.map List.rev
     | _ -> Ok []
 
+/// A suite entry's re-run, as `suiteJson` writes it.
+let private rerunOf (el: JsonElement) : Rerun option =
+    let objectAt (name: string) =
+        tryProp el name |> Option.filter (fun r -> r.ValueKind = JsonValueKind.Object)
+
+    objectAt "timeoutRerun"
+    |> Option.bind FsHotWatch.TestPrune.TimeoutRerun.Record.tryOfJson
+    |> Option.map Rerun.OfTests
+    |> Option.orElseWith (fun () ->
+        objectAt "starvedRerun"
+        |> Option.map (fun r ->
+            Rerun.OfProject
+                { PassedAlone =
+                    tryProp r "passedAlone"
+                    |> Option.exists (fun b -> b.ValueKind = JsonValueKind.True)
+                  Summary = tryString r "summary" |> Option.defaultValue ""
+                  FirstAttempt = tryString r "firstAttempt" |> Option.defaultValue ""
+                  Load = tryString r "load" |> Option.defaultValue "" }))
+
 /// A suite entry is EVIDENCE — its counts are the whole reason it exists. A missing
 /// count is not a zero: `total: 0, failed: 0` reads as "this suite ran cleanly", so
 /// manufacturing it from an absent field would be a vacuous green. A suite whose
@@ -3528,16 +3564,7 @@ let private parseSuites (root: JsonElement) : Result<SuiteVerdict list, string> 
                                           RunId = tryString r "runId" |> Option.defaultValue ""
                                           EarnedAt = tryString r "earnedAt" |> Option.defaultValue ""
                                           Key = tryString r "key" |> Option.defaultValue "" })
-                                  StarvedRerun =
-                                    tryProp el "starvedRerun"
-                                    |> Option.filter (fun r -> r.ValueKind = JsonValueKind.Object)
-                                    |> Option.map (fun r ->
-                                        { PassedAlone =
-                                            tryProp r "passedAlone"
-                                            |> Option.exists (fun b -> b.ValueKind = JsonValueKind.True)
-                                          Summary = tryString r "summary" |> Option.defaultValue ""
-                                          FirstAttempt = tryString r "firstAttempt" |> Option.defaultValue ""
-                                          Load = tryString r "load" |> Option.defaultValue "" }) }
+                                  Rerun = rerunOf el }
                                 :: xs
                             )
                         | Error e, _, _, _
@@ -4183,15 +4210,37 @@ let describeStillApplies (v: Verdict) (covered: TreeHash.Coverage) : string =
                     $"%s{counted}; %d{List.length reused} reused: %s{named}"
 
             // A green that needed a re-run alone under starvation says so, and which.
+            let withStarved =
+                match
+                    suites
+                    |> List.choose (fun s ->
+                        match s.Rerun with
+                        | Some(Rerun.OfProject r) when r.PassedAlone -> Some s.Project
+                        | _ -> None)
+                with
+                | [] -> withReused
+                | starved ->
+                    let named = starved |> String.concat ", "
+                    $"%s{withReused}; %d{List.length starved} starved, then passed alone: %s{named}"
+
+            // Likewise one whose timed-out tests passed on a second run: each test, by name.
             match
                 suites
-                |> List.filter (fun s -> s.StarvedRerun |> Option.exists _.PassedAlone)
-                |> List.map _.Project
+                |> List.choose (fun s ->
+                    match s.Rerun with
+                    | Some(Rerun.OfTests record) when record.Passed -> Some record
+                    | _ -> None)
             with
-            | [] -> withReused
-            | starved ->
-                let named = starved |> String.concat ", "
-                $"%s{withReused}; %d{List.length starved} starved, then passed alone: %s{named}"
+            | [] -> withStarved
+            | records ->
+                let tests = records |> List.sumBy _.Tests.Length
+
+                let named =
+                    records
+                    |> List.map FsHotWatch.TestPrune.TimeoutRerun.Record.describe
+                    |> String.concat "; "
+
+                $"%s{withStarved}; %d{tests} test(s) timed out, then passed alone: %s{named}"
 
     // The baseline is what makes this green auditable as a claim about
     // the whole suite, so it is printed with the evidence. `isFullSuiteGreen` is the only
@@ -4382,6 +4431,14 @@ let reusedFromReport (path: string) : ReusedFrom option =
     | :? UnauthorizedAccessException
     | :? JsonException -> None
 
+/// What a run directory records about a re-run of `project`'s timeouts.
+let private rerunIn (runDir: string) (project: string) : Rerun option =
+    FsHotWatch.TestPrune.TimeoutRerun.tryRead (FsHotWatch.TestPrune.TimeoutRerun.pathIn runDir project)
+    |> Option.map Rerun.OfTests
+    |> Option.orElseWith (fun () ->
+        FsHotWatch.TestPrune.Starvation.tryRead (FsHotWatch.TestPrune.Starvation.pathIn runDir project)
+        |> Option.map Rerun.OfProject)
+
 let suiteVerdicts (repoRoot: string) (runId: Guid option) : SuiteVerdict list =
     match runId with
     | None -> []
@@ -4395,10 +4452,7 @@ let suiteVerdicts (repoRoot: string) (runId: Guid option) : SuiteVerdict list =
               Failed = r.Summary.Failed
               Skipped = r.Summary.Skipped
               ReusedFrom = reusedFromReport r.Path
-              StarvedRerun =
-                FsHotWatch.TestPrune.Starvation.tryRead (
-                    FsHotWatch.TestPrune.Starvation.pathIn (Path.GetDirectoryName r.Path) r.Project
-                ) })
+              Rerun = rerunIn (Path.GetDirectoryName r.Path) r.Project })
 
 /// EVERY batch this check has evidence from, each with the reports it
 /// wrote — the record `create` is handed, and the ONLY way one is built.
