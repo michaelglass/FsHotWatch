@@ -247,7 +247,8 @@ module TraceRun =
                           TestProject = project.Project
                           WeaveTests = weaveMode (effectiveWeave rt project)
                           RunDir = runDir
-                          VerifyTimeout = TimeSpan.FromSeconds(float rt.Settings.VerifyTimeoutSec) }
+                          VerifyTimeout = TimeSpan.FromSeconds(float rt.Settings.VerifyTimeoutSec)
+                          HostEnvironment = TracedLaunch.hostEnvironment project.Environment }
 
                     match prepare request with
                     | Error reason -> Untraced(Some reason)

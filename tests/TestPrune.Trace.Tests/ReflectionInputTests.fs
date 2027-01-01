@@ -52,7 +52,8 @@ let ``the type-set hash is the assembly's sorted type names, and absent for a mi
 let ``a types input's current hash is the type-set hash`` () =
     let rel = Path.GetRelativePath(Fixtures.repoRoot, fxLib).Replace('\\', '/')
 
-    test <@ TraceIngest.currentInputHash Fixtures.repoRoot ("types", rel) = Some(TraceIngest.typeSetHash fxLib) @>
+    test
+        <@ TraceIngest.currentInputHash Fixtures.repoRoot Map.empty ("types", rel) = Some(TraceIngest.typeSetHash fxLib) @>
 
 [<Fact>]
 let ``every FSharp.Core union-reflection API that takes a Type or a UnionCaseInfo is redirected`` () =

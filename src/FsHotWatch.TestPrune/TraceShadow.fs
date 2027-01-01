@@ -90,6 +90,9 @@ type ShadowLaunch =
         /// The fingerprint a project's run will record (`FingerprintPrediction`), whose traces
         /// are the only ones read. `Error` says why it cannot be predicted.
         Predict: string -> Result<string, string>
+        /// The environment a project's run is launched with (`TracedLaunch.hostEnvironment`), which
+        /// the variables its traces name are compared with.
+        HostEnvironment: string -> Map<string, string>
         Log: string -> unit
     }
 
@@ -208,6 +211,8 @@ module TraceShadow =
             Fingerprint: string
             /// (kind, key) of every input the project's traces hold under `Fingerprint`.
             ClaimedInputs: (string * string) list
+            /// The environment the project's run is launched with.
+            HostEnvironment: Map<string, string>
             PrepareMs: int64
         }
 
@@ -256,6 +261,10 @@ module TraceShadow =
           Comparison = TraceSelect.compare staticKeys selection
           SelectMs = prepared.PrepareMs + clock.ElapsedMilliseconds }
 
+    /// Whether a stored input, as (kind, key), is an environment variable.
+    let private isVariable (kind: string, _: string) =
+        kind = TestPrune.Trace.Recorder.Contract.EnvironmentVariableKind
+
     /// The trace selection of every project of `launch` that has a recorded run, next to its
     /// static selection. What depends on the tree (the predicted fingerprints and the hashes of
     /// the inputs the traces name) is read first, and used only when the tree is still the
@@ -275,13 +284,17 @@ module TraceShadow =
 
             let claimed = store.ClaimedInputs(project, fingerprint)
 
+            let environment = launch.HostEnvironment project
+
+            // A file is hashed once for every project; a variable is each project's own.
             for input in claimed do
-                if not (inputNow.ContainsKey input) then
-                    inputNow.[input] <- TraceIngest.currentInputHash launch.RepoRoot input
+                if not (isVariable input || inputNow.ContainsKey input) then
+                    inputNow.[input] <- TraceIngest.currentInputHash launch.RepoRoot environment input
 
             { Project = project
               Fingerprint = fingerprint
               ClaimedInputs = claimed
+              HostEnvironment = environment
               PrepareMs = clock.ElapsedMilliseconds }
 
         let prepared =
@@ -301,8 +314,13 @@ module TraceShadow =
 
             prepared
             |> List.map (fun project ->
-                let r =
-                    readingOf store index (fun input -> inputNow.[input]) launch.StaticSelection project
+                let hashNow input =
+                    if isVariable input then
+                        TraceIngest.currentInputHash launch.RepoRoot project.HostEnvironment input
+                    else
+                        inputNow.[input]
+
+                let r = readingOf store index hashNow launch.StaticSelection project
 
                 launch.Log(TraceSelect.logLine r.Selection r.Comparison r.SelectMs)
                 r)

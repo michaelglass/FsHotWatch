@@ -17,7 +17,8 @@ let private request projectDir : TraceSession.PrepareRequest =
       TestProject = "FxTests"
       WeaveTests = SitesOnly
       RunDir = (FsHotWatch.TestRoots.TestRoot.freshDirectory "tp-measure").FullName
-      VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+      VerifyTimeout = TimeSpan.FromMinutes 2.0
+      HostEnvironment = Fingerprint.processEnvironment () }
 
 let private withScratch (f: TraceSession.PrepareRequest -> unit) =
     let projectDir = ShadowBinTests.scratchProject ()

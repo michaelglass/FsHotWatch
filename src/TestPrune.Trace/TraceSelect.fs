@@ -238,7 +238,12 @@ type Fallbacks =
 /// under a directory `SafeWalk` excludes by name, so such a listing claims no file there: the
 /// static file rules decide for it. The listed directory itself may have any name.
 let private claimedBy (claims: (string * string) list) =
-    let keys = claims |> List.map snd |> Set.ofList
+    // A variable may be named as a file is (`LICENSE`).
+    let keys =
+        claims
+        |> List.filter (fun (kind, _) -> kind <> Recorder.Contract.EnvironmentVariableKind)
+        |> List.map snd
+        |> Set.ofList
 
     let listed kind =
         claims

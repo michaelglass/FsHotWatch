@@ -524,6 +524,12 @@ let internal selectForLaunch
                         match configs |> List.tryFind (fun c -> c.Project = project) with
                         | None -> Error "no-test-config"
                         | Some config -> wiring.PredictFingerprint project config.Args config.Environment
+                  HostEnvironment =
+                    fun project ->
+                        configs
+                        |> List.filter (fun c -> c.Project = project)
+                        |> List.collect _.Environment
+                        |> TracedLaunch.hostEnvironment
                   Log = Logging.info "test-prune" })
 
     // The tree moved since the evidence was earned.

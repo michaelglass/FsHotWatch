@@ -37,6 +37,8 @@ type IngestRequest =
         /// The directory the run's processes dumped into.
         DumpDir: string
         Shadow: ShadowBin.Shadow
+        /// The environment the host launched the run with (`TraceSession.TraceLaunch.HostEnvironment`).
+        HostEnvironment: Map<string, string>
         /// The project's CTRF outcomes.
         Outcomes: TestOutcome list
         Symbols: TestPrune.Ports.SymbolStore
@@ -375,15 +377,26 @@ let typeSetHash (path: string) : string =
             "absent"
 
 
-/// The current hash of a stored input, by its stored kind code and repo-relative key, or
-/// None for a kind this reader does not know. The one definition of an input's current
-/// hash: ingestion (`inputOf`) and selection both compute it here.
-let currentInputHash (root: string) (kind: string, rel: string) : string option =
+/// The current hash of a stored input, by its stored kind code and key (a repo-relative path,
+/// or a variable's name in `environment`, which is what the tests are launched with), or None
+/// for a kind this reader does not know. The one definition of an input's current hash:
+/// ingestion (`inputOf`) and selection both compute it here.
+let currentInputHash (root: string) (environment: Map<string, string>) (kind: string, rel: string) : string option =
     let p = Path.Combine(root, rel)
 
     match kind with
     | "read" -> Some(Fingerprint.hashFile root rel)
-    | "exists" -> Some(if Path.Exists p then "present" else "absent")
+    // What is there, not only that something is: a caller of `Scopes.NoteInput` may have asked
+    // for a file or for a directory.
+    | "exists" ->
+        Some(
+            if File.Exists p then "file"
+            elif Directory.Exists p then "directory"
+            else "absent"
+        )
+    | "exists-file" -> Some(if File.Exists p then "present" else "absent")
+    | "exists-dir" -> Some(if Directory.Exists p then "present" else "absent")
+    | Recorder.Contract.EnvironmentVariableKind -> Some(Fingerprint.hashVariable environment rel)
     | "list" -> Some(ownEntriesHash p)
     // Every entry of the tree `treeHash` walks, whatever pattern the listing used: one
     // added or removed at any depth changes the hash.
@@ -392,32 +405,44 @@ let currentInputHash (root: string) (kind: string, rel: string) : string option 
     | "types" -> Some(typeSetHash p)
     | _ -> None
 
-/// The (kind, key, hash) of a recorded file input as the file is now, or None when it is
-/// outside the input root or of a kind this reader does not know (`unknownInputs`).
-let inputOf (root: string) (i: RecordedInput) =
-    let code =
+/// The (kind, key, hash) of a recorded input as it is now, or None when it is a path outside
+/// the input root or of a kind that cannot be compared (`incomparableInputs`).
+let inputOf (root: string) (environment: Map<string, string>) (i: RecordedInput) =
+    let file =
         match i.Kind with
         | FileRead -> Some "read"
         | ExistenceProbe -> Some "exists"
+        | FileExistenceProbe -> Some "exists-file"
+        | DirectoryExistenceProbe -> Some "exists-dir"
         | DirectoryListing -> Some "list"
         | DeepDirectoryListing -> Some "list-deep"
         | MetadataRead -> Some "meta"
         | TypeSet -> Some "types"
         // Joined to the type's symbol by ingestion (`reflectedSymbols`), not hashed.
-        | TypeReflected -> None
+        | TypeReflected
+        | EnvironmentVariable
+        | WholeEnvironment
         | UnknownInputKind _ -> None
 
-    match code, repoRelative root i.Path with
-    | Some kind, Some rel -> currentInputHash root (kind, rel) |> Option.map (fun hash -> kind, rel, hash)
-    | _ -> None
+    let stored =
+        match i.Kind, file with
+        | EnvironmentVariable, _ -> Some(Recorder.Contract.EnvironmentVariableKind, i.Path)
+        | _, Some kind -> repoRelative root i.Path |> Option.map (fun rel -> kind, rel)
+        | _, None -> None
 
-/// An input of a kind this reader does not know cannot be compared on replay, so its scope
-/// is incomplete.
-let private unknownInputs (inputs: RecordedInput list) =
+    stored
+    |> Option.bind (fun (kind, key) ->
+        currentInputHash root environment (kind, key)
+        |> Option.map (fun hash -> kind, key, hash))
+
+/// An input of a kind this reader does not know, or a read of the whole environment, cannot be
+/// compared on replay, so its scope is incomplete.
+let private incomparableInputs (inputs: RecordedInput list) =
     inputs
     |> List.choose (fun i ->
         match i.Kind with
         | UnknownInputKind kind -> Some(UnknownInput kind)
+        | WholeEnvironment -> Some WholeEnvironmentRead
         | _ -> None)
 
 /// The symbols a scope's union reflection names (`type` inputs), at their current versions:
@@ -687,7 +712,7 @@ let ingestWith (ct: Threading.CancellationToken) (store: Store) (req: IngestRequ
                 |> List.filter (fun c ->
                     not (tracedChildren.Contains(m.Key, c.Pid) || ChildNote.isTrusted req.RepoRoot c))
                 |> List.map (ChildNote.name >> ChildProcessUntraced)
-                |> List.append (unknownInputs m.Inputs)
+                |> List.append (incomparableInputs m.Inputs)
 
             { Key = m.Key
               Symbols =
@@ -701,7 +726,7 @@ let ingestWith (ct: Threading.CancellationToken) (store: Store) (req: IngestRequ
                  |> List.choose (function
                      | FileLevel(rel, h) -> Some("file-level", rel, h)
                      | _ -> None))
-                @ (m.Inputs |> List.choose (inputOf req.InputRoot)) },
+                @ (m.Inputs |> List.choose (inputOf req.InputRoot req.HostEnvironment)) },
             (hits
              |> List.choose (function
                  | Reason r -> Some r

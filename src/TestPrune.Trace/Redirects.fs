@@ -1,6 +1,6 @@
 /// The input-capture weave pass: rewrites call sites of the BCL's file readers, existence
-/// probes, directory listings, metadata readers and `Process.Start` into the recorder's `Io` and
-/// `ProcessShims` shims, which have the same stack shape. A call site is used rather than
+/// probes, directory listings, metadata readers, `Environment`'s variable readers and
+/// `Process.Start` into the recorder's `Io`, `EnvironmentShims` and `ProcessShims` shims, which have the same stack shape. A call site is used rather than
 /// an interposer on `open`, because managed file reads reach the OS through
 /// `open$NOCANCEL`, which an interposer on plain `open` never sees.
 module TestPrune.Trace.Redirects
@@ -22,7 +22,7 @@ type Redirect =
         Params: string list
         /// An instance method: the shim takes the instance first.
         IsInstance: bool
-        /// `Contract.IoType`, `Contract.ProcessShimsType` or `Contract.ReflectType`.
+        /// `Contract.IoType`, `Contract.EnvironmentShimsType`, `Contract.ProcessShimsType` or `Contract.ReflectType`.
         ShimType: string
         /// The shim's method name on `ShimType`.
         Shim: string
@@ -43,6 +43,10 @@ let private ioInstance t name ps shim =
 let private proc ps =
     { io "System.Diagnostics.Process" "Start" ps "Process_Start" with
         ShimType = Contract.ProcessShimsType }
+
+let private environment name ps =
+    { io "System.Environment" name ps ("Environment_" + name) with
+        ShimType = Contract.EnvironmentShimsType }
 
 let private reflect t name ps shim =
     { io t name ps shim with
@@ -127,6 +131,9 @@ let private I64 = "System.Int64"
 
 [<Literal>]
 let private Bool = "System.Boolean"
+
+[<Literal>]
+let private EnvTarget = "System.EnvironmentVariableTarget"
 
 [<Literal>]
 let private F = "System.IO.File"
@@ -265,6 +272,17 @@ let table: Redirect list =
       ioInstance "System.IO.FileSystemInfo" "get_UnixFileMode" [] "FileSystemInfo_get_UnixFileMode"
       ioInstance "System.IO.FileInfo" "get_Length" [] "FileInfo_get_Length"
       ioInstance "System.IO.FileInfo" "get_IsReadOnly" [] "FileInfo_get_IsReadOnly"
+      io "System.IO.Path" "Exists" [ S ] "Path_Exists"
+      // A copy reads its source without opening it in woven code.
+      io F "Copy" [ S; S ] "File_Copy"
+      io F "Copy" [ S; S; Bool ] "File_Copy"
+      ioInstance "System.IO.FileInfo" "CopyTo" [ S ] "FileInfo_CopyTo"
+      ioInstance "System.IO.FileInfo" "CopyTo" [ S; Bool ] "FileInfo_CopyTo"
+      environment "GetEnvironmentVariable" [ S ]
+      environment "GetEnvironmentVariable" [ S; EnvTarget ]
+      environment "GetEnvironmentVariables" []
+      environment "GetEnvironmentVariables" [ EnvTarget ]
+      environment "ExpandEnvironmentVariables" [ S ]
       proc [ "System.Diagnostics.ProcessStartInfo" ]
       proc [ S ]
       proc [ S; S ]

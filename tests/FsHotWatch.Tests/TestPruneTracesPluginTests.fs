@@ -107,6 +107,7 @@ let private preparedAs
               "DOTNET_ROOT", "/unused" ]
           DumpDir = dumpDir
           InputRoot = root
+          HostEnvironment = req.HostEnvironment
           Shadow =
             { ShadowBin.Shadow.Dir = Path.GetDirectoryName apphost
               Apphost = apphost
@@ -392,7 +393,8 @@ let ``a traced launch that verified nothing re-runs untraced, and the refusal sa
                           TestProject = project.Project
                           WeaveTests = SitesOnly
                           RunDir = runDir
-                          VerifyTimeout = TimeSpan.FromSeconds 1.0 }
+                          VerifyTimeout = TimeSpan.FromSeconds 1.0
+                          HostEnvironment = Map.empty }
                 with
                 | Ok session ->
                     Traced(

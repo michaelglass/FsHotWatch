@@ -42,7 +42,12 @@ type Manifest =
 /// Named so no case shadows a core module (`List`) or a record label (`Exists`).
 type InputKind =
     | FileRead
+    /// Whether a file or a directory is at the path (`Path.Exists`).
     | ExistenceProbe
+    /// Whether a file is at the path: false for a directory.
+    | FileExistenceProbe
+    /// Whether a directory is at the path: false for a file.
+    | DirectoryExistenceProbe
     | DirectoryListing
     /// A listing that recursed into every subdirectory.
     | DeepDirectoryListing
@@ -52,11 +57,15 @@ type InputKind =
     | TypeSet
     /// A type was inspected through union reflection. Path: `<assembly file>|<CLR full name>`.
     | TypeReflected
+    /// An environment variable was read. Path: the variable's name.
+    | EnvironmentVariable
+    /// The whole environment was read, which no later launch can be compared with.
+    | WholeEnvironment
     /// A kind this reader does not know, written by a newer recorder. Its scope cannot be
     /// trusted to replay, so it is marked incomplete rather than failing the whole dump.
     | UnknownInputKind of kind: string
 
-/// A file-system input a scope observed.
+/// An input a scope observed: something in the file system, or the environment.
 type RecordedInput = { Kind: InputKind; Path: string }
 
 /// A child process a scope started.
@@ -158,3 +167,5 @@ type IncompleteReason =
     | UnmappedCode of detail: string
     /// An input whose kind this reader does not know, so its current state cannot be compared.
     | UnknownInput of kind: string
+    /// The whole environment was read, so no one variable says whether the trace still holds.
+    | WholeEnvironmentRead

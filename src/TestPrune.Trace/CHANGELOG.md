@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- fix!: `File.Exists`, `Directory.Exists` and `Path.Exists` are recorded as different inputs, so a test that saw no file
+  because a directory was there is selected when the directory becomes a file. `InputKind` has the new cases
+  `FileExistenceProbe` and `DirectoryExistenceProbe`. Each trace holding an existence probe is reselected once
+  (AUTOMATION-1573).
+- feat!: an environment variable that woven code reads by name is an input of its test, which is selected once the value
+  differs; a read of the whole environment leaves the trace incomplete (`whole-environment-read`). A host says what it
+  launches the tests with in the new field `PrepareRequest.HostEnvironment`; `TraceLaunch` and `IngestRequest` carry it,
+  and `TraceIngest.currentInputHash`, `TraceIngest.inputOf` and `Mutation.symbolSelection` take it. New:
+  `Fingerprint.processEnvironment` and `Fingerprint.hashVariable`.
+- fix: `Path.Exists`, `File.Copy` and `FileInfo.CopyTo` in woven code are recorded.
+- docs: what no trace records is listed as known limits.
+
 ## 0.13.0 - 2026-12-27
 
 - perf!: `TraceSelect.select` takes the traces of its tests as `StoredTraces` (`Store.ReadByScope`) in place of a

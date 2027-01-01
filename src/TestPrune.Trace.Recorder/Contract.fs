@@ -11,6 +11,18 @@ let ProbesType = "TestPrune.Trace.Recorder.Probes"
 [<Literal>]
 let IoType = "TestPrune.Trace.Recorder.Io"
 
+/// Full name of the static class holding the environment-variable shims.
+[<Literal>]
+let EnvironmentShimsType = "TestPrune.Trace.Recorder.EnvironmentShims"
+
+/// The input kind of one environment variable, by name. Its key is no path.
+[<Literal>]
+let EnvironmentVariableKind = "env"
+
+/// The input kind of a read of the whole environment, which no later launch can be compared with.
+[<Literal>]
+let WholeEnvironmentKind = "env-all"
+
 /// Full name of the static class holding the child-process shims.
 [<Literal>]
 let ProcessShimsType = "TestPrune.Trace.Recorder.ProcessShims"

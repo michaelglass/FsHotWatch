@@ -119,6 +119,7 @@ type World() =
           TestProject = "P"
           RepoRoot = root
           InputRoot = root
+          HostEnvironment = Map [ "FX_VARIABLE", "one" ]
           Kind = TraceStore.FullRun
           LaunchTreeHash = "t"
           CurrentTreeHash = "t"
@@ -201,6 +202,7 @@ let private ingestJoining (ct: System.Threading.CancellationToken) (store: Trace
           Env = []
           DumpDir = w.DumpDir
           InputRoot = w.Root
+          HostEnvironment = Map.empty
           Shadow = w.Shadow }
         { RunId = "run1"
           Kind = request.Kind
@@ -596,6 +598,12 @@ let ``file inputs are stored repo-relative with their current state`` () =
             note st "exists" (Path.Combine(data, "a.json"))
             note st "exists" (Path.Combine(data, "sub"))
             note st "exists" (Path.Combine(data, "gone.json"))
+            note st "exists-file" (Path.Combine(data, "a.json"))
+            note st "exists-file" (Path.Combine(data, "sub"))
+            note st "exists-dir" (Path.Combine(data, "a.json"))
+            note st "exists-dir" (Path.Combine(data, "sub"))
+            note st "env" "FX_VARIABLE"
+            note st "env" "FX_UNSET"
             note st "list" data
             note st "list" (Path.Combine(data, "nowhere"))
             note st "list-deep" data
@@ -619,9 +627,15 @@ let ``file inputs are stored repo-relative with their current state`` () =
             (read store s "N.Tests" "t").Inputs = set
                 [ "read", "data/a.json", Fingerprint.hashFile w.Root "data/a.json"
                   "read", "bin/Debug/net10.0/cfg.json", Fingerprint.hashFile w.Root "bin/Debug/net10.0/cfg.json"
-                  "exists", "data/a.json", "present"
-                  "exists", "data/sub", "present"
+                  "exists", "data/a.json", "file"
+                  "exists", "data/sub", "directory"
                   "exists", "data/gone.json", "absent"
+                  "exists-file", "data/a.json", "present"
+                  "exists-file", "data/sub", "absent"
+                  "exists-dir", "data/a.json", "absent"
+                  "exists-dir", "data/sub", "present"
+                  "env", "FX_VARIABLE", Fingerprint.hashVariable (Map [ "FX_VARIABLE", "one" ]) "FX_VARIABLE"
+                  "env", "FX_UNSET", "unset"
                   "list", "data", listing
                   "list", "data/nowhere", "absent"
                   "list-deep", "data", deepListing
@@ -637,7 +651,7 @@ let ``a deep listing's hash follows every entry it covers, and never enters a lo
     Directory.CreateDirectory deepest |> ignore
 
     let hash () =
-        currentInputHash root ("list-deep", "data")
+        currentInputHash root Map.empty ("list-deep", "data")
 
     /// The hash with `make` done, after checking that undoing it brings the old hash back.
     let whileMade (make: unit -> unit) (undo: unit -> unit) =
@@ -769,6 +783,23 @@ let ``an input of an unknown kind marks its test incomplete and keeps the others
     test <@ t.Reasons = [ "unknown-input-kind:future" ] @>
     test <@ t.Inputs = set [ "read", "data/a.json", Fingerprint.hashFile w.Root "data/a.json" ] @>
     test <@ List.isEmpty (read store s "N.Tests" "u").Reasons @>
+
+[<Fact>]
+let ``a test that read the whole environment is never completely traced`` () =
+    let w = World()
+
+    w.Process(
+        10,
+        null,
+        fun st ->
+            asTest st "T:1" "N.Tests" "t" "N.Tests.t"
+            st.CurrentScope().Inputs.TryAdd(struct ("env-all", "*"), 0uy) |> ignore
+    )
+
+    use store = TraceStore.Store.Open w.TraceDb
+    let s = ingest store (w.Request [ passed "N.Tests.t" ])
+    let t = read store s "N.Tests" "t"
+    test <@ t.Reasons = [ "whole-environment-read" ] && t.Inputs.IsEmpty @>
 
 [<Fact>]
 let ``repoRelative maps under-root paths and the traced bin to the debug bin`` () =

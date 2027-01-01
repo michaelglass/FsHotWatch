@@ -482,6 +482,7 @@ let reasonCode (reason: IncompleteReason) : string =
     | DumpRejected why -> $"dump-rejected:%s{why}"
     | UnmappedCode detail -> $"unmapped-code:%s{detail}"
     | UnknownInput kind -> $"unknown-input-kind:%s{kind}"
+    | WholeEnvironmentRead -> "whole-environment-read"
 
 let private outcomeCode =
     function

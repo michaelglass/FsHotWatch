@@ -154,6 +154,8 @@ let ``an input's hash now is the hash ingestion stores for it`` () =
         for kind in
             [ Model.FileRead
               Model.ExistenceProbe
+              Model.FileExistenceProbe
+              Model.DirectoryExistenceProbe
               Model.DirectoryListing
               Model.DeepDirectoryListing
               Model.MetadataRead ] do
@@ -161,13 +163,14 @@ let ``an input's hash now is the hash ingestion stores for it`` () =
                 let kindCode, key, hash =
                     TraceIngest.inputOf
                         root
+                        Map.empty
                         { Kind = kind
                           Path = Path.Combine(root, path) }
                     |> Option.get
 
-                test <@ TraceIngest.currentInputHash root (kindCode, key) = Some hash @>
+                test <@ TraceIngest.currentInputHash root Map.empty (kindCode, key) = Some hash @>
 
-        test <@ TraceIngest.currentInputHash root ("weird", "a.txt") = None @>
+        test <@ TraceIngest.currentInputHash root Map.empty ("weird", "a.txt") = None @>
     finally
         Directory.Delete(root, true)
 
@@ -434,6 +437,19 @@ let ``a changed file no trace claims selects what the static file rules select (
     test <@ List.ofSeq asked = [ [ "config/app.json" ] ] @>
     test <@ r.Selected.["P|D|y"] = [ TraceSelect.NoTrace; TraceSelect.UntracedInput "config/app.json" ] @>
     test <@ TraceSelect.ruleCode (TraceSelect.UntracedInput "x") = "R7" @>
+
+[<Fact>]
+let ``a variable named as a file is claims no file (R7)`` () =
+    let r =
+        TraceSelect.withFallbacks
+            (fallbacks (fun f ->
+                { f with
+                    ChangedFiles = [ "LICENSE" ]
+                    ClaimedInputs = [ "env", "LICENSE" ]
+                    FileFallback = fun _ -> Some [ "P|C|unchanged" ] }))
+            (selectAll universe6)
+
+    test <@ r.Selected.["P|C|unchanged"] = [ TraceSelect.UntracedInput "LICENSE" ] @>
 
 [<Fact>]
 let ``a deep listing claims no file under a directory its hash does not enter (R7)`` () =

@@ -61,6 +61,8 @@ let ``every kind is noted under its recorded name`` () =
         Scopes.Enter "T:kinds"
         Scopes.NoteInput("read", file)
         Scopes.NoteInput("exists", file)
+        Scopes.NoteInput("exists-file", file)
+        Scopes.NoteInput("exists-dir", file)
         Scopes.NoteInput("list", Fixtures.repoRoot)
         Scopes.NoteInput("list-deep", Fixtures.repoRoot)
         Scopes.NoteInput("meta", file)
@@ -78,6 +80,8 @@ let ``every kind is noted under its recorded name`` () =
             inputsOf state "T:kinds" = set
                 [ "read", file
                   "exists", file
+                  "exists-file", file
+                  "exists-dir", file
                   "list", Fixtures.repoRoot
                   "list-deep", Fixtures.repoRoot
                   "meta", file ]

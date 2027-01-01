@@ -385,13 +385,15 @@ let symbolFallbacks
 /// The universe keys trace selection selects when `seeds` changed and nothing else did: R1-R4
 /// over the traces stored under `fingerprint` (each seed's version replaced), then R6 for a
 /// seed the probes cannot represent, walking the index statically. Inputs are hashed against
-/// `inputRoot`, the root the run's inputs are relative to.
+/// `inputRoot`, the root the run's inputs are relative to, and variables in `environment`, the
+/// one the run was launched with.
 let symbolSelection
     (store: TraceStore.Store)
     (fingerprint: string)
     (testProject: string)
     (index: TestPrune.Ports.SymbolStore)
     (inputRoot: string)
+    (environment: Map<string, string>)
     (universe: string list)
     (seeds: string list)
     : Set<string> =
@@ -408,7 +410,7 @@ let symbolSelection
                     Some "mutant"
                 else
                     versions.TryFind symbol)
-            (TraceIngest.currentInputHash inputRoot)
+            (TraceIngest.currentInputHash inputRoot environment)
         |> TraceSelect.withFallbacks (symbolFallbacks store fingerprint testProject index seeds)
 
     selection.Selected |> Map.keys |> Set.ofSeq
@@ -740,6 +742,7 @@ let runWith
                               TestProject = req.TestProject
                               RepoRoot = ix.Root
                               InputRoot = launch.InputRoot
+                              HostEnvironment = launch.HostEnvironment
                               Kind = TraceStore.FullRun
                               LaunchTreeHash = ""
                               CurrentTreeHash = ""
@@ -770,6 +773,7 @@ let runWith
                                             req.TestProject
                                             ix.Symbols
                                             launch.InputRoot
+                                            launch.HostEnvironment
                                             universe
                                             seeds
 

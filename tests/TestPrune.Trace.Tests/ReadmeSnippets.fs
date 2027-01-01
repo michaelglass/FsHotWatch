@@ -32,7 +32,8 @@ let hostOneProject
               TestProject = "MyTests"
               WeaveTests = Model.SitesOnly // or Model.Full
               RunDir = runDir // dumps go to <RunDir>/traces/<TestProject>/
-              VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+              VerifyTimeout = TimeSpan.FromMinutes 2.0
+              HostEnvironment = Fingerprint.processEnvironment () }
     with
     | Error reason ->
         // The project cannot be traced: record why, then run it untraced, as usual.
@@ -95,7 +96,7 @@ module TraceScope =
             linkMethod.Invoke(null, [| box key |]) |> ignore
 
     /// Notes a file the code running now read where the weaver cannot see it.
-    /// `kind` is "read", "exists", "list" or "list-deep".
+    /// `kind` is "read", "exists", "exists-file", "exists-dir", "list", "list-deep" or "meta".
     let noteInput (kind: string) (path: string) =
         if not (isNull noteInputMethod) then
             noteInputMethod.Invoke(null, [| box kind; box path |]) |> ignore

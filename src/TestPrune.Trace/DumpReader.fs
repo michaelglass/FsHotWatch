@@ -23,6 +23,10 @@ let private inputKind =
     function
     | "read" -> FileRead
     | "exists" -> ExistenceProbe
+    | "exists-file" -> FileExistenceProbe
+    | "exists-dir" -> DirectoryExistenceProbe
+    | TestPrune.Trace.Recorder.Contract.EnvironmentVariableKind -> EnvironmentVariable
+    | TestPrune.Trace.Recorder.Contract.WholeEnvironmentKind -> WholeEnvironment
     | "list" -> DirectoryListing
     | "list-deep" -> DeepDirectoryListing
     | "meta" -> MetadataRead

@@ -468,7 +468,8 @@ let private measure
               TestProject = name
               WeaveTests = a.WeaveTests
               RunDir = runDir
-              VerifyTimeout = timeout }
+              VerifyTimeout = timeout
+              HostEnvironment = Fingerprint.processEnvironment () }
 
         try
             let outcome =

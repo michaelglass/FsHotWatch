@@ -29,6 +29,11 @@ type PrepareRequest =
         RunDir: string
         /// How long JIT verification of a new weave may take.
         VerifyTimeout: TimeSpan
+        /// Every environment variable the host launches the run's processes with, before
+        /// `TraceLaunch.Env` is added: a test that reads one is selected once its value differs
+        /// (`TraceIngest.currentInputHash`). `Fingerprint.processEnvironment ()` for a host whose
+        /// runs inherit its own environment and nothing else.
+        HostEnvironment: Map<string, string>
     }
 
 /// How to launch a prepared project, and what ingestion needs afterwards.
@@ -44,6 +49,8 @@ type TraceLaunch =
         DumpDir: string
         /// The root the recorder filters file inputs against.
         InputRoot: string
+        /// The environment the run is launched with, before `Env` (`PrepareRequest.HostEnvironment`).
+        HostEnvironment: Map<string, string>
         Shadow: ShadowBin.Shadow
     }
 
@@ -105,6 +112,7 @@ let prepareProjectWith
                   Apphost = shadow.Apphost
                   DumpDir = dumpDir
                   InputRoot = req.RepoRoot
+                  HostEnvironment = req.HostEnvironment
                   Shadow = shadow
                   Env =
                     [ Contract.OutEnv, dumpDir
@@ -139,6 +147,7 @@ let ingestProjectWith
                   TestProject = launch.TestProject
                   RepoRoot = repoRoot
                   InputRoot = launch.InputRoot
+                  HostEnvironment = launch.HostEnvironment
                   Kind = c.Kind
                   LaunchTreeHash = c.LaunchTreeHash
                   CurrentTreeHash = c.CurrentTreeHash

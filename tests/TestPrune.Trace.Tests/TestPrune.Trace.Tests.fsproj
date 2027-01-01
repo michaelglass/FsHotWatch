@@ -55,6 +55,7 @@
     <Compile Include="MeasurementLogicTests.fs" />
     <Compile Include="MutationTests.fs" />
     <Compile Include="TraceSelectTests.fs" />
+    <Compile Include="ChangedInputTests.fs" />
     <Compile Include="ShadowReportTests.fs" />
     <Compile Include="MeasurementTests.fs" />
     <Compile Include="CoverageParityTests.fs" />
