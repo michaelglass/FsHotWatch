@@ -6,6 +6,8 @@
   (FSHW-225).
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+- feat: `ProjectGraphAccessor.ObserveProjectOptions` gives a plugin the compiler options of every project of the
+  available model, as soon as the model is discovered (FSHW-229).
 
 ## 0.10.0-alpha.141 - 2026-12-29
 

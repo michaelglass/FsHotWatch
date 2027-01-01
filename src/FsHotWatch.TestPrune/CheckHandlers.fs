@@ -85,6 +85,8 @@ type internal BatchCheckedEnv =
         OnlyRetriesRed: TestPruneState -> bool
         /// Record the tree the index is now sealed at beside it (`IndexSeal`), or clear it.
         SaveSeal: string option -> unit
+        /// `RunFinishedEnv`'s: the additive-model shadow's line over the tree just sealed.
+        AdditiveShadow: PluginCtx<TestPruneMsg> -> ReceiptTree option -> string
         /// Publish what a restarted daemon would select, once the seal is saved
         /// (AUTOMATION-1623, ADR-069): a re-seal at another tree can end a usable baseline.
         PublishRestartSelection: FullSuiteBaseline.Baseline option -> unit
@@ -251,6 +253,16 @@ let internal onBatchCheckedWith
             // restarted daemon reads it to know its cold scan diffs from this tree.
             env.SaveSeal(flushedState.SealedTree |> Option.map _.Identity)
             env.PublishRestartSelection flushedState.Debt.Baseline
+
+            // A run that ended before this scan did left its evidence gap to this seal.
+            let flushedState =
+                match flushedState.PendingShadow with
+                | ShadowOwed.Nothing -> flushedState
+                | ShadowOwed.AtNextSeal ->
+                    Logging.info "test-prune" (env.AdditiveShadow ctx flushedState.SealedTree)
+
+                    { flushedState with
+                        PendingShadow = ShadowOwed.Nothing }
 
             // A held launch takes its inputs from this fold, whichever branch launches it.
             match flushedState.AwaitingDiff with

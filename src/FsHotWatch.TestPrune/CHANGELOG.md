@@ -8,6 +8,14 @@
   run directory names each test with both durations and the load during the first attempt.
 - BREAKING (API): `TestConfig.Starvation` is a `Starvation.Declared option`, and `Starvation.Policy.parse` is
   `Starvation.Declared.parse`.
+- fix: the additive-model shadow compares the whole project model, not the projects checked so far (FSHW-229). At a cold
+  start it named every project not yet checked as removed, so it never judged a change that adds a source file. It now
+  judges once the index is sealed at the tree: as the run completes, or at the next seal when the scan outlasts the run,
+  after an `additive shadow deferred: …` line. It no longer delays the launch, and still changes no selection.
+- feat: `additive-model: not-judged reason=no-retained-baseline` now says how many retained baselines could not be read,
+  and why the newest could not. `no-project-model` is a new reason (FSHW-229).
+- feat!: `AdditiveModelChange.ObservedShape` and `ObservedShapes` are gone; `AdditiveShadow.shapesIn` reads the shapes
+  from the project graph (FSHW-229).
 
 ## 0.13.0-alpha.139 - 2026-12-29
 
