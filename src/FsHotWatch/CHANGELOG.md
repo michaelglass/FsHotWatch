@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
+  `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+
 ## 0.10.0-alpha.142 - 2027-01-01
 
 - feat: `FileErrorReporter.errorFileName`, the name of the file that holds what a plugin reported against a file

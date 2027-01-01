@@ -391,8 +391,8 @@ let ``run-tests invokes the real xUnit 4 runner and verifies its CTRF report`` (
     use doc = JsonDocument.Parse(result.Value)
     let project = doc.RootElement.GetProperty("projects").[0]
     Assert.Equal("passed", project.GetProperty("status").GetString())
-    Assert.Equal(5, project.GetProperty("counts").GetProperty("total").GetInt32())
-    Assert.Equal(5, project.GetProperty("counts").GetProperty("succeeded").GetInt32())
+    Assert.Equal(7, project.GetProperty("counts").GetProperty("total").GetInt32())
+    Assert.Equal(7, project.GetProperty("counts").GetProperty("succeeded").GetInt32())
 
 // --- naming the test running at a kill: xUnit long-running reports (AUTOMATION-1300) ---
 

@@ -161,10 +161,12 @@ type RealStreamTests() =
                 let arrived () =
                     not recorded.Infos.IsEmpty || recorded.Warnings.Length > 1
 
-                Assert.True(
-                    FileEventControl.waitForFileEvent arrived 120000,
-                    $"the canary was not answered: %A{recorded.Warnings}"
-                )
+                // The machine's file-event service is the clock here, so running out is a
+                // timeout and not a failed assertion (docs/wall-clock-bounds.md).
+                if not (FileEventControl.waitForFileEvent arrived 120000) then
+                    raise (
+                        TimeoutException $"the canary's answer did not happen within 120000 ms: %A{recorded.Warnings}"
+                    )
 
                 test <@ handled |> Seq.forall (fun path -> not (path.Contains "fshw-canary")) @>)
 

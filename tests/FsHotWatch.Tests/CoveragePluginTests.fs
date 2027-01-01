@@ -771,10 +771,18 @@ let ``an event the plugin does not subscribe to leaves its state alone`` () =
 
     test <@ obj.ReferenceEquals(after, handler.Init) @>
 
+/// The plugin over `dir`, whose every look for a report waits until the test opens `gate`: a
+/// check with no report on disk is in flight exactly until then, whatever the machine's load.
+let private createHeld (gate: System.Threading.Tasks.TaskCompletionSource) (configPath: string) (dir: string) =
+    CovPlugin.createSetsPausing
+        (fun _ -> Async.AwaitTask gate.Task)
+        [ { ConfigPath = configPath
+            Reports = FsHotWatch.Coverage.Judgement.CoverageReports.SearchUnder dir } ]
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``coverage-ratchet REFUSES to race a check that is reading the file it rewrites`` () =
-    // With no XML on disk, the check holds the "coverage-check" slot for its
-    // full poll window — a deterministic way to have a run in flight. The
+    // With no XML on disk, the check holds the "coverage-check" slot until the gate
+    // opens — a deterministic way to have a run in flight. The
     // ratchet's claim is then refused (SlotBusy) and it says so, rather than
     // rewriting the config under a live reader.
     withTempDir "coverage-ratchet-race" (fun dir ->
@@ -782,7 +790,8 @@ let ``coverage-ratchet REFUSES to race a check that is reading the file it rewri
         File.WriteAllText(configPath, defaultThresholdsJson)
 
         let host = PluginHost.create (Unchecked.defaultof<_>) dir
-        host.RegisterHandler(FsHotWatch.Coverage.CoveragePlugin.create configPath dir)
+        let gate = System.Threading.Tasks.TaskCompletionSource()
+        host.RegisterHandler(createHeld gate configPath dir)
 
         emitRunCompleted host
 
@@ -800,9 +809,10 @@ let ``coverage-ratchet REFUSES to race a check that is reading the file it rewri
         test <@ File.ReadAllText(configPath) = defaultThresholdsJson @>
 
         // Let the check settle so the temp dir can be cleaned.
+        gate.SetResult()
         waitUntil (fun () -> not (host.AnyPluginBusy())) 20000)
 
-[<Fact(Timeout = 60000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``triggers refused while a check is in flight are coalesced into one later check`` () =
     // The `SlotBusy` arm of the check trigger. A refused trigger is KEPT: the runs it
     // speaks for produced coverage nothing has judged, and no later event re-requests
@@ -813,12 +823,13 @@ let ``triggers refused while a check is in flight are coalesced into one later c
         File.WriteAllText(configPath, defaultThresholdsJson)
 
         let host = PluginHost.create (Unchecked.defaultof<_>) dir
-        host.RegisterHandler(FsHotWatch.Coverage.CoveragePlugin.create configPath dir)
+        let gate = System.Threading.Tasks.TaskCompletionSource()
+        host.RegisterHandler(createHeld gate configPath dir)
 
         emitRunCompleted host
 
-        // With no coverage XML on disk the check holds the slot for its full poll
-        // window, so the triggers below are refused without racing anything.
+        // With no coverage XML on disk the check holds the slot until the gate opens, so
+        // the triggers below are refused without racing anything.
         waitUntil
             (fun () ->
                 match host.GetStatus("coverage") with
@@ -831,8 +842,8 @@ let ``triggers refused while a check is in flight are coalesced into one later c
         emitRunCompleted host
         emitRunCompleted host
 
-        let settled = waitUntilTrue (fun () -> not (host.AnyPluginBusy())) 45000
-        test <@ settled @>
+        gate.SetResult()
+        waitUntilOr "both checks to settle" (fun () -> not (host.AnyPluginBusy())) HangWaitMs
 
         // The first check, plus ONE for everything refused behind it — not three, and
         // not the zero the dropped trigger used to leave.

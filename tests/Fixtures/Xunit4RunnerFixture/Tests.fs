@@ -26,6 +26,37 @@ type Hanging() =
         if not (String.IsNullOrEmpty(Environment.GetEnvironmentVariable "FSHW_FIXTURE_HANG")) then
             Thread.Sleep Timeout.Infinite
 
+/// Runs into its own xUnit timeout while `FSHW_FIXTURE_TIMEOUT` names a file that does not exist
+/// yet, creating that file the first time unless `FSHW_FIXTURE_TIMEOUT_AGAIN` is set: a real host
+/// for the re-run of timed-out tests (FSHW-231). It appends a line to `FSHW_FIXTURE_RAN` each time
+/// it runs, and so does its neighbour, so a test can tell which tests a launch ran.
+type TimingOut() =
+    let ran (test: string) =
+        match Environment.GetEnvironmentVariable "FSHW_FIXTURE_RAN" with
+        | null
+        | "" -> ()
+        | path -> IO.File.AppendAllText(path, test + "\n")
+
+    // Synchronous, like most tests that hit a limit, and held until xUnit gives up on it.
+    [<Fact(Timeout = 5_000)>]
+    member _.``runs into its limit, when asked``() =
+        match Environment.GetEnvironmentVariable "FSHW_FIXTURE_TIMEOUT" with
+        | null
+        | "" -> ()
+        | marker ->
+            ran "limited"
+
+            if not (IO.File.Exists marker) then
+                if String.IsNullOrEmpty(Environment.GetEnvironmentVariable "FSHW_FIXTURE_TIMEOUT_AGAIN") then
+                    IO.File.WriteAllText(marker, "")
+
+                TestContext.Current.CancellationToken.WaitHandle.WaitOne() |> ignore
+
+    [<Fact>]
+    member _.``its neighbour, which fails an assertion when asked``() =
+        ran "neighbour"
+        Assert.True(String.IsNullOrEmpty(Environment.GetEnvironmentVariable "FSHW_FIXTURE_FAILS"))
+
 /// Fails, only when `FSHW_FIXTURE_POOL_PROBE` is set, while a thread-pool thread is held by
 /// work other than this test's own: what a test that caps the pool relies on (a starvation
 /// test caps it at two workers and needs both). A diagnostic fshw injects into a launch must

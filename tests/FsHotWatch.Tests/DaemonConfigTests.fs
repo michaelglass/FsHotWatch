@@ -1696,7 +1696,14 @@ let ``parseConfig tests starvation reads the declaration, none when absent, and 
         parse
             """{"tests": {"projects": [{"project": "T", "starvation": {"onTimeout": "rerun-alone", "classes": ["A.Slow"]}}]}}"""
 
-    test <@ declared = Some(FsHotWatch.TestPrune.Starvation.Policy.rerunAlone [ "A.Slow" ]) @>
+    test
+        <@
+            declared = Some(
+                FsHotWatch.TestPrune.Starvation.Declared.ProjectWhenStarved(
+                    FsHotWatch.TestPrune.Starvation.Policy.rerunAlone [ "A.Slow" ]
+                )
+            )
+        @>
 
     // Read as "no declaration", a typo would silently report every starved timeout red.
     let ex =

@@ -682,9 +682,9 @@ let internal executeTests
         let launchProjectOrRaise runToken config =
             launchProjectWith projectLaunchEnv runToken config
 
-        // STARVATION. A project that declared `starvation` is sampled while it runs; a
-        // timeout on a starved box is held back from the group's results and re-run alone
-        // once every group has finished (`rerunStarved`). See `Starvation`.
+        // TIMEOUTS. A project that declared `starvation` is sampled while it runs; a red that
+        // is only timeouts is held back from the group's results and re-run once every group
+        // has finished (`rerunHeldBack`). See `Starvation` and `TimeoutRerun`.
 
         let launchProject = launchProjectGuarded launchProjectOrRaise logToCtx
 
@@ -704,14 +704,36 @@ let internal executeTests
         let launchWatched runToken config =
             launchWatchedWith watchEnv runToken config
 
+        // A run of the timed-out tests alone, untraced and in a directory of its own. Its
+        // coverage goes there too: the project's own files still hold the first attempt's.
+        let launchTests runToken (config: TestConfig) (tests: TimeoutRerun.TimedOutTest list) =
+            let rerunDir = Ctrf.timeoutRerunDir runDir
+
+            let testsEnv =
+                { projectLaunchEnv with
+                    RunDir = rerunDir
+                    Traces = None
+                    AffectedClassesByProject = Map.empty
+                    ExcludedClassesByProject = Map.empty
+                    RawFilter = Some(TimeoutRerun.filterArgs tests)
+                    CoveragePathsByProject =
+                        coveragePathsByProject
+                        |> Map.map (fun project paths ->
+                            { paths with
+                                Partial = Path.Combine(rerunDir, project, PartialName) }) }
+
+            launchProjectGuarded (launchProjectWith testsEnv) logToCtx runToken config
+
         let rerunEnv: RerunEnv =
             { RepoRoot = repoRoot
               RunDir = runDir
               Collected = collected
               LogToCtx = logToCtx
-              LaunchSampled = launchSampled }
+              LaunchSampled = launchSampled
+              LaunchTests = launchTests
+              CoveragePathsByProject = coveragePathsByProject }
 
-        let rerunStarved = rerunStarvedWith rerunEnv
+        let rerunHeldBack = rerunHeldBackWith rerunEnv
 
         let groupsEnv: GroupsEnv =
             { ScheduledGroups = scheduledGroups
@@ -739,8 +761,8 @@ let internal executeTests
         // AUTOMATION-1660: from here to "Tests complete" every step logs its start and end.
         let postRun = runId.ToString("N")
 
-        // STARVATION: the held-back projects, re-run alone now that every group is done.
-        let! rerunResults = PostRunStep.timedAsync postRun "starvation re-run" rerunStarved
+        // The held-back timeouts, re-run now that every group is done.
+        let! rerunResults = PostRunStep.timedAsync postRun "timeout re-run" rerunHeldBack
 
         if not rerunResults.IsEmpty then
             foldAndEmit rerunResults
