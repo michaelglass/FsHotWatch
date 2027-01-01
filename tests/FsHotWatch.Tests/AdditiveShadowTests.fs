@@ -165,7 +165,7 @@ let private envAfter (store: OutcomeStore.Store option) (testsUsesNow: Set<Symbo
     { Store = store |> Option.map (fun s -> s :> OutcomeRecords.IOutcomeStore)
       Root = Root
       Current = Some treeNow
-      ShapesNow = Map.ofList [ "A", shape [ NewPath; LibPath ]; "TA", shape [ TestsPath ] ]
+      ShapesNow = Some(Map.ofList [ "A", shape [ NewPath; LibPath ]; "TA", shape [ TestsPath ] ])
       Dependents =
         fun project ->
             match project with
@@ -250,13 +250,13 @@ let private plainRow (path: string) (identity: string option) =
     | None -> JsonArray(text path, text (hashAtT path))
 
 /// T's record filed by hand, with `rows` as its manifest and `compileModel` as given (or none),
-/// and named in the index so a restart retains it.
-let private fileHand (store: OutcomeStore.Store) (model: JsonNode option) (rows: JsonArray list) =
+/// and named in the index so a restart retains it. `analyzer` is the analyser build it says filed it.
+let private fileHandBy (analyzer: string) (store: OutcomeStore.Store) (model: JsonNode option) (rows: JsonArray list) =
     let o = JsonObject()
     o["schema"] <- TestBaseline.Schema
     o["runId"] <- "run-1"
     o["tree"] <- treeT.Identity
-    o["analyzer"] <- AnalysisRecords.analyzerIdentity
+    o["analyzer"] <- analyzer
     o["projects"] <- JsonObject()
     let manifest = JsonArray()
 
@@ -293,6 +293,8 @@ let private fileHand (store: OutcomeStore.Store) (model: JsonNode option) (rows:
                   At = at })
                 .IsSome
         @>
+
+let private fileHand = fileHandBy AnalysisRecords.analyzerIdentity
 
 /// T's compile model as filing writes it.
 let private modelJson () =
@@ -360,7 +362,7 @@ let ``a T filed before compile models were recorded is not judged, naming the tr
             @>)
 
 [<Fact>]
-let ``no store, no readable tree or no retained baseline is not judged, each with its own reason`` () =
+let ``no store, no readable tree, no model or no retained baseline is not judged, each with its own reason`` () =
     withTempDir "additive-shadow" (fun dir ->
         let empty = storeIn dir
 
@@ -368,6 +370,8 @@ let ``no store, no readable tree or no retained baseline is not judged, each wit
             [ envAfter None Set.empty
               { envAfter (Some empty) Set.empty with
                   Current = None }
+              { envAfter (Some empty) Set.empty with
+                  ShapesNow = None }
               envAfter (Some empty) Set.empty ]
             |> List.map (AdditiveShadow.observe >> AdditiveShadow.describe)
 
@@ -375,11 +379,24 @@ let ``no store, no readable tree or no retained baseline is not judged, each wit
             <@
                 lines = [ "additive-model: not-judged reason=no-store"
                           "additive-model: not-judged reason=no-tree"
-                          "additive-model: not-judged reason=no-retained-baseline" ]
+                          "additive-model: not-judged reason=no-project-model"
+                          "additive-model: not-judged reason=no-retained-baseline unreadable=0" ]
             @>)
 
 [<Fact>]
-let ``a shadow that throws is a line saying so, never a failed launch`` () =
+let ``a baseline another analyser build filed is no retained one, and the line says why`` () =
+    withTempDir "additive-shadow" (fun dir ->
+        let store = storeIn dir
+        fileHandBy "another-analyser" store (modelJson ()) []
+
+        test
+            <@
+                AdditiveShadow.observe (envAfter (Some store) Set.empty)
+                |> AdditiveShadow.describe = $"additive-model: not-judged reason=no-retained-baseline unreadable=1 newest=%s{treeT.Identity} — the record was filed by a different analyser build"
+            @>)
+
+[<Fact>]
+let ``a shadow that throws is a line saying so, never a failed completion`` () =
     let line =
         AdditiveShadow.lineWith AdditiveShadow.observe (fun () -> invalidOp "the index is gone")
 

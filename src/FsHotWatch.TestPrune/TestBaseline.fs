@@ -94,9 +94,9 @@ type Facts =
         SealedTree: string option
         /// The receipt tree read at completion: its identity and per-file entries.
         ReceiptTree: (string * (string * string) list) option
-        /// Each project's shape under the model the run's check results came from
-        /// (`AdditiveModelChange.ObservedShapes`): filed as T's compile model, the "before" side
-        /// of the additive-model shadow (AUTOMATION-1900).
+        /// Every project's shape under the model as the run completed (`AdditiveShadow.shapesIn`),
+        /// none when no model was available: filed as T's compile model, the "before" side of the
+        /// additive-model shadow (AUTOMATION-1900).
         CompileModel: Map<string, AdditiveModelChange.ProjectShape>
     }
 

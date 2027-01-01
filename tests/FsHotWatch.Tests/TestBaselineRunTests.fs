@@ -22,7 +22,7 @@ open FsHotWatch.Tests.TestHelpers
 open FsHotWatch.Tests.TestPrunePluginTestSupport
 
 /// Logs the project it was started for and writes a CTRF report where fshw asked. Fails
-/// when `src/<lib>/fail` exists; with `src/<lib>/stop-on-fail` it fails the way an xUnit v3
+/// when `src/<lib>/fail` exists, and waits while `hold-runs` does; with `src/<lib>/stop-on-fail` it fails the way an xUnit v3
 /// host under `--stop-on-fail on` does: the report names only the failing test.
 let private runner =
     """#!/bin/sh
@@ -36,6 +36,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 printf '%s\n' "$proj" >> runs.log
+while [ -f hold-runs ]; do sleep 0.05; done
 lib="src/${proj#T}"
 code=0
 if [ -n "$dir" ] && [ -n "$name" ]; then
@@ -108,7 +109,17 @@ let private graphHiding (hidden: string list) (root: string) : ProjectGraphAcces
                 match Path.GetFileNameWithoutExtension fsproj with
                 | "TX" -> [ fsprojOf root "X" ]
                 | "TY" -> [ fsprojOf root "Y" ]
-                | _ -> [] }
+                | _ -> []
+        GetTransitiveDependentProjects =
+            fun fsproj ->
+                match Path.GetFileNameWithoutExtension fsproj with
+                | "X" -> [ fsprojOf root "TX" ]
+                | "Y" -> [ fsprojOf root "TY" ]
+                | _ -> []
+        GetProjectsForFile =
+            fun file ->
+                all
+                |> List.filter (fun fsproj -> Path.GetDirectoryName fsproj = Path.GetDirectoryName file) }
 
 let private identitiesOf (root: string) =
     (libs @ testProjects)
@@ -543,3 +554,142 @@ let ``a restarted daemon over the unchanged tree its full suite passed skips at 
         test <@ waits |> List.exists (fun l -> l.Contains "held=no") @>
         test <@ not (waits |> List.exists (fun l -> l.Contains "holding")) @>
         test <@ waits |> List.exists (fun l -> l.Contains "the tree has not moved") @>)
+
+// --- The additive-model shadow of a cold start (FSHW-229) ------------------------------------
+
+/// `project`'s compiler options as its model describes it: its own directory's sources, in name order.
+let private optionsOf (root: string) (project: string) : FSharp.Compiler.CodeAnalysis.FSharpProjectOptions =
+    let baseOptions, sdk = sdkProjectOptions.Value
+    let fsproj = fsprojOf root project
+
+    { baseOptions with
+        ProjectFileName = fsproj
+        SourceFiles = Directory.GetFiles(Path.GetDirectoryName fsproj, "*.fs") |> Array.sort
+        OtherOptions = sdk
+        UseScriptResolutionRules = false
+        ProjectId = None
+        Stamp = None }
+
+/// Publish the model of `projects` whole, as discovery does before any file is checked.
+let private publishModel (c: Checkout) (projects: string list) =
+    let named = projects |> List.map (fsprojOf c.Root) |> Set.ofList
+
+    c.Host.WorkStore.PublishProjectModelWithInputs(
+        fixtureModel,
+        Set.empty,
+        Some(identitiesOf c.Root |> Map.filter (fun fsproj _ -> named.Contains fsproj)),
+        options = (projects |> List.map (optionsOf c.Root))
+    )
+
+/// Check every source of `projects`, as the cold scan does, and hand each result to the plugins.
+let private checkSources (c: Checkout) (projects: string list) =
+    for project in projects do
+        let options = optionsOf c.Root project
+
+        for file in options.SourceFiles do
+            let source = File.ReadAllText file
+
+            let parse, answer =
+                daemonChecker.Value.ParseAndCheckFileInProject(
+                    file,
+                    0,
+                    FSharp.Compiler.Text.SourceText.ofString source,
+                    options
+                )
+                |> Async.RunSynchronously
+
+            match answer with
+            | FSharp.Compiler.CodeAnalysis.FSharpCheckFileAnswer.Succeeded check ->
+                c.Host.EmitFileChecked(
+                    { fakeFileCheckResult file with
+                        Source = source
+                        CheckResults = FullCheck(parse, check)
+                        ProjectOptions = options }
+                )
+            | FSharp.Compiler.CodeAnalysis.FSharpCheckFileAnswer.Aborted ->
+                failwith $"the check of %s{file} was aborted"
+
+/// The additive-model lines `c` logged, oldest first.
+let private shadowLines (c: Checkout) =
+    c.Lines |> Seq.filter (fun l -> l.Contains "additive-model:") |> List.ofSeq
+
+let private allProjects = libs @ testProjects
+
+/// A checkout that checked its whole tree and passed it in full, so the box retains a
+/// baseline: that baseline's tree.
+let private fileBaselineFrom (stores: Stores) (root: string) =
+    let c = checkout stores root
+    publishModel c allProjects
+    checkSources c allProjects
+    seal c
+    let _, completed = run c
+    test <@ (baselineLine c completed).Head.Contains "test-baseline: written" @>
+    (treeOf c.Root).Identity
+
+/// When a cold start's scan has checked every file and sealed the index. Never before the run
+/// launches: that is as soon as the build is done.
+type private ScanEnds =
+    | WhileTestsRun
+    | AfterTheRun
+
+/// A fresh workspace's cold start over `projects`, up to its first shadow line.
+let private coldStart (stores: Stores) (root: string) (projects: string list) (scanEnds: ScanEnds) : string =
+    let c = checkoutSeeding false [] stores root
+    publishModel c projects
+    let hold = Path.Combine(root, "hold-runs")
+    File.WriteAllText(hold, "")
+    c.Host.EmitBuildCompleted BuildSucceeded
+    waitUntilOr "the run to launch before any file is checked" (fun () -> not (launches c).IsEmpty) HangWaitMs
+
+    let scan () =
+        checkSources c projects
+        c.Host.EmitBatchChecked(fakeBatchChecked [])
+
+        waitUntilOr
+            "the scan to seal the index"
+            (fun () -> (IndexSeal.load (Path.Combine(root, "test-prune.db"))).IsSome)
+            HangWaitMs
+
+    let finishRun () =
+        File.Delete hold
+        waitUntilOr "the run's completion" (fun () -> not c.Completions.IsEmpty) HangWaitMs
+
+    match scanEnds with
+    | WhileTestsRun ->
+        scan ()
+        finishRun ()
+    | AfterTheRun ->
+        finishRun ()
+        scan ()
+
+    waitUntilOr "the shadow's line" (fun () -> not (shadowLines c).IsEmpty) HangWaitMs
+    (shadowLines c).Head
+
+[<Fact(Timeout = RunsTestCapMs)>]
+[<Trait("Issue", "FSHW-229")>]
+let ``the shadow of a cold start names the one source file the change adds, whenever the scan ends`` () =
+    for scanEnds in [ WhileTestsRun; AfterTheRun ] do
+        withRepo (fun stores rootNamed ->
+            let tree = fileBaselineFrom stores (rootNamed "a")
+            let root = rootNamed "b"
+            write root "src/X/New.fs" "module New\nlet added = 1\n"
+            let line = coldStart stores root allProjects scanEnds
+
+            test
+                <@
+                    line.Contains
+                        $"additive-model: would-narrow projects=X checked=TX,X added=src/X/New.fs tree=%s{tree}"
+                @>)
+
+[<Fact(Timeout = RunsTestCapMs)>]
+[<Trait("Issue", "FSHW-229")>]
+let ``the shadow of a cold start names the one project the change removes`` () =
+    withRepo (fun stores rootNamed ->
+        fileBaselineFrom stores (rootNamed "a") |> ignore
+        let root = rootNamed "b"
+        Directory.Delete(Path.Combine(root, "src/Y"), true)
+
+        let line =
+            coldStart stores root (allProjects |> List.filter ((<>) "Y")) WhileTestsRun
+
+        test <@ line.Contains "reason=projects-added-or-removed added= removed=Y tree=" @>)

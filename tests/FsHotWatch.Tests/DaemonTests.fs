@@ -3745,6 +3745,13 @@ let ``a scan whose model changes on every attempt fails by name instead of loopi
         daemon.DiscoverAndRegisterProjects() |> Async.RunSynchronously
         test <@ daemon.Pipeline.GetRegisteredProjects().Length = 1 @>
 
+        // Discovery alone publishes every project's options: no file has been checked yet (FSHW-229).
+        test
+            <@
+                daemon.Host.WorkSnapshot.ProjectModelOptions
+                |> Option.map (snd >> List.map _.ProjectFileName) = Some [ projectPath ]
+            @>
+
         let attempts = ref 0
 
         // The preprocessor runs inside every scan attempt, AFTER that attempt captured
