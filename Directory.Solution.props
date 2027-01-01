@@ -1,0 +1,7 @@
+<Project>
+  <!-- A solution's restore logs its warnings against the solution, which does not import
+       Directory.Build.props. NU1900 stays a warning there too; Directory.Build.props says why. -->
+  <PropertyGroup>
+    <MSBuildWarningsNotAsErrors>$(MSBuildWarningsNotAsErrors);NU1900</MSBuildWarningsNotAsErrors>
+  </PropertyGroup>
+</Project>
