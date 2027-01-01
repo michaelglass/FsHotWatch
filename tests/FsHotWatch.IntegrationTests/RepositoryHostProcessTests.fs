@@ -50,11 +50,10 @@ let private withRepository (body: string -> string -> unit) =
         File.WriteAllText(Path.Combine(root, ".fshw.json"), config)
         body root (Path.Combine(Path.GetDirectoryName root, "state")))
 
-/// The built CLI, run in `root` as an opted-in shell would run it, under the `dotnet`
-/// host of the runtime this test runs on. Its apphost would need a runtime it can
-/// find on its own, which a test host started by `dotnet exec` does not guarantee.
-/// Returns its exit code and everything it printed, stdout and stderr interleaved.
-let private runCli (stateHome: string) (root: string) (args: string list) : int * string =
+/// The built CLI in `root` as an opted-in shell would run it, under the `dotnet` host of
+/// the runtime this test runs on. Its apphost would need a runtime it can find on its
+/// own, which a test host started by `dotnet exec` does not guarantee.
+let private cliStartInfo (stateHome: string) (root: string) (args: string list) : ProcessStartInfo =
     let cli = typeof<HostLink>.Assembly.Location
 
     let host =
@@ -75,6 +74,12 @@ let private runCli (stateHome: string) (root: string) (args: string list) : int 
     psi.UseShellExecute <- false
     psi.RedirectStandardError <- true
     psi.RedirectStandardOutput <- true
+    psi
+
+/// Run the CLI to its end. Returns its exit code and everything it printed, stdout and
+/// stderr interleaved.
+let private runCli (stateHome: string) (root: string) (args: string list) : int * string =
+    let psi = cliStartInfo stateHome root args
     let output = Collections.Concurrent.ConcurrentQueue<string>()
     use p = new Process(StartInfo = psi)
 
@@ -241,6 +246,41 @@ let ``a host killed outright leaves the worktree to the next command, which star
                 // Not only the pids seen: the incident this guards against was a first
                 // `scan` that failed after launching its host, before any pid was seen.
                 reapHosts since stateHome root seen |> ignore)
+
+[<Fact(Timeout = 600000)>]
+let ``a daemon a command launched serves the worktree itself, though a host is up by then`` () =
+    // A command that gave up on a slow host launches the worktree's own daemon, and the
+    // host comes up meanwhile. That daemon attached to the host and exited, and the command
+    // waited for it in vain (FSHW-236).
+    if not (OperatingSystem.IsWindows()) then
+        withRepository (fun root stateHome ->
+            let since = DateTime.UtcNow.AddSeconds -1.0
+
+            try
+                runCliOk stateHome root [ "scan" ]
+                // Detaches this worktree; the host stays up.
+                runCliOk stateHome root [ "stop" ]
+
+                let psi = cliStartInfo stateHome root [ "start" ]
+                // What a launch sets (`DetachedLaunch.daemonShellCommand`).
+                psi.Environment[DaemonConfig.DaemonLog.LaunchedEnvVar] <- Path.Combine(root, "launched.log")
+                use daemon = Process.Start psi
+                let stdout = daemon.StandardOutput.ReadToEndAsync()
+                let stderr = daemon.StandardError.ReadToEndAsync()
+
+                let serving =
+                    try
+                        let pipe = computePipeName root
+
+                        waitUntilTrue (fun () -> daemon.HasExited || Ipc.IpcServer.acceptsConnection pipe) 300000
+                        && not daemon.HasExited
+                    finally
+                        daemon.Kill true
+
+                Assert.True(serving, $"the launched daemon did not serve:\n%s{stdout.Result}\n%s{stderr.Result}")
+            finally
+                runCli stateHome root [ "stop"; "--repository" ] |> ignore
+                reapHosts since stateHome root [] |> ignore)
 
 [<Fact(Timeout = 600000)>]
 let ``a host the test never saw is reaped all the same`` () =

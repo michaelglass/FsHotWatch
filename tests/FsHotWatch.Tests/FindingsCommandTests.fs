@@ -272,7 +272,7 @@ let ``findings parses its flags`` () =
 
 [<Fact>]
 let ``findings never brings a daemon up`` () =
-    test <@ not (FsHotWatch.Cli.Program.needsDaemon (FsHotWatch.Cli.Program.Command.Findings [])) @>
+    test <@ not (FsHotWatch.Cli.Program.needsDaemon None (FsHotWatch.Cli.Program.Command.Findings [])) @>
 
 [<Fact>]
 let ``findings prints its own answer, ungated by the agent envelope`` () =
