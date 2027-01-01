@@ -30,26 +30,13 @@ let private alive (pid: int) =
     with :? ArgumentException ->
         false
 
-let private realRun: HangEvidence.Runner =
-    fun command args ->
-        match
-            ProcessHelper.runProcess
-                command
-                args
-                (FsHotWatch.TestRoots.TestBinary.directory ())
-                []
-                (ProcessHelper.ProcessBounds.silent (TimeSpan.FromSeconds 20.0))
-        with
-        | ProcessHelper.Succeeded output -> Ok(ProcessHelper.ProcessOutput.text output)
-        | other -> Error $"%A{other}"
-
-/// `realRun`, with the real process listing narrowed to `pid`. In a parallel suite this
+/// `HangEvidence.realRunner`, with the real process listing narrowed to `pid`. In a parallel suite this
 /// process's tree also holds other tests' children, and the capture takes stacks for only
 /// the first `MaxStacked` of them: with enough of those listed ahead of this test's child,
 /// its stacks were never taken.
 let private realRunListing (pid: int) : HangEvidence.Runner =
     fun command args ->
-        match command, realRun command args with
+        match command, HangEvidence.realRunner command args with
         | "ps", Ok text ->
             HangEvidence.parsePs text
             |> List.filter (fun (listed, _, _) -> listed = pid)
@@ -57,6 +44,60 @@ let private realRunListing (pid: int) : HangEvidence.Runner =
             |> String.concat "\n"
             |> Ok
         | _, result -> result
+
+/// Requires that a capture with `errors` took the stacks of `pid`, a live child.
+/// Skips the test when the one failure is `sample` running out of time: macOS `sample` can
+/// itself hang (seen blocked for over 60 s without using CPU), which says nothing about the
+/// capture, and it turned every check on that machine red. Any other failure fails the test.
+let private requireStacks (pid: int) (errors: HangEvidence.CaptureError list) =
+    let failed =
+        errors
+        |> List.filter (function
+            | HangEvidence.StacksNotTaken(_, failedPid, _) -> failedPid = pid
+            | HangEvidence.StepFailed _ -> false)
+
+    match failed with
+    | [] -> ()
+    | [ HangEvidence.StacksNotTaken(HangEvidence.Sample, _, HangEvidence.OutOfTime _) ] ->
+        Assert.Skip "macOS sample ran out of its 20 s on this machine; the child's tree and logs were checked"
+    | failed -> Assert.Fail(failed |> List.map HangEvidence.describe |> String.concat "\n")
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a sample that ran out of time skips the live capture test, and any other failed stack step fails it`` () =
+    let child = 4243
+
+    /// How `requireStacks` ends a test whose capture of a .NET child met these outcomes.
+    let ending (sample: ProcessHelper.ProcessOutcome) (createdump: ProcessHelper.ProcessOutcome) =
+        withTempDir "hang-evidence-verdict" (fun dir ->
+            let run: HangEvidence.Runner =
+                fun command _ ->
+                    match command with
+                    | "ps" -> Ok $"%d{child} 4242 00:01 S dotnet Lib.Tests.dll\n"
+                    | "sample" -> HangEvidence.answer sample
+                    | _ -> HangEvidence.answer createdump
+
+            let errors = HangEvidence.captureToOn true run (fun _ -> true) dir 4242 []
+
+            try
+                requireStacks child errors
+                "passed"
+            with
+            | :? Xunit.Sdk.SkipException -> "skipped"
+            | :? Xunit.Sdk.FailException -> "failed")
+
+    let drained = ProcessHelper.ProcessOutput.Drained ""
+    let worked = ProcessHelper.Succeeded drained
+    let refused = ProcessHelper.Failed(1, drained)
+
+    let ranOut =
+        ProcessHelper.TimedOut(TimeSpan.FromSeconds 20.0, drained, ProcessHelper.KillOutcome.Killed)
+
+    test <@ ending worked worked = "passed" @>
+    test <@ ending ranOut worked = "skipped" @>
+    test <@ ending refused worked = "failed" @>
+    test <@ ending worked ranOut = "failed" @>
+    // The sample's own timeout does not hide another step that failed for the same child.
+    test <@ ending ranOut refused = "failed" @>
 
 [<Fact(Timeout = 60000)>]
 let ``a capture lists a live child, takes its stacks, and keeps the named logs`` () =
@@ -89,17 +130,8 @@ let ``a capture lists a live child, takes its stacks, and keeps the named logs``
                     |> Array.exists (fun f -> f.EndsWith("Lib.Tests.output.log", StringComparison.Ordinal))
                 @>
 
-            // SKIPPED-until FSHW-239: on a machine where macOS `sample` itself hangs (seen
-            // blocked for over 60 s without using CPU), this says nothing about the capture,
-            // and it turned every check there red. Any other failed stack step still fails.
-            if
-                errors
-                |> List.exists (fun e -> e.StartsWith($"sample %d{child.Id}: TimedOut", StringComparison.Ordinal))
-            then
-                Assert.Skip "macOS sample ran out of its 20 s on this machine; its tree and logs were checked"
-
             // Before the sample file, so a stack step that failed for this child says why.
-            test <@ errors |> List.forall (fun e -> not (e.Contains $" %d{child.Id}:")) @>
+            requireStacks child.Id errors
 
             if RuntimeInformation.IsOSPlatform OSPlatform.OSX then
                 test <@ File.Exists(Path.Combine(out, $"sample-%d{child.Id}.txt")) @>
@@ -127,7 +159,7 @@ let ``a child that exits between the listing and its stacks is a skip, not an er
                 fun command _ ->
                     match command with
                     | "ps" -> Ok $"%d{gone} %d{root} 00:01 S dotnet Lib.Tests.dll\n"
-                    | other -> Error $"%s{other}: no longer appears to be running"
+                    | other -> Error(HangEvidence.Refused $"%s{other}: no longer appears to be running")
 
             let out = Path.Combine(dir, "evidence")
 
@@ -158,13 +190,16 @@ let ``a child that exits between the listing and its stacks is a skip, not an er
 
             // Every platform dumps the .NET child; only macOS also samples it.
             let failedSteps =
-                stillThere |> List.map (fun e -> e.Substring(0, e.IndexOf ':')) |> List.sort
+                stillThere
+                |> List.map (function
+                    | HangEvidence.StacksNotTaken(tool, pid, _) -> tool, pid
+                    | HangEvidence.StepFailed(step, reason) -> failwith $"%s{step} failed: %s{reason}")
 
             let expected =
                 if onMac then
-                    [ $"createdump %d{gone}"; $"sample %d{gone}" ]
+                    [ HangEvidence.Sample, gone; HangEvidence.Createdump, gone ]
                 else
-                    [ $"createdump %d{gone}" ]
+                    [ HangEvidence.Createdump, gone ]
 
             test <@ failedSteps = expected @>)
 
@@ -172,14 +207,14 @@ let ``a child that exits between the listing and its stacks is a skip, not an er
 let ``a capture whose process listing fails still returns, and records why`` () =
     withTempDir "hang-evidence-fails" (fun dir ->
         let failing: HangEvidence.Runner =
-            fun command _ -> Error $"%s{command} is unavailable"
+            fun command _ -> Error(HangEvidence.Refused $"%s{command} is unavailable")
 
         let out = Path.Combine(dir, "evidence")
 
         let errors =
             HangEvidence.captureTo failing (fun _ -> true) out Environment.ProcessId [ Path.Combine(dir, "missing") ]
 
-        test <@ errors = [ "ps: ps is unavailable" ] @>
+        test <@ errors = [ HangEvidence.StepFailed("ps", "ps is unavailable") ] @>
         test <@ File.ReadAllText(Path.Combine(out, "capture-errors.txt")).Contains "ps is unavailable" @>
         test <@ File.ReadAllText(Path.Combine(out, "tree.txt")) = "" @>)
 
