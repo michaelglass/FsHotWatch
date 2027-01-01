@@ -33,6 +33,7 @@
 
     <ItemGroup>
         <ProjectReference Include="../TestPrune.Trace/TestPrune.Trace.fsproj" />
+        <ProjectReference Include="../TestPrune.Indexing/TestPrune.Indexing.fsproj" />
     </ItemGroup>
 
     <ItemGroup>

@@ -27,18 +27,16 @@
     </ItemGroup>
 
     <ItemGroup>
-        <Compile Include="ProjectLoader.fs" />
         <Compile Include="Orchestration.fs" />
         <Compile Include="Program.fs" />
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="../TestPrune.Core/TestPrune.Core.fsproj" />
+        <ProjectReference Include="../TestPrune.Indexing/TestPrune.Indexing.fsproj" />
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Ionide.ProjInfo" />
-        <PackageReference Include="Ionide.ProjInfo.FCS" />
         <!-- Explicit, so the packed FSharp.Core floor is the central pin (see Directory.Packages.props). -->
         <PackageReference Include="FSharp.Core" />
         <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="All" />

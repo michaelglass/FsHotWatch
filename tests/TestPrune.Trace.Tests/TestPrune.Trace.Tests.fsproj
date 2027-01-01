@@ -43,6 +43,7 @@
     <Compile Include="ReflectionInputTests.fs" />
     <Compile Include="NoteInputTests.fs" />
     <Compile Include="FixtureIndex.fs" />
+    <Compile Include="IndexVerbTests.fs" />
     <Compile Include="JoinerTests.fs" />
     <Compile Include="ShadowBinTests.fs" />
     <Compile Include="RunScopesTests.fs" />

@@ -4,9 +4,8 @@ open System
 open System.Diagnostics
 open System.IO
 open TestPrune.AuditSink
-open TestPrune.Database
 open TestPrune.Orchestration
-open TestPrune.ProjectLoader
+open TestPrune.Indexing
 
 /// `dead-code`'s options. `EntryPatterns` is never empty: no `--entry` means
 /// `defaultEntryPatterns`, resolved when the arguments are parsed.
@@ -102,101 +101,9 @@ let showHelp () =
     printfn "  --include-tests     Include symbols from test files in dead code report"
     printfn "  --verbose           Show why each symbol is unreachable"
 
-let private buildTimeoutMs = 600_000
-
 /// Hang-detector timeout for the `jj diff` spawn, in milliseconds. `jj diff` is
 /// normally near-instant, so 60s is generous; it only fires if jj is wedged.
 let private jjDiffTimeoutMs = 60_000
-
-/// Default build runner: runs `dotnet build` on the solution with a 10-minute timeout.
-/// Reads stdout and stderr asynchronously to avoid deadlock when buffers fill.
-let dotnetBuildRunner: BuildRunner =
-    fun (repoRoot: string) ->
-        let slnFiles =
-            [| "*.slnx"; "*.sln" |]
-            |> Array.collect (fun pattern -> Directory.GetFiles(repoRoot, pattern))
-
-        let slnPath = if slnFiles.Length > 0 then slnFiles.[0] else repoRoot
-
-        let buildPsi = ProcessStartInfo("dotnet", $"build \"%s{slnPath}\" -v quiet")
-        buildPsi.UseShellExecute <- false
-        buildPsi.RedirectStandardOutput <- true
-        buildPsi.RedirectStandardError <- true
-
-        use buildProc = Process.Start(buildPsi)
-        let sw = Stopwatch.StartNew()
-
-        // Read async to avoid deadlock if a buffer fills while waiting for the other.
-        let stdoutTask = buildProc.StandardOutput.ReadToEndAsync()
-        let stderrTask = buildProc.StandardError.ReadToEndAsync()
-
-        let completed = buildProc.WaitForExit(buildTimeoutMs)
-
-        if not completed then
-            buildProc.Kill(entireProcessTree = true)
-            eprintfn $"Build timed out after {buildTimeoutMs / 60_000} minutes — aborting index"
-            1
-        else
-            // Bound the post-exit drain: `dotnet build` spawns MSBuild-worker / VBCSCompiler
-            // grandchildren that inherit stdout and can outlive the direct build process,
-            // wedging an unbounded read forever. The verdict here is the EXIT CODE, so a
-            // drain-timeout keeps the same exit-code path with the partial output (the helper
-            // emits its own diagnostic) — it must NOT turn a successful build into a failure.
-            // Only the diff path treats the drained TEXT as authoritative and maps a wedge to
-            // Error; see runBoundedDiff.
-            let drain =
-                TestRunner.drainOutputWithin TestRunner.drainOutputTimeoutMs "dotnet build" stdoutTask stderrTask
-
-            let stdoutOutput, stderrOutput = drain.Stdout, drain.Stderr
-
-            sw.Stop()
-
-            if buildProc.ExitCode <> 0 then
-                if not (String.IsNullOrWhiteSpace(stdoutOutput)) then
-                    eprintfn "%s" stdoutOutput
-
-                if not (String.IsNullOrWhiteSpace(stderrOutput)) then
-                    eprintfn "%s" stderrOutput
-
-            eprintfn $"[dotnet build] \u2192 exit %d{buildProc.ExitCode} in %.1f{sw.Elapsed.TotalSeconds}s"
-            buildProc.ExitCode
-
-let private createAuditSinkForRepo (repoRoot: string) =
-    let dbPath = Path.Combine(repoRoot, ".test-prune.db")
-
-    if File.Exists(dbPath) then
-        let db = Database.create dbPath
-        let runId = System.Guid.NewGuid().ToString("N").[..7]
-        createSqliteSink db.InsertEvent runId
-    else
-        createNoopSink ()
-
-/// Run `command` with `sink`, then flush the sink so the events the command queued are
-/// persisted before the process exits — also when the command throws, whose exception then
-/// surfaces: the failure path is where the audit record matters most. The flush is bounded
-/// (`FlushWithin`). A flush that times out is reported on stderr; the command's exit code
-/// stands, because a missing audit record does not change what the command did. The flush
-/// is a parameter so tests can use a short bound.
-let runWithAuditSink (flush: AuditSink -> FlushOutcome) (sink: AuditSink) (command: AuditSink -> int) : int =
-    try
-        command sink
-    finally
-        match flush sink with
-        | Flushed -> ()
-        | FlushTimedOut _ ->
-            eprintfn "Warning: the audit sink did not finish writing; audit events for this run may be missing"
-
-/// Run `command` with the repo's audit sink, flushed within the sink's production bound.
-let private withRepoAuditSink (repoRoot: string) (command: AuditSink -> int) : int =
-    runWithAuditSink (fun sink -> sink.Flush()) (createAuditSinkForRepo repoRoot) command
-
-/// Run the index command: build projects, then parse with real project options.
-let runIndex (repoRoot: string) (parallelism: int) : int =
-    withIndexLease repoRoot (fun () ->
-        // The lease covers Database.create in the audit sink too: on first upgrade that
-        // call may recreate the entire v12 cache before runOwnedIndexWith opens it.
-        let checker = createChecker ()
-        withRepoAuditSink repoRoot (runOwnedIndexWith dotnetBuildRunner getProjectOptions repoRoot checker parallelism))
 
 /// Run a `jj diff`-style command, capturing stdout, bounded by a hang-detector `timeoutMs`.
 ///

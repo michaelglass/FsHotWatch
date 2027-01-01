@@ -6,8 +6,7 @@ open System.Text.Json
 open System.Text.RegularExpressions
 open FSharp.Compiler.CodeAnalysis
 open TestPrune.AuditSink
-open TestPrune.Orchestration
-open TestPrune.Program
+open TestPrune.Indexing
 open TestPrune.ProjectLoader
 
 type IndexMetrics =
@@ -33,7 +32,7 @@ let findTestPruneRoot (startDir: string) : string option =
     walk startDir
 
 /// Create an FSharpChecker with optional experiment flags.
-/// Defaults match production createChecker() in Orchestration.fs.
+/// Defaults match production createChecker() in Indexing.fs.
 let createBenchChecker (useTransparent: bool) (keepSymbolUses: bool) (captureIds: bool) =
     FSharpChecker.Create(
         projectCacheSize = 200,

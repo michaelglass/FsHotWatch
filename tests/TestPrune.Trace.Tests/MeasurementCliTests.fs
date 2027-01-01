@@ -109,7 +109,8 @@ let private fake audit overhead census =
           Mutate =
             fun req args samples unions seed only _ changed timeout _ ->
                 callUnions req args 0.0 seed samples unions only changed timeout
-                mutationReport }
+                mutationReport
+          Index = fun _ -> failwith "no measurement test indexes" }
 
     m, calls
 

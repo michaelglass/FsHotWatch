@@ -6,6 +6,7 @@
       "src/TestPrune.Attributes/TestPrune.Attributes.fsproj",
       "src/TestPrune.Core/TestPrune.Core.fsproj",
       "src/TestPrune.Falco/TestPrune.Falco.fsproj",
+      "src/TestPrune.Indexing/TestPrune.Indexing.fsproj",
       "src/TestPrune.Sql/TestPrune.Sql.fsproj",
       "src/TestPrune.SqlHydra/TestPrune.SqlHydra.fsproj",
       "src/TestPrune.Trace.Cli/TestPrune.Trace.Cli.fsproj",

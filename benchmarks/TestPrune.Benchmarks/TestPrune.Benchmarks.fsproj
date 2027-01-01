@@ -12,7 +12,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <ProjectReference Include="../../src/TestPrune/TestPrune.fsproj" />
+        <ProjectReference Include="../../src/TestPrune.Indexing/TestPrune.Indexing.fsproj" />
     </ItemGroup>
 
 </Project>

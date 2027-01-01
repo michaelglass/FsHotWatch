@@ -19,7 +19,7 @@ project and full/partial run scope. Missing or stale baseline policy belongs to
 the runner, using `GetRuntimeCoverageAvailability` to widen safely.
 
 All the snippets below are drawn from how the CLI itself wires the
-library (see `src/TestPrune/Orchestration.fs`). FSharp.Compiler.Service
+library (see `src/TestPrune.Indexing/Indexing.fs` and `src/TestPrune/Orchestration.fs`). FSharp.Compiler.Service
 type-checking is not instant, so plan on caching.
 
 ## 1. Index your project

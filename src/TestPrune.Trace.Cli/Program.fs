@@ -11,7 +11,7 @@ open TestPrune.Trace
 
 /// The usage line printed for an unknown or missing verb.
 let usage =
-    "usage: test-prune-traces census|audit|overhead|file-census|mutate|recall|shadow-report [options]"
+    "usage: test-prune-traces index|census|audit|overhead|file-census|mutate|recall|shadow-report [options]"
 
 /// The usage of the census verb.
 let censusUsage =
@@ -253,17 +253,25 @@ type MutateMeasure =
 
 /// The process-driving measurements the verbs run (substituted in tests).
 type Measures =
-    { Audit: TraceSession.PrepareRequest -> string list -> float -> int -> TimeSpan -> Result<Audit.AuditReport, string>
-      Overhead: TraceSession.PrepareRequest -> string list -> int -> TimeSpan -> Result<Overhead.OverheadReport, string>
-      FileCensus: TraceSession.PrepareRequest -> string list -> TimeSpan -> Result<FileCensus.FileCensusReport, string>
-      Mutate: MutateMeasure }
+    {
+        Audit:
+            TraceSession.PrepareRequest -> string list -> float -> int -> TimeSpan -> Result<Audit.AuditReport, string>
+        Overhead:
+            TraceSession.PrepareRequest -> string list -> int -> TimeSpan -> Result<Overhead.OverheadReport, string>
+        FileCensus:
+            TraceSession.PrepareRequest -> string list -> TimeSpan -> Result<FileCensus.FileCensusReport, string>
+        Mutate: MutateMeasure
+        /// Builds the index of the repository at this root and returns its exit code.
+        Index: string -> int
+    }
 
 /// The real measurements.
 let measures =
     { Audit = Audit.run
       Overhead = Overhead.run
       FileCensus = FileCensus.run
-      Mutate = Mutation.runWith }
+      Mutate = Mutation.runWith
+      Index = fun repoRoot -> TestPrune.Indexing.runIndex repoRoot Environment.ProcessorCount }
 
 let private measureTail =
     "  [--repo <root>] [--weave-tests sites|full] [--timeout-min 30] [--keep <dir>] [--json] [-- <app args>]\n"
@@ -705,10 +713,31 @@ let private storeGaps (cwd: string) (db: string option) (project: string) (repor
         with e ->
             Error $"--db %s{db}: %s{e.Message}"
 
+/// The usage of the index verb.
+let indexUsage =
+    "usage: test-prune-traces index\n"
+    + "  builds the repository, then its symbol index .test-prune.db at the root, for --index\n"
+    + "  exit 0 when the index is complete, 1 when it is not, 2 on a usage error or outside a repository"
+
+/// The index writes its progress to stderr as it goes, so the outcome carries only its code.
+let private index (build: string -> int) (cwd: string) (args: string list) : Outcome =
+    match args, TestPrune.Indexing.findRepoRoot cwd with
+    | [ "--help" ], _ ->
+        { Exit = 0
+          Stdout = indexUsage + "\n"
+          Stderr = "" }
+    | other :: _, _ -> fail 2 $"unknown argument %s{other}\n%s{indexUsage}"
+    | [], None -> fail 2 $"%s{cwd} is not in a jj or git repository\n%s{indexUsage}"
+    | [], Some root ->
+        { Exit = build root
+          Stdout = ""
+          Stderr = "" }
+
 /// Runs a verb against `cwd` with the given measurements, returning its output rather
 /// than printing it.
 let runWith (m: Measures) (cwd: string) (args: string list) : Outcome =
     match args with
+    | "index" :: rest -> index m.Index cwd rest
     | "census" :: rest -> census cwd rest
     | "recall" :: rest -> recall cwd rest
     | "audit" :: rest ->

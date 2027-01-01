@@ -1061,6 +1061,43 @@ let ``a covering project that matched ZERO tests does not discharge a pending sy
         | Some(Failed _) -> ()
         | other -> Assert.Fail($"expected a non-green terminal for a run that matched zero tests, got %A{other}"))
 
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a selected project that matched ZERO tests denies the run a green beside one that passed`` () =
+    // AUTOMATION-1571: the retired `test-prune` command read exit 8 as success. Here P2's
+    // pass must not carry P1: none of the tests selected for `Lib.foo` ran (a renamed test
+    // module, say), so the run is not green and the symbol stays owed.
+    withTempDir "tp-nomatch-mixed" (fun tmpDir ->
+        let dbPath = Path.Combine(tmpDir, "tp.db")
+        let db = Database.create dbPath
+        PendingQueueHelpers.seedCoveredSymbol db "Lib.foo" "Lib.fs" "P1" "P1Tests" "fooTest"
+        PendingQueueHelpers.seedCoveredSymbol db "Other.bar" "Other.fs" "P2" "P2Tests" "barTest"
+        seedBaseline tmpDir [ "P1"; "P2" ]
+        FsHotWatch.TestPrune.PendingVerification.save tmpDir (Set.ofList [ "Lib.foo"; "Other.bar" ])
+
+        let ranMarker project =
+            Path.Combine(tmpDir, $"%s{project}-ran")
+
+        // Exit 8 is Microsoft.Testing.Platform's "Zero tests ran".
+        let config project exitCode =
+            { PendingQueueHelpers.flagConfig tmpDir project (Path.Combine(tmpDir, "never")) with
+                Args = $"-c \"touch {ranMarker project}; exit %d{exitCode}\""
+                FilterTemplate = Some "--filter-class {classes}" }
+
+        let host = createModelHost (Unchecked.defaultof<_>) tmpDir
+        host.RegisterHandler(create dbPath tmpDir (Some [ config "P1" 8; config "P2" 0 ]) None None None None [])
+        emitBuildAndWaitTerminal host
+
+        // Guard: both projects really ran, one of them matching nothing.
+        test <@ File.Exists(ranMarker "P1") && File.Exists(ranMarker "P2") @>
+
+        let queue = PendingQueueHelpers.loadQueue tmpDir
+        // P2's pass discharged its own symbol, so the queue is not merely never drained.
+        test <@ queue = Set.ofList [ "Lib.foo" ] @>
+
+        match host.GetStatus("test-prune") with
+        | Some(Failed _) -> ()
+        | other -> Assert.Fail($"P1 was selected and ran no test, so the run must not be green, got %A{other}"))
+
 // --- classifyTestOutcome: the structured report, not the process exit code, decides
 // green/red; the exit code is a tie-break only when no report exists.
 

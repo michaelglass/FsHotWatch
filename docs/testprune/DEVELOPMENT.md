@@ -31,6 +31,8 @@ mise run tp-bench-raw        # benchmarks without profiling (JSON metrics)
 ## Project structure
 
 - `src/TestPrune.Core/` — core library: AST analysis, SQLite graph, symbol diffing, impact selection
+- `src/TestPrune.Indexing/` — builds the index `.test-prune.db` from source (unpublished;
+  run by `test-prune-traces index` and the `test-prune` CLI)
 - `src/TestPrune/` — CLI tool (index, run, status, dead-code)
 - `src/TestPrune.Falco/` — Falco route-based integration test filtering extension
 - `src/TestPrune.Sql/`, `src/TestPrune.SqlHydra/` — SQL coupling extensions

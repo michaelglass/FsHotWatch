@@ -37,6 +37,7 @@
     <Project Path="src/TestPrune.Attributes/TestPrune.Attributes.fsproj" />
     <Project Path="src/TestPrune.Core/TestPrune.Core.fsproj" />
     <Project Path="src/TestPrune.Falco/TestPrune.Falco.fsproj" />
+    <Project Path="src/TestPrune.Indexing/TestPrune.Indexing.fsproj" />
     <Project Path="src/TestPrune.Sql/TestPrune.Sql.fsproj" />
     <Project Path="src/TestPrune.SqlHydra/TestPrune.SqlHydra.fsproj" />
     <Project Path="src/TestPrune.Trace.Cli/TestPrune.Trace.Cli.fsproj" />

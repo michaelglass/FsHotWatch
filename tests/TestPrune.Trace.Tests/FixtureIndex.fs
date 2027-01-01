@@ -5,7 +5,7 @@ open System
 open System.IO
 open TestPrune.AstAnalyzer
 open TestPrune.Database
-open TestPrune.Orchestration
+open TestPrune.Indexing
 open TestPrune.ProjectLoader
 
 /// Project options whose sources are the project's own compile list (no MSBuild).

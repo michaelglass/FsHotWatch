@@ -202,10 +202,24 @@ It reports each project's newest run whatever its status, never an older run tha
 recorded: a `REFUSED` project (it ran untraced) is listed with its reason and does not
 fail the census; a `FAILED` one (the recorder produced nothing usable) does.
 
+### Index: the symbol index, without a daemon
+
+```text
+test-prune-traces index
+```
+
+Builds the repository around the working directory, then its symbol index `.test-prune.db`
+at the root, the file `mutate --index` and `recall --index` read. fshw's own
+`.fshw/test-impact.db` has the same schema; use `index` where no fshw daemon runs. Only
+projects whose files, or whose referenced projects, changed are analysed again. It exits
+**0** when the index is complete, **1** when it is not (a failed build, a project that
+cannot be analysed) and **2** on a usage error or outside a repository. `index --help`
+exits 0.
+
 ### Recall: does selection select every test a trace shows running a symbol?
 
 ```text
-test-prune-traces recall --index <test-prune index db> --test-scoped <source>[,<source>...]
+test-prune-traces recall --index <index db> --test-scoped <source>[,<source>...]
                          [--db <trace db>] [--run <runId>] [--jobs 4] [--limit 50] [--json]
 ```
 

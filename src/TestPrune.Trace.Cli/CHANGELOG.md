@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- feat: `test-prune-traces index` builds the symbol index `.test-prune.db` that `mutate --index`
+  and `recall --index` read, with no fshw daemon
+- fix: an index run re-analyses a project's files when a project it references changed, instead
+  of serving their old edges from the per-file cache
+
 ## 0.13.0 - 2026-12-27
 
 - perf!: trace selection reads and judges each stored scope once, not once per test (FSHW-181)

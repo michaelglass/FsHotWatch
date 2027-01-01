@@ -6,6 +6,7 @@ open Xunit
 open Swensen.Unquote
 open TestPrune.AuditSink
 open TestPrune.Program
+open TestPrune.Indexing
 open TestPrune.Orchestration
 open TestPrune.AstAnalyzer
 open TestPrune.Database
@@ -1887,6 +1888,60 @@ module ``runIndexWith`` =
                 @>
         finally
             Console.SetError(oldErr)
+            Directory.Delete(tmpDir, true)
+
+    [<Fact>]
+    let ``a project whose dependency changed re-analyses its unchanged files`` () =
+        // AUTOMATION-1571, item F: the changed dependency missed the project-level cache, and
+        // then every file was served from its own cache entry, edges to the old symbols and all.
+        let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
+        let libDir = Path.Combine(tmpDir, "src", "Lib")
+        let testsDir = Path.Combine(tmpDir, "tests", "LibTests")
+        Directory.CreateDirectory libDir |> ignore
+        Directory.CreateDirectory testsDir |> ignore
+
+        File.WriteAllText(
+            Path.Combine(libDir, "Lib.fsproj"),
+            """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="Lib.fs" /></ItemGroup></Project>"""
+        )
+
+        File.WriteAllText(
+            Path.Combine(testsDir, "LibTests.fsproj"),
+            """<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><Compile Include="LibTests.fs" /><ProjectReference Include="../../src/Lib/Lib.fsproj" /></ItemGroup></Project>"""
+        )
+
+        let libSource = Path.Combine(libDir, "Lib.fs")
+        File.WriteAllText(libSource, "module Lib\nlet value = 1\n")
+        File.WriteAllText(Path.Combine(testsDir, "LibTests.fs"), "module LibTests\nlet check = 2\n")
+
+        let analysedBy () =
+            let analysed = System.Collections.Concurrent.ConcurrentQueue<string>()
+
+            let sink =
+                createAuditSink (fun event ->
+                    async {
+                        match event.Event with
+                        | FileAnalyzedEvent(path, _, _, _) -> analysed.Enqueue path
+                        | _ -> ()
+                    })
+
+            test <@ runIndexWith successBuild scriptOptions tmpDir testChecker 1 sink = 0 @>
+            test <@ sink.Flush() = Flushed @>
+            Set.ofSeq analysed
+
+        let oldErr = Console.Error
+        Console.SetError(new StringWriter())
+
+        try
+            let both = set [ "src/Lib/Lib.fs"; "tests/LibTests/LibTests.fs" ]
+            test <@ analysedBy () = both @>
+            // Guard: with nothing changed the cache serves both.
+            test <@ analysedBy () = Set.empty @>
+
+            File.WriteAllText(libSource, "module Lib\nlet value = 1000\n")
+            test <@ analysedBy () = both @>
+        finally
+            Console.SetError oldErr
             Directory.Delete(tmpDir, true)
 
     [<Fact>]
