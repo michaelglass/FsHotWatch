@@ -150,6 +150,10 @@ let private assertTallyWith recordOnly (firstReplayed, firstStarted) (log: strin
 
 let private assertTally first log found = assertTallyWith 0 first log found
 
+/// The sources xunit.v3 compiles into a test project from the NuGet cache, after the project's
+/// own: `DefaultRunnerReporters.fs` and `DefaultResultWriters.fs` (xunit 3 had only the first).
+let private packageFiles = 2
+
 /// Each plugin's name and outcome in a verdict.
 let private outcomes (verdict: JsonElement) =
     verdict.GetProperty("plugins").EnumerateArray()
@@ -218,10 +222,9 @@ let ``a restarted daemon reaches the same green from check records, with no FCS 
     withTempDir "fshw-check-records-restart" (fun root ->
         prepare clock root |> ignore
         let found, log = checkTwice clock root ignore false
-        // Every file answered from its record: the three in the project and the
-        // `DefaultRunnerReporters.fs` xunit.v3 compiles in after them from the NuGet cache.
+        // Every file answered from its record: the three in the project and the package's.
         // No plugin lacked a cached answer for one, so none demanded a live check.
-        assertTally (4, 0) log found |> ignore)
+        assertTally (3 + packageFiles, 0) log found |> ignore)
 
 [<Fact(Timeout = 900000)>]
 let ``a check sent after the restarted daemon's startup scan completed is answered from check records too`` () =
@@ -233,7 +236,7 @@ let ``a check sent after the restarted daemon's startup scan completed is answer
         // Admitted after the start-up scan completed, `check`'s request ran a second full scan
         // (the path that only a slow runner took by chance): it too answered every file from
         // its record.
-        Assert.Equal(2, assertTally (4, 0) log found))
+        Assert.Equal(2, assertTally (3 + packageFiles, 0) log found))
 
 [<Fact(Timeout = 900000)>]
 let ``an edit while the daemon is stopped live-checks exactly the edited file and the files compiled after it`` () =
@@ -248,12 +251,12 @@ let ``an edit while the daemon is stopped live-checks exactly the edited file an
                 root
                 (fun () ->
                     // An API edit to the middle file: it and every file after it (Tests.fs, and the
-                    // package's DefaultRunnerReporters.fs) must be checked again; Value.fs before
+                    // package's files) must be checked again; Value.fs before
                     // it is answered from its record.
                     File.AppendAllText(Path.Combine(directory, "Middle.fs"), "let extra () = 3\n"))
                 false
 
-        assertTally (1, 3) log found |> ignore)
+        assertTally (1, 2 + packageFiles) log found |> ignore)
 
 [<Fact(Timeout = 900000)>]
 let ``a body-only edit while the daemon is stopped live-checks exactly the edited file`` () =
@@ -276,7 +279,7 @@ let ``a body-only edit while the daemon is stopped live-checks exactly the edite
                     ))
                 false
 
-        assertTally (3, 1) log found |> ignore)
+        assertTally (2 + packageFiles, 1) log found |> ignore)
 
 /// A library project of the fixture that compiles `shared/Shared.fs` through a link, as
 /// `tests/Replay` does, and one file of its own. It references nothing, so it shares the
@@ -296,7 +299,7 @@ let private linkedLibrary (root: string) (name: string) =
     <Compile Include="Lib.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """
@@ -367,11 +370,11 @@ let ``a file compiled into three projects of one tier is replayed after a restar
         commit clock root "a file linked into three projects"
 
         let found, log = checkTwice clock root ignore false
-        // Every checkable file published once: Replay's four, LinkA's and LinkB's Lib.fs, and
+        // Every checkable file published once: Replay's own three and the package's, LinkA's and LinkB's Lib.fs, and
         // Shared.fs under the one project that claims it in both daemons. Shared.fs is also
         // checked, unpublished, in the other two projects, so each has its own record and
-        // the Lib.fs after it there is keyed by it (AUTOMATION-1606): 9 replays, no FCS check.
-        assertTallyWith 2 (9, 0) log found |> ignore)
+        // the Lib.fs after it there is keyed by it (AUTOMATION-1606): all replayed, no FCS check.
+        assertTallyWith 2 (8 + packageFiles, 0) log found |> ignore)
 
 [<Fact(Timeout = 900000)>]
 let ``a fresh checkout of the same tree replays every file from the records another checkout filed`` () =
@@ -405,7 +408,7 @@ let ``a fresh checkout of the same tree replays every file from the records anot
             let _, _, firstVerdict = first
             let _, _, secondVerdict = second
             Assert.Equal<(string * string) list>(outcomes firstVerdict, outcomes secondVerdict)
-            assertTally (4, 0) secondLog (tally secondLog) |> ignore))
+            assertTally (3 + packageFiles, 0) secondLog (tally secondLog) |> ignore))
 
 [<Fact(Timeout = 900000)>]
 let ``a fresh checkout replays the files after a quotation fixture whose library has reflected definitions`` () =
@@ -424,7 +427,7 @@ let ``a fresh checkout replays the files after a quotation fixture whose library
 
         File.WriteAllText(
             Path.Combine(quoted, "Quoted.fsproj"),
-            """<Project Sdk="Microsoft.NET.Sdk">
+            $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
@@ -432,7 +435,7 @@ let ``a fresh checkout replays the files after a quotation fixture whose library
     <Compile Include="Lib.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """
@@ -497,5 +500,5 @@ let ``a fresh checkout replays the files after a quotation fixture whose library
 
             assertGreen second
             // Quoted's Lib.fs, then Replay's QuotationFixture.fs, Value.fs, Middle.fs, Tests.fs and
-            // the package's DefaultRunnerReporters.fs: every one replayed, none checked in FCS.
-            assertTally (6, 0) secondLog (tally secondLog) |> ignore))
+            // the package's files: every one replayed, none checked in FCS.
+            assertTally (5 + packageFiles, 0) secondLog (tally secondLog) |> ignore))

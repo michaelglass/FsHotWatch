@@ -23,6 +23,7 @@ module FsHotWatch.TestRoots
 
 open System
 open System.IO
+open System.Xml.Linq
 
 /// Parse the parts of a path that must stay under `root`: each is relative and none
 /// climbs. Refused at the boundary rather than checked after joining, so a refusal names
@@ -100,14 +101,54 @@ let private processOwned (name: string) (prepare: string -> unit) =
 
          root)
 
+/// The machine's NuGet package cache, read only: packages a test loads as they are
+/// installed (an analyzer shipped in a package).
+[<RequireQualifiedAccess>]
+module NuGetCache =
+
+    /// `$NUGET_PACKAGES`, or `~/.nuget/packages` when it is unset: where restore put them.
+    let root () : string =
+        match Environment.GetEnvironmentVariable "NUGET_PACKAGES" with
+        | null
+        | "" ->
+            // FSHW-ROOT-001 ok: the one place a test reads the user's NuGet package cache.
+            Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, ".nuget", "packages")
+        | configured -> configured
+
+    /// A package path such as `g-research.fsharp.analyzers/<version>/analyzers/dotnet/fs`.
+    let path (relative: string) : string = under (root ()) [| relative |]
+
+/// The NuGet configuration every scratch restore reads: the package cache is its only source.
+///
+/// NuGet asks a source for more than the packages that are missing: a floated version lists
+/// what the source has, and the audit fetches its vulnerability list. With nuget.org as the
+/// source, a slow network turned a check red whose packages were all on disk (FSHW-241).
+let private scratchNuGetConfig () =
+    let element (name: string) (content: obj list) =
+        XElement(XName.Get name, List.toArray content)
+
+    let attribute (name: string) (value: string) =
+        XAttribute(XName.Get name, value) :> obj
+
+    XDocument(
+        element
+            "configuration"
+            [ element
+                  "packageSources"
+                  [ element "clear" []
+                    element "add" [ attribute "key" "packages-on-disk"; attribute "value" (NuGetCache.root ()) ] ] ]
+    )
+
 /// This process's root: the parent of every `TestRoot` this process makes, owned by the
 /// process and removed when it exits. It holds this repository's `global.json`, so a
 /// `dotnet` run in any scratch directory resolves the SDK this repository builds with
-/// rather than the machine's newest (AUTOMATION-1621). Short on purpose: a Unix socket
+/// rather than the machine's newest (AUTOMATION-1621), and a `nuget.config` that keeps a
+/// restore there on the packages on disk. The root's name is short on purpose: a Unix socket
 /// path under it is capped at 104 bytes.
 let processRoot =
     processOwned $"fshw-sdk-%d{Environment.ProcessId}" (fun root ->
-        File.Copy(Path.Combine(repositoryRoot.Value, "global.json"), Path.Combine(root, "global.json"), true))
+        File.Copy(Path.Combine(repositoryRoot.Value, "global.json"), Path.Combine(root, "global.json"), true)
+        scratchNuGetConfig().Save(Path.Combine(root, "nuget.config")))
 
 /// The parent of the few roots that must have NO global.json above them, for a test about
 /// how `dotnet` resolves the machine's newest SDK. Also owned by the process.
@@ -240,23 +281,6 @@ module TestBinary =
 
     /// The target framework this test assembly was built for: the `<tfm>` it runs from.
     let framework () : string = DirectoryInfo(directory ()).Name
-
-/// The machine's NuGet package cache, read only: packages a test loads as they are
-/// installed (an analyzer shipped in a package).
-[<RequireQualifiedAccess>]
-module NuGetCache =
-
-    /// `$NUGET_PACKAGES`, or `~/.nuget/packages` when it is unset: where restore put them.
-    let root () : string =
-        match Environment.GetEnvironmentVariable "NUGET_PACKAGES" with
-        | null
-        | "" ->
-            // FSHW-ROOT-001 ok: the one place a test reads the user's NuGet package cache.
-            Path.Combine(Environment.GetFolderPath Environment.SpecialFolder.UserProfile, ".nuget", "packages")
-        | configured -> configured
-
-    /// A package path such as `g-research.fsharp.analyzers/<version>/analyzers/dotnet/fs`.
-    let path (relative: string) : string = under (root ()) [| relative |]
 
 /// This repository's build output, read only: what the solution build produced beside the
 /// test assembly, in the same configuration and target framework.

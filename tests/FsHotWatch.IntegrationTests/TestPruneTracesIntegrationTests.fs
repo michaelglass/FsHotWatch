@@ -7,7 +7,6 @@ module FsHotWatch.Tests.TestPruneTracesIntegrationTests
 open System
 open System.IO
 open System.Text.Json
-open System.Xml.Linq
 open Xunit
 open Swensen.Unquote
 open FsHotWatch.TestPrune
@@ -33,17 +32,6 @@ let private write (root: string) (rel: string) (text: string) =
     Directory.CreateDirectory(Path.GetDirectoryName path) |> ignore
     File.WriteAllText(path, text)
 
-/// The version `Directory.Packages.props` pins `package` to: what the repository's own
-/// restore put in the package cache.
-let internal repositoryPin (package: string) : string =
-    let doc =
-        XDocument.Load(FsHotWatch.TestRoots.RepositoryTree.path "Directory.Packages.props")
-
-    doc.Descendants(XName.Get "PackageVersion")
-    |> Seq.filter (fun e -> e.Attribute(XName.Get "Include").Value = package)
-    |> Seq.exactlyOne
-    |> fun e -> e.Attribute(XName.Get "Version").Value
-
 /// The scratch solution, as (path under the root, contents).
 ///
 /// Its restore is hermetic (AUTOMATION-1784): it needs nothing the repository's own restore
@@ -53,9 +41,6 @@ let internal repositoryPin (package: string) : string =
 /// SDK's implicit FSharp.Core with the repository's pin, and the test project names the
 /// repository's xUnit pins.
 let internal scaffoldFiles () : (string * string) list =
-    let pin package =
-        $"""<PackageReference Include="%s{package}" Version="%s{repositoryPin package}" />"""
-
     [ "Directory.Build.props",
       $"""<Project>
   <PropertyGroup>
@@ -63,7 +48,7 @@ let internal scaffoldFiles () : (string * string) list =
     <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
   </PropertyGroup>
   <ItemGroup>
-    %s{pin "FSharp.Core"}
+    %s{RepositoryPins.reference "FSharp.Core"}
   </ItemGroup>
 </Project>"""
       "src/L/L.fsproj",
@@ -83,8 +68,8 @@ let internal scaffoldFiles () : (string * string) list =
   <ItemGroup><Compile Include="Tests.fs" /></ItemGroup>
   <ItemGroup><ProjectReference Include="../../src/L/L.fsproj" /></ItemGroup>
   <ItemGroup>
-    %s{pin "xunit.v3"}
-    %s{pin "xunit.v3.mtp-v2"}
+    %s{RepositoryPins.reference "xunit.v3"}
+    %s{RepositoryPins.reference "xunit.v3.mtp-v2"}
   </ItemGroup>
 </Project>"""
       "tests/T/Tests.fs",
@@ -252,16 +237,10 @@ let ``the scratch restore asks nuget.org for nothing the repository's restore di
     test <@ props.Contains "<NuGetAudit>false</NuGetAudit>" @>
     test <@ props.Contains "<DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>" @>
 
-    test
-        <@ props.Contains($"""<PackageReference Include="FSharp.Core" Version="%s{repositoryPin "FSharp.Core"}" />""") @>
+    test <@ props.Contains(RepositoryPins.reference "FSharp.Core") @>
 
     for package in [ "xunit.v3"; "xunit.v3.mtp-v2" ] do
-        test
-            <@
-                testProject.Contains(
-                    $"""<PackageReference Include="%s{package}" Version="%s{repositoryPin package}" />"""
-                )
-            @>
+        test <@ testProject.Contains(RepositoryPins.reference package) @>
 
 /// A timeout or failure says where the time went: a timestamp on every console line, and a
 /// binary log in the scratch root.
