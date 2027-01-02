@@ -101,7 +101,11 @@ table, or repointed at another handler, loses its old edges.
    handler (from the route table); `AnalyzeEdges` takes every route in it
 2. Looks up which URL patterns that handler serves
 3. Scans your integration test `.fs` files for those URLs
-   (`/api/users/{id}` matches `/api/users/123` in your test code).
+   (`/api/users/{id}` matches `/api/users/123` in your test code). As in
+   the router, case does not matter, a catch-all (`{**path}`) takes any
+   number of segments, and a trailing `{id?}` or `{id=1}` may be left out.
+   An absolute URL (`http://localhost:5000/api/users/123`) matches whatever
+   its host.
    A route with no literal path text of its own — the root route `/`, or a
    param-only route like `/{lang}` — is matched only where a **quote opens
    it** (`"/"`, `"/?lang=en"`, `'/'`). Anywhere else `/` on its own is

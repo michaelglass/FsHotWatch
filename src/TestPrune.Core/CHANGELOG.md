@@ -13,6 +13,10 @@
   (`BuildInputChanged`). It selected none (AUTOMATION-1572).
 - BREAKING (API): `SelectionReason` gains `BuildInputChanged`. Index schema 28 (`SchemaVersion` 27 -> 28): the index is
   rebuilt once.
+- fix: named dispatch: a test file that exists but cannot be read fails the refresh, which keeps the stored edges. It
+  read as a file that dispatches nothing, and its edges were deleted (AUTOMATION-1590).
+- fix: named dispatch: a template's own text matches in any case (`/Admin/Jobs/run/Purge`). The registered name keeps
+  its own (AUTOMATION-1590).
 
 ## 17.5.0 - 2026-12-26
 

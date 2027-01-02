@@ -102,7 +102,8 @@ let private placeholder = Regex(@"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 /// The regex a template compiles to. `{name}` becomes the named group `name`, which
 /// captures a WHOLE name token (`[\w.-]+`), so `/run/PurgeAll` yields `PurgeAll` and never
 /// `Purge`; the captured token is then looked up exactly. Every other `{placeholder}`
-/// matches one segment. Literal text is matched verbatim.
+/// matches one segment. Literal text matches in any case, as a router would take it; the
+/// captured name keeps its own.
 ///
 /// A template with no `{name}` cannot say which handler it reaches, and silently
 /// matching nothing would look exactly like "no test dispatches this", so it is refused.
@@ -116,7 +117,7 @@ let templateRegex (template: string) : Result<Regex, string> =
             placeholder.Split template
             |> Array.mapi (fun i part ->
                 // Split with one capture group alternates literal text and group names.
-                if i % 2 = 0 then Regex.Escape part
+                if i % 2 = 0 then $"(?i:%s{Regex.Escape part})"
                 elif part = "name" then @"(?<name>[\w.-]+)"
                 else @"[^/""'?#&\s]+")
             |> String.concat ""
@@ -226,11 +227,14 @@ let buildEdges (checker: FSharpChecker) (store: SymbolStore) (repoRoot: string) 
         |> List.collect (fun file ->
             let path = Path.Combine(repoRoot, file)
 
+            // Only a file that is gone dispatches nothing. Any other failure is raised: an
+            // answer without the file would have the host delete the edges it gives.
             let text =
                 try
                     Some(File.ReadAllText path)
-                with _ ->
-                    None
+                with
+                | :? FileNotFoundException
+                | :? DirectoryNotFoundException -> None
 
             match text with
             | None -> []

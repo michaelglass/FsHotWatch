@@ -489,8 +489,31 @@ module ``unattributable and malformed input`` =
         test <@ (NamedDispatchExtension() :> ITestPruneExtension).Name = "Named Dispatch" @>
 
     [<Fact>]
-    let ``an unreadable test file contributes no edges and no failure`` () =
+    let ``a test file that is gone contributes no edges and no failure`` () =
         test <@ List.isEmpty (edges (storeWith None [ template; registration ])) @>
+
+    /// An empty answer would tell the host that the file's edges are gone, and it would
+    /// delete them (see `ITestPruneExtension.AnalyzeEdges`).
+    [<Fact>]
+    let ``a test file that exists but cannot be read fails the refresh`` () =
+        let source = "module Tests\n\nlet first () = \"/jobs/Purge\"\n"
+        let root, store = storeWith (Some source) [ template; registration ]
+
+        // Positive control: read, the file has its edge.
+        test <@ edges (root, store) = [ "Tests.first", "App.runPurge" ] @>
+
+        use _ =
+            new FileStream(Path.Combine(root, "Tests.fs"), FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+
+        raises<IOException> <@ edges (root, store) @>
+
+    [<Fact>]
+    let ``a template's own text matches in any case, and the name only in its own`` () =
+        let dispatching (url: string) =
+            edges (storeWith (Some $"module Tests\n\nlet first () = \"%s{url}\"\n") [ template; registration ])
+
+        test <@ dispatching "/Jobs/Purge" = [ "Tests.first", "App.runPurge" ] @>
+        test <@ List.isEmpty (dispatching "/jobs/purge") @>
 
     [<Fact>]
     let ``a declaration missing its second argument is ignored`` () =

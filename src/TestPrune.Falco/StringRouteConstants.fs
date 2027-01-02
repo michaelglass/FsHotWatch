@@ -89,7 +89,7 @@ module StringRouteConstants =
     /// for each file's parse once.
     type ConstantSources =
         private
-            { Files: (string * Lazy<(string * string) list>) list }
+            { Files: Lazy<(string * string) list> list }
 
     /// Whether the quote at `quote` can open a literal whose value starts with `/`: the slash
     /// follows it, or a line continuation does, which drops the break and the next line's indent.
@@ -138,7 +138,6 @@ module StringRouteConstants =
         { Files =
             files
             |> List.map (fun (path, text) ->
-                text,
                 lazy
                     (if mayDeclareConstant text then
                          constantsOf path text
@@ -180,18 +179,19 @@ module StringRouteConstants =
 
                 parsed <- Map.ofList entries
 
-                { Files = entries |> List.map (fun ((_, text), constants) -> text, constants) })
+                { Files = entries |> List.map snd })
 
     /// Build the `"Module.const" → { url literals }` map from the sources that declare a URL
-    /// constant and whose raw text contains one of `affectedUrls`. The `Contains` filter keeps
-    /// precision: an app file defining unrelated URL constants contributes only when it also
-    /// mentions an affected route, and even then a constant counts only if ITS value matches
-    /// — see `constantReferenceRegexes`.
-    let buildConstantMapFrom (sources: ConstantSources) (affectedUrls: Set<string>) : Map<string, Set<string>> =
+    /// constant one of `urlRegexes` matches. Such a source contributes ALL its constants, so
+    /// `constantReferenceRegexes` can tell a bare name two of them share.
+    let internal constantMapMatching (sources: ConstantSources) (urlRegexes: Regex list) : Map<string, Set<string>> =
+        let names (_, url: string) =
+            urlRegexes |> List.exists (fun regex -> regex.IsMatch url)
+
         sources.Files
-        |> List.filter (fun (text, constants) ->
-            not constants.Value.IsEmpty && affectedUrls |> Set.exists text.Contains)
-        |> List.collect (fun (_, constants) -> constants.Value)
+        |> List.map _.Value
+        |> List.filter (List.exists names)
+        |> List.concat
         |> List.fold
             (fun acc (qualified, url) ->
                 let urls =
@@ -202,48 +202,86 @@ module StringRouteConstants =
                 Map.add qualified urls acc)
             Map.empty
 
+    /// `constantMapMatching` for route patterns: the sources that declare a constant one of
+    /// `affectedUrls` accepts.
+    let buildConstantMapFrom (sources: ConstantSources) (affectedUrls: Set<string>) : Map<string, Set<string>> =
+        affectedUrls
+        |> Set.toList
+        |> List.map RouteUrl.toRegex
+        |> constantMapMatching sources
+
     /// Build the `"Module.const" → { url literals }` map from in-memory `(fileName, source)`
     /// pairs. See `buildConstantMapFrom`.
     let buildConstantMap (files: (string * string) list) (affectedUrls: Set<string>) : Map<string, Set<string>> =
         buildConstantMapFrom (constantSources files) affectedUrls
 
     /// Boundary-anchored regexes matching a reference to any URL constant whose literal value
-    /// matches an affected route URL. The affected URLs are supplied as the SAME regexes the
-    /// literal matcher builds (`urlPatternToRegex`), so param / constraint / query / `#` / trailing
-    /// semantics are IDENTICAL to literal matching — a constant `/users/{id}` is affected exactly
-    /// when the literal `/users/123` would be.
+    /// matches an affected route URL, for the text of the file they are applied to. The affected
+    /// URLs are supplied as the SAME regexes the literal matcher builds (`RouteUrl.toRegex`), so
+    /// param / constraint / query / `#` / trailing semantics are IDENTICAL to literal matching — a
+    /// constant `/users/123` is affected exactly when the literal would be.
     ///
-    /// Each in-scope constant emits a regex on its QUALIFIED reference (`Routes.settingsUrl`); the
-    /// bare identifier (`settingsUrl`, for an opened module) is emitted ONLY when that identifier
-    /// is unique across the map, so bare-name collisions never over-select.
-    let constantReferenceRegexes (constantMap: Map<string, Set<string>>) (affectedUrlRegexes: Regex list) : Regex list =
-        let bareOf (qualified: string) =
+    /// Each in-scope constant emits a regex on its QUALIFIED reference (`Routes.settingsUrl`). Its
+    /// bare identifier (`settingsUrl`) is emitted:
+    /// - for a constant that spells a route's pattern (`isPattern`), when no other such constant and
+    ///   no constant of another route shares the name, so bare-name collisions never over-select;
+    /// - for a filled-in one (`/users/1`), only in a file that opens or declares its module. Test
+    ///   code is full of those under names every other test uses too (`url`, `path`).
+    let internal constantReferencesIn
+        (isPattern: string -> bool)
+        (constantMap: Map<string, Set<string>>)
+        (affectedUrlRegexes: Regex list)
+        : string -> Regex list =
+        let moduleAndName (qualified: string) =
             match qualified.LastIndexOf('.') with
-            | i when i >= 0 -> qualified.Substring(i + 1)
-            | _ -> qualified
+            | i when i >= 0 -> qualified.Substring(0, i), qualified.Substring(i + 1)
+            | _ -> "", qualified
 
-        let bareCounts =
-            constantMap |> Map.toList |> List.countBy (fun (q, _) -> bareOf q) |> Map.ofList
+        let isAffected (urls: Set<string>) =
+            urls
+            |> Set.exists (fun url -> affectedUrlRegexes |> List.exists (fun r -> r.IsMatch url))
 
-        constantMap
-        |> Map.toList
-        |> List.collect (fun (qualified, urls) ->
-            let isAffected =
-                urls
-                |> Set.exists (fun url -> affectedUrlRegexes |> List.exists (fun r -> r.IsMatch url))
+        let filledIn, others =
+            constantMap
+            |> Map.toList
+            |> List.partition (fun (_, urls) -> isAffected urls && not (Set.exists isPattern urls))
 
-            if not isAffected then
-                []
-            else
-                let qualifiedRegex =
-                    Regex(@"(?<![\w])" + Regex.Escape qualified + @"(?![\w])", RegexOptions.Compiled)
+        let bareCounts = others |> List.countBy (fst >> moduleAndName >> snd) |> Map.ofList
 
-                let bare = bareOf qualified
+        let qualifiedRegex (qualified: string) =
+            Regex(@"(?<![\w])" + Regex.Escape qualified + @"(?![\w])", RegexOptions.Compiled)
 
-                let bareRegexes =
-                    if Map.tryFind bare bareCounts = Some 1 then
-                        [ Regex(@"(?<![\w.])" + Regex.Escape bare + @"(?![\w])", RegexOptions.Compiled) ]
-                    else
-                        []
+        let bareRegex (bare: string) =
+            Regex(@"(?<![\w.])" + Regex.Escape bare + @"(?![\w])", RegexOptions.Compiled)
 
-                qualifiedRegex :: bareRegexes)
+        let everywhere =
+            [ for qualified, urls in others do
+                  if isAffected urls then
+                      let _, bare = moduleAndName qualified
+                      qualifiedRegex qualified
+
+                      if Map.tryFind bare bareCounts = Some 1 then
+                          bareRegex bare
+              for qualified, _ in filledIn do
+                  qualifiedRegex qualified ]
+
+        let whereInScope =
+            [ for qualified, _ in filledIn do
+                  let moduleName, bare = moduleAndName qualified
+
+                  Regex(
+                      $@"^[ \t]*(?:open|module)\b[^\r\n]*(?<![\w])%s{Regex.Escape moduleName}(?![\w])",
+                      RegexOptions.Multiline
+                  ),
+                  bareRegex bare ]
+
+        fun fileText ->
+            everywhere
+            @ (whereInScope
+               |> List.filter (fun (scope, _) -> scope.IsMatch fileText)
+               |> List.map snd)
+
+    /// `constantReferencesIn` for constants that all spell a route's pattern: the same regexes
+    /// for every file.
+    let constantReferenceRegexes (constantMap: Map<string, Set<string>>) (affectedUrlRegexes: Regex list) : Regex list =
+        constantReferencesIn (fun _ -> true) constantMap affectedUrlRegexes ""
