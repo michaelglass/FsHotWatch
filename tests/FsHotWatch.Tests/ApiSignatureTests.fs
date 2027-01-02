@@ -329,6 +329,34 @@ let ``an entity's members are named in ordinal order, never in the order FCS enu
             let members = memberLines block
             test <@ members = List.sortWith (fun a b -> String.CompareOrdinal(a, b)) members @>)
 
+// A tie in source order: the symbols of one extension property stand at one position, and FCS's
+// own order for them is no more stable across processes than that of a type's members.
+[<Fact(Timeout = 2 * RealCheckWaitMs)>]
+let ``declarations at one position are named in ordinal order`` () =
+    withTempDir "api-signature-tie" (fun root ->
+        let source =
+            String.concat
+                "\n"
+                [ "module Tied"
+                  "type System.Text.StringBuilder with"
+                  "    member b.Size with get () = b.Length and set (v: int) = b.Length <- v"
+                  "" ]
+
+        let check = checkAlone root "Tied.fs" source
+
+        let text =
+            (FsHotWatch.ApiSignature.signatureText None (checkResultOf source (FullCheck(fixtureParse (), check))))
+                .Value
+
+        let tied =
+            text.Split '\n'
+            |> Array.filter (fun line -> line.StartsWith "val ")
+            |> List.ofArray
+
+        // Positive control: more than one declaration stands there to be ordered.
+        test <@ tied.Length > 1 @>
+        test <@ tied = List.sortWith (fun a b -> String.CompareOrdinal(a, b)) tied @>)
+
 /// `source` as `root/Test.fs`, the only file of a test project referencing xUnit, checked
 /// through the daemon's checker: the result a `check` record is filed from.
 let private checkedTestFileAt (root: string) (source: string) : FileCheckResult =

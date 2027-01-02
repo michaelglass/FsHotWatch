@@ -365,9 +365,7 @@ let private isInline (m: FSharpMemberOrFunctionOrValue) =
 /// type's own members cannot.
 let private isPlaced (m: FSharpMemberOrFunctionOrValue) =
     m.IsExtensionMember
-    || (match m.DeclaringEntity with
-        | Some entity -> entity.IsFSharpModule
-        | None -> true)
+    || m.DeclaringEntity |> Option.forall (fun entity -> entity.IsFSharpModule)
 
 /// The declarations of a checked file without errors, or None when it has an inline member.
 ///
