@@ -198,3 +198,46 @@ let ``framed worktrees whose referenced dlls differ in bytes share one cache ent
 
         test <@ errorsOf pipelineB treeB.BSource = 0 @>
         test <@ checksB.Started = 0 @>)
+
+// AUTOMATION-1566 (A): with no output of A on disk, FCS types B against A's sources. A check of
+// B that starts after an edit there asks another question than the one still running.
+[<Fact(Timeout = 180000)>]
+let ``a check does not join a running one that read older sources of a referenced project`` () =
+    withTempDir "join-older-upstream" (fun dir ->
+        let checker = FsHotWatch.Daemon.Daemon.createChecker ()
+        let tree = treeIn checker dir
+
+        let pipeline, counter =
+            pipelineOver checker tree None FsHotWatch.PathFrame.realPaths
+
+        let asked = new Threading.SemaphoreSlim(0)
+        let release = Threading.Tasks.TaskCompletionSource()
+
+        pipeline.AskThrough(fun fcs path snapshot ->
+            async {
+                // The first question waits here until the second check has an answer.
+                if asked.Release() = 0 then
+                    do! Async.AwaitTask release.Task
+
+                return! FsHotWatch.ProjectSnapshots.parseAndCheck fcs path snapshot
+            })
+
+        pipeline.BeginGeneration()
+
+        let first = Async.StartAsTask(pipeline.CheckFile(AbsFilePath.create tree.BSource))
+
+        try
+            waitUntil (fun () -> asked.CurrentCount = 1) 60000
+            File.WriteAllLines(tree.ASource, [| "module A"; "let v : string = \"\"" |])
+            pipeline.BeginGeneration()
+
+            let second = Async.StartAsTask(async { return errorsOf pipeline tree.BSource })
+
+            // A check that joined the first would wait for the release below.
+            test <@ second.Wait 60000 @>
+            test <@ second.Result = 1 @>
+        finally
+            release.TrySetResult() |> ignore
+
+        test <@ first.Result = None @>
+        test <@ counter.Started = 2 @>)

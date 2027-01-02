@@ -118,7 +118,7 @@ let private NoProjectOutputs =
 let private goldenToolchain =
     "FSharp.Compiler.Service@43.12.402.0/11111111-1111-1111-1111-111111111111;\
      FSharp.Core@10.0.0.0/22222222-2222-2222-2222-222222222222;\
-     fshw-check-schema=fshw-check-semantics-v8"
+     fshw-check-schema=fshw-check-semantics-v9"
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``GOLDEN: the check-record key of a fixture project and every component it is folded from`` () =
@@ -172,8 +172,8 @@ let ``GOLDEN: the check-record key of a fixture project and every component it i
 
         golden
             "The check-record key"
-            [ "A.fs", "ak1:6a89715073af1370f1c38887b70aa0352a57618eb2225cf88602de65ef22c76a"
-              "B.fs", "ak1:81741ba4e2371706689597beb582ffadaa37202e3e21757d92c7577d9d62de13" ]
+            [ "A.fs", "ak1:64f9310eebffa8944a007e37c6a803c33c074ec66e50333c186fe085da2b4fa9"
+              "B.fs", "ak1:ee4912a2b95b1ce979ec72078f6f17a18f7d33074f94991754c1e0c2e4295866" ]
             (keys |> List.map (fun (file, key) -> file, key.Value.Text))
 
         // The in-memory cache key folds the same toolchain, by a recipe of its own.
@@ -190,7 +190,7 @@ let ``GOLDEN: the check-record key of a fixture project and every component it i
 
         golden
             "The in-memory check cache key's options half"
-            (Some "40993edb47f1fe316441d1c4647ac1d08ea0c20a1adf3cd6010713145a1875b3")
+            (Some "2f2537315ebfe6755f1767b9fb2c5dbddb9562177e69688063bbd923d1a9430f")
             memoryKey)
 
 // --- the golden options-record key ---

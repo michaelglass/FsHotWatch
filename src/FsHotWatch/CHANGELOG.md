@@ -19,6 +19,16 @@
   batch whose project model kept changing kept them (AUTOMATION-1562).
 - feat: `Ctrf.withRowsOf` replaces a report's rows with a later attempt's and counts its summary again, and
   `Ctrf.timeoutRerunDir` names where that attempt's files are kept (FSHW-231).
+- fix: a file answered from the check cache reports that answer even when other contents of the file were reported since
+  the answer was stored. After an edit was undone, the edit's errors could stay (AUTOMATION-1566).
+- fix: a file's API signature names its declarations in source order. Where two records share a field name, or two unions
+  a case, a later file gets the last one, so swapping them changes what it means, but the cached result of the later
+  file was kept. Reordering a file's types or module functions now checks the files after it again; reordering the
+  members of one type does not (AUTOMATION-1566).
+- fix: a cached check is keyed by the compiler options of the projects its project references, such as `--define` and
+  `--langversion`, and no longer only by their sources (AUTOMATION-1566).
+- **One-time re-key:** `CheckRecordSchema` is now `fshw-check-semantics-v9`, since an earlier record holds a signature
+  without the order. The first check under this release replays nothing (AUTOMATION-1566).
 - fix: a run queued behind another plugin's run that waits for admission outside fshw, such as a test run behind a build in
   heavy-run's queue, no longer counts that time toward the wedge bound. The daemon stopped itself over the test run after
   65 minutes. Its status says `waiting for build, which is waiting for admission since …`, and `awaitingAdmission` in the
