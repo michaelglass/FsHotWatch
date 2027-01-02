@@ -677,6 +677,12 @@ let ``every environment shim notes what it read and returns what the original re
             && expanding "50%" = Set.empty
             && expanding "text" = Set.empty
         @>
+    // Null is refused as the original refuses it, and reads nothing.
+    let refusedNull =
+        notedBy "T:expand-null" (fun () ->
+            raises<ArgumentNullException> <@ EnvironmentShims.Environment_ExpandEnvironmentVariables null @>)
+
+    test <@ refusedNull = Set.empty @>
     // Text that would be expanded were it a variable leaves the trace incomplete.
     test <@ expanding "%FX_NEVER_SET%HOME%" = set [ "env-all", "*"; "env", "HOME" ] @>
 
