@@ -314,7 +314,7 @@ let assemblyIdentity (assembly: System.Reflection.Assembly) : string =
 /// change nothing a check computes. `CheckCacheTests`' golden key fails on any change to how
 /// the key is computed and says to bump this.
 [<Literal>]
-let CheckRecordSchema = "fshw-check-semantics-v8"
+let CheckRecordSchema = "fshw-check-semantics-v9"
 
 /// A checker build: the components a check's answer depends on beyond the code it checks.
 type CheckerBuild =
@@ -444,7 +444,8 @@ let internal isUnderRoot (repoRoot: string option) (path: string) =
 ///
 /// - the files BEFORE it in its project's compile order (F# sees only those);
 /// - every source file of every project it references, TRANSITIVELY — C referencing
-///   B referencing A is type-checked against A's sources too;
+///   B referencing A is type-checked against A's sources too — and that project's
+///   compiler options, which decide what those sources declare (AUTOMATION-1566);
 /// - the bytes of each `-r:` assembly inside the repository that is not the output of
 ///   a referenced F# project (a C# project's output, a vendored dll);
 /// - the STAMP (`stampFile`, one stat, no read) of each `-r:` assembly outside it.
@@ -520,6 +521,12 @@ let private fingerprintTables
         if visited.Add opts.ProjectFileName then
             parts.Add $"project:%s{relativize opts.ProjectFileName}"
 
+            // Its defines and language version decide what its sources declare. Its `-r:`
+            // options are assemblies, which `hashAssemblyRefs` names.
+            for option in opts.OtherOptions do
+                if not (option.StartsWith("-r:", StringComparison.Ordinal)) then
+                    parts.Add $"option:%s{relativize option}"
+
             for source in opts.SourceFiles do
                 parts.Add $"%s{relativize source}=%s{hashFile source}"
 
@@ -565,8 +572,8 @@ let upstreamFingerprintsWith
     fingerprintTables true hashFile stampFile repoRoot options
 
 /// `upstreamFingerprintsWith` over the repository's SOURCES alone: the files before each
-/// file and the sources of the F# projects it references, without any assembly or non-F#
-/// project reference. It names what a session's snapshot holds (ADR-047), so a build that
+/// file, and the sources and options of the F# projects it references, without any assembly
+/// or non-F# project reference. It names what a session's snapshot holds (ADR-047), so a build that
 /// rewrites an output does not move it.
 let sourceUpstreamFingerprints
     (hashFile: string -> string)

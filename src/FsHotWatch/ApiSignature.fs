@@ -360,38 +360,72 @@ let private isInline (m: FSharpMemberOrFunctionOrValue) =
     | FSharpInlineAnnotation.OptionalInline -> false
     | _ -> true
 
+/// Whether a later file can tell where in the file `m` is declared: a module's values and
+/// extension members can hide, or be hidden by, another declaration of the same name. A
+/// type's own members cannot.
+let private isPlaced (m: FSharpMemberOrFunctionOrValue) =
+    m.IsExtensionMember
+    || (match m.DeclaringEntity with
+        | Some entity -> entity.IsFSharpModule
+        | None -> true)
+
 /// The declarations of a checked file without errors, or None when it has an inline member.
+///
+/// In source order: where two declarations offer a later file one name (a field of two
+/// records, a case of two unions), it gets the last one (AUTOMATION-1566). The members of
+/// types follow in ordinal order.
 let private declarationsOf (results: FSharp.Compiler.CodeAnalysis.FSharpCheckFileResults) : string option =
-    let lines = HashSet<string>(StringComparer.Ordinal)
+    let placed = List<struct (int * int * string)>()
+    let members = HashSet<string>(StringComparer.Ordinal)
     let mutable inlined = false
 
     // Every declaration of the file is a symbol use at its definition. A value bound
     // inside a body is one too, so only module values and members count.
     for symbolUse in results.GetAllUsesOfAllSymbolsInFile() do
         if symbolUse.IsFromDefinition then
+            let range = symbolUse.Range
+
+            let place (line: string) =
+                placed.Add(struct (range.StartLine, range.StartColumn, line))
+
             match symbolUse.Symbol with
-            | :? FSharpEntity as entity -> lines.Add(entityText entity) |> ignore
+            | :? FSharpEntity as entity -> place (entityText entity)
             | :? FSharpMemberOrFunctionOrValue as m when m.IsModuleValueOrMember ->
                 if isInline m then
                     inlined <- true
 
-                lines.Add(memberText m) |> ignore
+                if isPlaced m then
+                    place (memberText m)
+                else
+                    members.Add(memberText m) |> ignore
             | :? FSharpField as field ->
                 let owner = field.DeclaringEntity |> Option.map entityName |> Option.defaultValue ""
-                lines.Add($"field %s{owner}.%s{fieldText field}") |> ignore
-            | :? FSharpUnionCase as case ->
-                lines.Add($"case %s{entityName case.DeclaringEntity}.%s{case.Name}") |> ignore
+                place $"field %s{owner}.%s{fieldText field}"
+            | :? FSharpUnionCase as case -> place $"case %s{entityName case.DeclaringEntity}.%s{case.Name}"
             | :? FSharpActivePatternCase as case ->
                 let group = String.concat "|" case.Group.Names
 
-                lines.Add($"pattern %s{case.Name} %s{group} : %s{typeText case.Group.OverallType}")
-                |> ignore
+                place $"pattern %s{case.Name} %s{group} : %s{typeText case.Group.OverallType}"
             | _ -> ()
 
     if inlined then
         None
     else
-        Some(lines |> Seq.sort |> String.concat "\n")
+        // Declarations at one position (what the compiler generates for a type is at its name)
+        // are in ordinal order, since FCS's own is not stable across processes.
+        let inSourceOrder =
+            placed
+            |> Seq.sortWith (fun (struct (lineA, columnA, a)) (struct (lineB, columnB, b)) ->
+                match compare struct (lineA, columnA) struct (lineB, columnB) with
+                | 0 -> String.CompareOrdinal(a, b)
+                | order -> order)
+            |> Seq.map (fun (struct (_, _, line)) -> line)
+            |> Seq.distinct
+
+        let membersInOrder =
+            members |> Seq.sortWith (fun a b -> String.CompareOrdinal(a, b))
+
+        Some(Seq.append inSourceOrder membersInOrder |> String.concat "\n")
 
 /// The text `ofResult` hashes, or None when the file has no signature of its own.
 ///

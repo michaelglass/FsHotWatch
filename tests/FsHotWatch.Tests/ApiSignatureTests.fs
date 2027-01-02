@@ -104,6 +104,33 @@ let ``every declaration change a later file can observe moves the signature`` ()
 
     test <@ List.isEmpty unchanged @>
 
+// AUTOMATION-1566 (C): where two declarations of a file offer one name, a later file gets the
+// LAST one: `fun r -> r.Id + 1` type-checks against `{ Id: int }` and not `{ Id: string }`.
+[<Theory(Timeout = 4 * RealCheckWaitMs)>]
+[<InlineData("type A = { Id: int }", "type B = { Id: string }")>]
+[<InlineData("type A = | Case of int", "type B = | Case of string")>]
+[<InlineData("type A = | Case", "[<Literal>]\nlet Case = 1")>]
+[<InlineData("let (|Hit|_|) (x: int) = Some x", "let (|Hit|Miss|) (x: string) = if x = \"\" then Miss else Hit")>]
+[<InlineData("[<AutoOpen>]\nmodule A =\n    let value = 1", "[<AutoOpen>]\nmodule B =\n    let value = \"\"")>]
+let ``swapping two declarations that offer one name moves the signature`` (one: string) (two: string) =
+    withTempDir "api-signature-swapped" (fun root ->
+        let signature (declarations: string list) =
+            signatureOf root (String.concat "\n" ("module M" :: declarations @ [ "" ]))
+
+        let written = signature [ one; two ]
+        test <@ written.IsSome @>
+        test <@ signature [ two; one ] <> written @>)
+
+[<Fact(Timeout = 4 * RealCheckWaitMs)>]
+let ``swapping two members of one type leaves the signature alone, since no later file can tell`` () =
+    withTempDir "api-signature-members" (fun root ->
+        let signature (members: string list) =
+            signatureOf root (String.concat "\n" ("module M" :: "type T() =" :: members @ [ "" ]))
+
+        let written = signature [ "    member _.One = 1"; "    member _.Two = 2" ]
+        test <@ written.IsSome @>
+        test <@ signature [ "    member _.Two = 2"; "    member _.One = 1" ] = written @>)
+
 // One real check per edit plus the baseline, each under its own `RealCheckWaitMs`.
 [<Fact(Timeout = 8 * RealCheckWaitMs)>]
 let ``comments, whitespace and bodies leave the signature alone`` () =
