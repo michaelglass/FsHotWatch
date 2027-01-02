@@ -32,9 +32,11 @@ type ConfirmFlag =
 /// a change by design. `test-rerun` is the explicit investigation verb that
 /// slices what just ran (or what you ask for) via xUnit v3's --filter-* args.
 type RerunFlag =
-    | [<CmdFlag(Description = "Pass --filter-class <pattern> to the underlying test runner (xUnit v3; repeatable)",
+    | [<CmdFlag(Description =
+                    "Pass --filter-class <pattern> to the underlying test runner (xUnit v3; repeatable). A * may stand only at the start and the end of the pattern",
                 Repeatable = true)>] FilterClass of string
-    | [<CmdFlag(Description = "Pass --filter-trait <name=value> to the underlying test runner (xUnit v3; repeatable)",
+    | [<CmdFlag(Description =
+                    "Pass --filter-trait <name=value> to the underlying test runner (xUnit v3; repeatable). A * may stand only at the start and the end of the name and of the value",
                 Repeatable = true)>] FilterTrait of string
     | [<CmdFlag(Description =
                     "Limit the rerun to this test project (repeatable; matches the project name in your test config). Without it the filter is fanned out across EVERY configured test project, so a class living in one of them makes all the others report zero matches.",
@@ -85,6 +87,41 @@ module RerunFilter =
             | WaitSec _
             | AllowFullSuite -> None)
         |> String.concat " "
+
+    /// Why xUnit refuses `expression`, in its own words. It takes one `*` off each end and
+    /// then allows no other.
+    let private expressionRefusal (expression: string) : string option =
+        let refused why =
+            Some $"Filter expression '%s{expression}' is not valid: %s{why}"
+
+        if expression = "**" then
+            refused "wildcards must include text in the middle"
+        elif expression.Length > 2 && expression.IndexOf('*', 1, expression.Length - 2) >= 0 then
+            refused "wildcards may only be at the beginning and/or end of a filter expression"
+        else
+            None
+
+    /// As `expressionRefusal`, for a trait's `name=value`: each side is an expression of its own.
+    let private traitRefusal (pair: string) : string option =
+        match pair.Split '=' with
+        | [| name; value |] when name <> "" && value <> "" ->
+            expressionRefusal name |> Option.orElseWith (fun () -> expressionRefusal value)
+        | _ -> Some "Invalid trait format (must be \"name=value\")"
+
+    /// Why every test host would refuse each of `flags`' filters: its option, then xUnit's own
+    /// message. The hosts say so only once they are built and launched (FSHW-251).
+    let refusals (flags: RerunFlag list) : string list =
+        let naming (flag: string) =
+            Option.map (fun message -> $"Option '%s{flag}' has invalid arguments: %s{message}")
+
+        flags
+        |> List.choose (function
+            | FilterClass pattern -> expressionRefusal pattern |> naming "--filter-class"
+            | FilterTrait pair -> traitRefusal pair |> naming "--filter-trait"
+            // A project is matched by its name, with no wildcard.
+            | Project _
+            | WaitSec _
+            | AllowFullSuite -> None)
 
     /// The test projects named with `--project`, in the order given. Empty means "every
     /// configured project", which is the historical behaviour and stays the default.
@@ -5554,21 +5591,15 @@ let internal holdConfigLogInto
         { new IDisposable with
             member _.Dispose() = () }
 
-/// Report a `.fshw.json` that could not be loaded, returning the fail-closed exit code.
+/// Run `report`, which says why `command` stops before it runs, and return its exit code.
 /// In agent mode a gated verb says so in its envelope (AUTOMATION-410); nothing ran, so a
 /// verdict verb has no verdict to report and the error is its reason.
-let internal reportConfigLoadError
+let private reportBeforeRunning
     (mode: ProgressRenderer.RenderMode)
     (repoRoot: string)
     (command: Command)
-    (held: string list)
-    (message: string)
+    (report: unit -> int)
     : int =
-    let report () =
-        held |> List.iter (eprintfn "%s")
-        eprintfn $"fshw: config error: %s{message}"
-        2
-
     let shape =
         match agentGateFor command with
         | AgentGate.VerdictAfterRun
@@ -5582,6 +5613,34 @@ let internal reportConfigLoadError
         printfn "%s" (AgentEnvelope.render (commandToken command) exitCode shape (Some transcript) None)
         exitCode
     | _ -> report ()
+
+/// Report a `.fshw.json` that could not be loaded, returning the fail-closed exit code.
+let internal reportConfigLoadError
+    (mode: ProgressRenderer.RenderMode)
+    (repoRoot: string)
+    (command: Command)
+    (held: string list)
+    (message: string)
+    : int =
+    reportBeforeRunning mode repoRoot command (fun () ->
+        held |> List.iter (eprintfn "%s")
+        eprintfn $"fshw: config error: %s{message}"
+        2)
+
+/// Report a `test-rerun` whose filters xUnit would refuse in every test host (FSHW-251),
+/// returning the exit code the hosts' own refusal ends in: nothing ran, so no verdict.
+let internal reportRefusedFilters
+    (mode: ProgressRenderer.RenderMode)
+    (repoRoot: string)
+    (command: Command)
+    (refusals: string list)
+    : int =
+    reportBeforeRunning mode repoRoot command (fun () ->
+        for refusal in refusals do
+            eprintfn $"fshw test-rerun: %s{refusal}"
+
+        eprintfn "  Every test host would refuse this command line, so nothing was built or started and no test ran."
+        IpcOutput.NoVerdictExitCode)
 
 /// The explicit agent-mode choice on the plugin passthrough, which never reaches
 /// CommandTree's flag parsing: a flag, then `FS_HOT_WATCH_AGENT`, then
@@ -5938,6 +5997,16 @@ let internal runCli (args: string array) : int =
                 let opts = applyGlobalFlags globals
 
                 let loadMode = renderModeFor opts (configuredAgentAt repoRoot)
+
+                // Before the configuration, the link and the daemon: a filter no host will
+                // take must cost nothing.
+                match command with
+                | TestRerun flags ->
+                    match RerunFilter.refusals flags with
+                    | [] -> ()
+                    | refusals -> exit (reportRefusedFilters loadMode repoRoot command refusals)
+                | _ -> ()
+
                 let heldConfigLog = ResizeArray<string>()
 
                 let config, configSource =
