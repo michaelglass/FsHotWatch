@@ -2159,6 +2159,9 @@ type CheckPipeline
                 // ADR-047: taken before this lookup reads the file or its upstream, so of two
                 // answers about one file the later read has the higher number.
                 let readAt = Interlocked.Increment(&nextRead)
+                // What a cached answer is reported as: later than every check started before this
+                // read, whose answer it replaces, and earlier than every check started after it.
+                let hitVersion = this.NextVersion()
                 let contentHash = hashFile absPath
 
                 let contentUpstream =
@@ -2211,7 +2214,9 @@ type CheckPipeline
                     match cached with
                     | Some(Ok cached) ->
                         cacheTally.LookedUp CacheLookupOutcome.Hit
-                        Some cached
+                        // Not the version of the check that stored it: the ledger drops a write
+                        // older than the last it accepted for the file (AUTOMATION-1566).
+                        Some { cached with Version = hitVersion }
                     | _ -> None
 
                 // Missed in memory: a filed `check` record for exactly these inputs answers
