@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: `test-rerun` refuses a `--filter-class` or `--filter-trait` that xUnit cannot run, such as `*A*B`, before it starts
+  a daemon or builds. It gives xUnit's own message and exit 3, as before, but it used to do so only once every test host
+  had been built and launched (FSHW-251).
+
 ## 0.14.0-alpha.180 - 2027-01-02
 
 - feat: the verdict names each test that timed out and was run again by itself: a suite's `timeoutRerun` holds its name,

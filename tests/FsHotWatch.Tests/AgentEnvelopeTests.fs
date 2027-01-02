@@ -789,7 +789,7 @@ let ``a reused verdict that names no run reports a null runId`` () =
 // --- the paths that never reach a verb's own gate (AUTOMATION-410) ---
 
 /// Run `action` with the console swapped, returning (stdout, stderr, exit code).
-let private withConsole (action: unit -> int) : string * string * int =
+let internal withConsole (action: unit -> int) : string * string * int =
     let priorOut = Console.Out
     let priorErr = Console.Error
     use out = new StringWriter()
