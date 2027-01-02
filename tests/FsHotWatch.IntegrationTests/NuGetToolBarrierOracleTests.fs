@@ -51,7 +51,7 @@ let private run executable (arguments: string list) (environment: (string * stri
       Stderr = stderr.GetAwaiter().GetResult() }
 
 let private toolProject =
-    """<Project Sdk="Microsoft.NET.Sdk">
+    $"""<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
@@ -66,7 +66,7 @@ let private toolProject =
     <Compile Include="Program.fs" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Update="FSharp.Core" Version="10.1.*" />
+    %s{RepositoryPins.fsharpCore}
   </ItemGroup>
 </Project>
 """

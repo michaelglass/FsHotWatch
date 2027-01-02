@@ -116,8 +116,10 @@ let private withAdvisory (severity: int) (body: string -> unit) =
     try
         body $"%s{address}index.json"
     finally
-        listener.Stop()
-        // Stopping the listener faults the request it was waiting for; that is how `serve` ends.
+        // Close, not Stop: after a Stop, the Dispose of `use` binds the port again to let go of it, and
+        // fails when another test has taken it meanwhile. After a Close, that Dispose does nothing.
+        listener.Close()
+        // Closing the listener faults the request it was waiting for; that is how `serve` ends.
         serve.ContinueWith(fun (ended: Threading.Tasks.Task<unit>) -> ended.Exception |> ignore).Wait()
 
 [<Fact(Timeout = 900000)>]
