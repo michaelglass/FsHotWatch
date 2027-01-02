@@ -144,6 +144,36 @@ let ``an uncanceled check is cached, so the cache below can observe a canceled o
         test <@ result.IsSome @>
         test <@ cache.Count = 1 @>)
 
+// AUTOMATION-1566 (B): the ledger drops a write older than the last it accepted, so a hit that
+// kept the version of the check that stored it left the diagnostics of other bytes standing.
+[<Fact(Timeout = 60000)>]
+let ``a cached result is newer than the result reported between its check and its hit`` () =
+    withTempDir "hit-version" (fun tmpDir ->
+        let starts = ref 0
+
+        let pipeline, _, file =
+            scriptPipeline tmpDir (Some(CheckStartHook(fun () -> Interlocked.Increment starts |> ignore)))
+
+        let path = AbsFilePath.value file
+        let original = File.ReadAllText path
+
+        let check () =
+            (pipeline.CheckFile file |> Async.RunSynchronously).Value
+
+        check () |> ignore
+        File.WriteAllText(path, "module Mod\nlet x : int = \"\"\n")
+        let edited = check ()
+        File.WriteAllText(path, original)
+        let reverted = check ()
+
+        // The third answer came from the cache.
+        test <@ starts.Value = 2 @>
+
+        let ledger = ErrorLedger.ErrorLedger()
+        ledger.Report("fcs", path, [ ErrorLedger.ErrorEntry.error "not an int" ], version = edited.Version)
+        ledger.Clear("fcs", path, version = reverted.Version)
+        test <@ Map.isEmpty (ledger.GetAll()) @>)
+
 [<Fact(Timeout = 60000)>]
 let ``a check canceled before FCS returns None, logs Cancelled, caches nothing and throws nothing`` () =
     withTempDir "cancel-before-fcs" (fun tmpDir ->
