@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.39 - 2027-01-02
+
 - fix: a command that failed because its local .NET tool is not restored runs again on the next change, instead of
   replaying that failure after `dotnet tool restore` (FSHW-246).
 

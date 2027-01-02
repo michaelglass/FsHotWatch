@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.43 - 2027-01-02
+
 - feat: a run's reports include what the re-run of its timed-out tests measured (FSHW-231).
 
 ## 0.7.0-alpha.42 - 2026-12-26

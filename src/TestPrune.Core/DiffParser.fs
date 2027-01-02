@@ -13,6 +13,19 @@ let private isCodeFile (path: string) =
 let isFsproj (path: string) =
     path.EndsWith(".fsproj", System.StringComparison.OrdinalIgnoreCase)
 
+/// A file that decides what the build compiles or links but holds no F# symbol, so no symbol
+/// diff can say what it affects: MSBuild props and targets (`Directory.Packages.props` among
+/// them), `global.json`, and a C# project or source. An `.fsproj` is `isFsproj`'s.
+let isBuildInput (path: string) =
+    let isNamed (name: string) =
+        IO.Path.GetFileName(path).Equals(name, StringComparison.OrdinalIgnoreCase)
+
+    let hasExtension (extension: string) =
+        path.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
+
+    isNamed "global.json"
+    || List.exists hasExtension [ ".props"; ".targets"; ".csproj"; ".cs" ]
+
 let private decodeQuotedPath (value: string) =
     let decoded = StringBuilder()
     let mutable index = 0

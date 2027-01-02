@@ -311,7 +311,7 @@ let ``GOLDEN: the analysis-record key of a fixed analysis and every component it
 
     golden
         "The analyser identity an analysis record is keyed by"
-        "TestPrune.Core@16.1.1.0;fshw-testprune-analysis-schema=fshw-testprune-analysis-semantics-v3"
+        "TestPrune.Core@16.1.1.0;fshw-testprune-analysis-schema=fshw-testprune-analysis-semantics-v4"
         identity
 
     let key =
@@ -327,7 +327,7 @@ let ``GOLDEN: the analysis-record key of a fixed analysis and every component it
 
     golden
         "The analysis-record key"
-        "ak1:e6fb15bf2ba1c936fbf4310f708aafb40108ec13b6a9b6e65e3b4480c4770a50"
+        "ak1:d1b39df7eaa7f36d7e451e87d27a8bbac6a0b56db2dcdc86306c0e0d6148e2ab"
         key.Value.Text
 
     // `keyOf` is `keyWith` under this process's analyser.

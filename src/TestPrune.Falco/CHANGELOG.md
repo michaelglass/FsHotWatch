@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: the scope symbols TestPrune.Core now gives each module are left out when a route mention is placed by line
+  (AUTOMATION-1572).
+
 ## 4.1.0 - 2026-12-28
 
 - perf: a restart's first refresh parses only the files that can declare a URL constant (AUTOMATION-1964, FSHW-206). It

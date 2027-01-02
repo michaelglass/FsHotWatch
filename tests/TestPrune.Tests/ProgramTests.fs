@@ -852,6 +852,51 @@ module ``runStatusWith RunSubset`` =
                 Directory.Delete(tmpDir, true)
 
     [<Fact>]
+    let ``a deleted source file selects the tests that reached it`` () =
+        let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
+        Directory.CreateDirectory(tmpDir) |> ignore
+
+        try
+            let symbol fullName file =
+                { FullName = fullName
+                  Kind = Function
+                  Location = InSource(file, 1, 2, "hash") }
+
+            let db =
+                makeDbWithTestGraph
+                    tmpDir
+                    [ symbol "Lib.helper" "src/Lib.fs"; symbol "Tests.testHelper" "tests/Tests.fs" ]
+                    [ { FromSymbol = "Tests.testHelper"
+                        ToSymbol = "Lib.helper"
+                        Kind = Calls
+                        Source = "core" } ]
+                    [ { SymbolFullName = "Tests.testHelper"
+                        TestProject = "MyTests"
+                        TestClass = "Tests"
+                        TestMethod = "testHelper" } ]
+
+            let diff =
+                "diff --git a/src/Lib.fs b/src/Lib.fs\n"
+                + "deleted file mode 100644\n"
+                + "--- a/src/Lib.fs\n"
+                + "+++ /dev/null\n"
+
+            let result =
+                analyzeChanges
+                    (fun () -> Ok diff)
+                    tmpDir
+                    (toSymbolStore db)
+                    (FSharpChecker.Create())
+                    (createNoopSink ())
+
+            match result with
+            | Ok(RunSubset [ selected ], [ "src/Lib.fs" ]) -> test <@ selected.TestMethod = "testHelper" @>
+            | other -> failwith $"expected the test that reached the deleted file, got %A{other}"
+        finally
+            if Directory.Exists(tmpDir) then
+                Directory.Delete(tmpDir, true)
+
+    [<Fact>]
     let ``RunSubset displays project, class, and method grouping`` () =
         let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
         Directory.CreateDirectory(tmpDir) |> ignore
@@ -2078,7 +2123,7 @@ module ``runIndexWith`` =
             Directory.Delete(tmpDir, true)
 
     [<Fact>]
-    let ``prints warning when dropped edges occur`` () =
+    let ``a use in a module-level do is indexed, with no dropped-edge warning`` () =
         let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
         let srcDir = Path.Combine(tmpDir, "src", "Lib")
         Directory.CreateDirectory(srcDir) |> ignore
@@ -2092,8 +2137,7 @@ module ``runIndexWith`` =
 </Project>"""
         )
 
-        // Module-level "do" expression references x but isn't inside a let binding,
-        // so findEnclosing returns None and the edge is dropped.
+        // The `do` reads x outside every definition: its edge belongs to the module's scope.
         File.WriteAllText(Path.Combine(srcDir, "Lib.fs"), "module Lib\nlet x = 1\ndo printfn \"%d\" x\n")
 
         let sw = new StringWriter()
@@ -2106,7 +2150,15 @@ module ``runIndexWith`` =
 
             test <@ exitCode = 0 @>
             let errOutput = sw.ToString()
-            test <@ errOutput.Contains("dropped") @>
+            test <@ not (errOutput.Contains "dropped") @>
+
+            let db = Database.create (Path.Combine(tmpDir, ".test-prune.db"))
+
+            test
+                <@
+                    db.GetDependenciesFromFile "src/Lib/Lib.fs"
+                    |> List.exists (fun d -> d.FromSymbol = SyntheticScopePrefix + "Lib@Lib.fs" && d.ToSymbol = "Lib.x")
+                @>
         finally
             Console.SetError(oldErr)
             Directory.Delete(tmpDir, true)

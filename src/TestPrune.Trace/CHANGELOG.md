@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- fix: the scope symbols TestPrune.Core now gives each module are left out when a method is placed by line: they have no
+  lines (AUTOMATION-1572).
 - fix!: `File.Exists`, `Directory.Exists` and `Path.Exists` are recorded as different inputs, so a test that saw no file
   because a directory was there is selected when the directory becomes a file. `InputKind` has the new cases
   `FileExistenceProbe` and `DirectoryExistenceProbe`. Each trace holding an existence probe is reselected once

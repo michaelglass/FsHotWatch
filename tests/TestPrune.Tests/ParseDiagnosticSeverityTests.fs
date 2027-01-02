@@ -111,15 +111,21 @@ let ``a misplaced doc comment does not remove the file from the symbol graph`` (
 let ``a misplaced doc comment yields the same symbols as the well-formed file`` () =
     // The stronger claim: the informational diagnostic changes NOTHING about the
     // extraction. Whatever the well-formed file contributes, the misplaced-comment
-    // file contributes too — so selection cannot differ between them.
+    // file contributes too — so selection cannot differ between them. The module's scope
+    // carries the file's own name, which is a fresh one per analysis here.
+    let names (r: AnalysisResult) =
+        r.Symbols
+        |> List.map (fun s -> if isModuleScope s then SyntheticScopePrefix else s.FullName)
+        |> List.sort
+
     let expected =
         match analyzeAsProjectFile wellFormed with
-        | Ok r -> r.Symbols |> List.map _.FullName |> List.sort
+        | Ok r -> names r
         | Error msg -> failwith $"the well-formed control file failed to analyze: %s{msg}"
 
     let actual =
         match analyzeAsProjectFile misplacedDocComment with
-        | Ok r -> r.Symbols |> List.map _.FullName |> List.sort
+        | Ok r -> names r
         | Error msg -> failwith $"the misplaced-doc-comment file failed to analyze: %s{msg}"
 
     test <@ actual = expected @>

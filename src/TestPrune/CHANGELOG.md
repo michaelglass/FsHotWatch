@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- fix: `run` and `status` select every test when a build input that is not F# changed, and see changes to overloads,
+  `open`s, module-level `do`s, pattern `let`s and module attributes (TestPrune.Core, AUTOMATION-1572). The index is
+  rebuilt once.
+
 ## 17.5.0 - 2026-12-26
 
 - fix(test-prune): the safe-walk rule runs on TestPrune's code, and its walks end on a symlink loop (FSHW-165)

@@ -275,6 +275,34 @@ module ``fsproj changed`` =
         | RunAll(FsprojChanged _) -> ()
         | other -> failwith $"Expected RunAll(FsprojChanged _), got %A{other}"
 
+module ``build input changed`` =
+
+    [<Theory>]
+    [<InlineData "Directory.Packages.props">]
+    [<InlineData "Directory.Build.props">]
+    [<InlineData "src/Directory.Build.targets">]
+    [<InlineData "build/Common.props">]
+    [<InlineData "build/Common.Targets">]
+    [<InlineData "global.json">]
+    [<InlineData "src/Interop/Interop.csproj">]
+    [<InlineData "src/Interop/Native.cs">]
+    let ``a build input that is not F# triggers RunAll`` (path: string) =
+        let store = fromAnalysisResults [ standardGraph ]
+
+        // Beside an edit that alone selects a subset, so the build input decides.
+        let result, _events = selectTests store [ "src/Unknown.fs"; path ] Map.empty
+
+        test <@ result = RunAll(BuildInputChanged path) @>
+
+    [<Theory>]
+    [<InlineData "docs/global.json.md">]
+    [<InlineData "data/settings.json">]
+    [<InlineData "README.md">]
+    let ``a file no build reads does not trigger RunAll`` (path: string) =
+        let store = fromAnalysisResults [ standardGraph ]
+        let result, _events = selectTests store [ path ] Map.empty
+        test <@ result = RunSubset [] @>
+
 module ``Empty changed files`` =
 
     [<Fact>]

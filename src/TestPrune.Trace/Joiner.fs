@@ -49,7 +49,7 @@ let ofStore (store: TestPrune.Ports.SymbolStore) (repoRoot: string) : SymbolInde
     let inFile = ConcurrentDictionary<string, SymbolInfo list>()
     let indexed = ConcurrentDictionary<string, bool>()
 
-    { InFile = fun f -> inFile.GetOrAdd(f, store.GetSymbolsInFile)
+    { InFile = fun f -> inFile.GetOrAdd(f, store.GetSymbolsInFile >> List.filter (isModuleScope >> not))
       Exists = names.Contains
       IsIndexedFile = fun f -> indexed.GetOrAdd(f, fun f -> (store.GetFileKey f).IsSome)
       RepoRoot = repoRoot }

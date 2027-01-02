@@ -679,7 +679,7 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                 let repoFiles = readRepoFiles repoRoot
                 let linkMap = linkMapOf repoFiles
                 let constantSources = constantParseCache.Sources repoFiles
-                let allSymbols = symbolStore.GetAllSymbols()
+                let allSymbols = symbolStore.GetAllSymbols() |> List.filter (isModuleScope >> not)
 
                 // A declaration's name as a whole dotted segment of a symbol's full name. A
                 // generic class's segment carries its arity (`UsersTests`1`). Memoised: a
@@ -703,7 +703,9 @@ type FalcoRouteExtension(integrationTestProject: string, integrationTestDir: str
                     match fileSymbols.TryGetValue file with
                     | true, symbols -> symbols
                     | false, _ ->
-                        let symbols = symbolStore.GetSymbolsInFile file
+                        let symbols =
+                            symbolStore.GetSymbolsInFile file |> List.filter (isModuleScope >> not)
+
                         fileSymbols[file] <- symbols
                         symbols
 
