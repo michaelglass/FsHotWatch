@@ -167,6 +167,7 @@ let ``every file shim notes its input and does what the original does`` () =
 
     Directory.CreateDirectory scratch |> ignore
     let written = Path.Combine(scratch, "w.txt")
+    let copied = Path.Combine(scratch, "copied.txt")
 
     // Another reader of the root's global.json while this runs, as a build or daemon read the
     // repository's when this test failed with "being used by another process" in a full-suite run.
@@ -234,6 +235,19 @@ let ``every file shim notes its input and does what the original does`` () =
             test <@ Io.FileInfo_get_Exists(FileInfo file) @>
             test <@ Io.DirectoryInfo_get_Exists(DirectoryInfo root) @>
             test <@ Io.FileSystemInfo_get_Exists(FileInfo file) @>
+            test <@ Io.FileSystemInfo_get_Exists(DirectoryInfo root) @>
+            test <@ Io.Path_Exists file @>
+
+            // A destination that may be overwritten is no input; one that may not is probed.
+            Io.File_Copy(file, copied)
+            Io.File_Copy(file, Path.Combine(scratch, "over.txt"), true)
+            test <@ File.ReadAllText copied = text @>
+            let viaInfo = Path.Combine(scratch, "copied-info.txt")
+            test <@ Io.FileInfo_CopyTo(FileInfo file, viaInfo).FullName = viaInfo @>
+            test <@ Io.FileInfo_CopyTo(FileInfo file, viaInfo, true).FullName = viaInfo @>
+            File.Delete(Path.Combine(scratch, "over.txt"))
+            File.Delete copied
+            File.Delete viaInfo
 
             let all = SearchOption.TopDirectoryOnly
             test <@ Io.Directory_GetFiles root = Directory.GetFiles root @>
@@ -351,8 +365,11 @@ let ``every file shim notes its input and does what the original does`` () =
             inputsOf (state.CurrentScope()) = set
                 [ "read", file
                   "read", solution
+                  "exists-file", file
+                  "exists-dir", root
                   "exists", file
-                  "exists", root
+                  "exists", copied
+                  "exists", Path.Combine(scratch, "copied-info.txt")
                   "list", root
                   "list-deep", scratch
                   "read", written ]
@@ -616,6 +633,80 @@ let ``every metadata shim notes a metadata read and returns what the original re
             test <@ got = expected @>)
 
     test <@ inputsOf (state.CurrentScope()) = set [ "meta", file; "meta", dir ] @>
+
+[<Fact>]
+let ``every environment shim notes what it read and returns what the original returns`` () =
+    let state = recorderWithRoot Fixtures.repoRoot
+    let machine = EnvironmentVariableTarget.Machine
+
+    /// What one read noted, on a scope of its own.
+    let notedBy (key: string) (read: unit -> unit) =
+        state.EnterScope key
+        withRecorder state read
+        inputsOf (state.CurrentScope())
+
+    let path = Environment.GetEnvironmentVariable "PATH"
+
+    let one =
+        notedBy "T:one" (fun () ->
+            test <@ EnvironmentShims.Environment_GetEnvironmentVariable "PATH" = path @>
+
+            test
+                <@
+                    EnvironmentShims.Environment_GetEnvironmentVariable("LANG", EnvironmentVariableTarget.Process) = Environment.GetEnvironmentVariable
+                        "LANG"
+                @>
+
+            test
+                <@
+                    EnvironmentShims.Environment_ExpandEnvironmentVariables "a%PATH%b" = Environment.ExpandEnvironmentVariables
+                        "a%PATH%b"
+                @>)
+
+    test <@ one = set [ "env", "PATH"; "env", "LANG" ] @>
+
+    let expanding (text: string) =
+        notedBy $"T:expand %s{text}" (fun () -> EnvironmentShims.Environment_ExpandEnvironmentVariables text |> ignore)
+
+    // Only the name of a variable that is set is noted, never other text, which may be secret.
+    test <@ expanding "a%HOME%b%PATH%c" = set [ "env", "HOME"; "env", "PATH" ] @>
+
+    test
+        <@
+            expanding "a%%b" = Set.empty
+            && expanding "50%" = Set.empty
+            && expanding "text" = Set.empty
+        @>
+    // Text that would be expanded were it a variable leaves the trace incomplete.
+    test <@ expanding "%FX_NEVER_SET%HOME%" = set [ "env-all", "*"; "env", "HOME" ] @>
+
+    let wholeReads: (string * (unit -> unit)) list =
+        [ "T:all", (fun () -> test <@ EnvironmentShims.Environment_GetEnvironmentVariables().Contains "PATH" @>)
+          "T:all-target",
+          (fun () ->
+              test
+                  <@
+                      EnvironmentShims.Environment_GetEnvironmentVariables(EnvironmentVariableTarget.Process).Contains
+                          "PATH"
+                  @>)
+          "T:machine",
+          (fun () ->
+              test
+                  <@
+                      EnvironmentShims.Environment_GetEnvironmentVariable("PATH", machine) = Environment
+                          .GetEnvironmentVariable("PATH", machine)
+                  @>) ]
+
+    for key, read in wholeReads do
+        test <@ notedBy key read = set [ "env-all", "*" ] @>
+
+[<Fact>]
+let ``environment shims are inert with no recorder, and refuse null as the originals do`` () =
+    withRecorder null (fun () ->
+        test <@ EnvironmentShims.Environment_GetEnvironmentVariables().Count > 0 @>
+        test <@ not (isNull (EnvironmentShims.Environment_GetEnvironmentVariable "PATH")) @>
+        raises<ArgumentNullException> <@ EnvironmentShims.Environment_GetEnvironmentVariable null @>
+        raises<ArgumentNullException> <@ EnvironmentShims.Environment_ExpandEnvironmentVariables null @>)
 
 [<Fact>]
 let ``file shims are inert with no recorder`` () =

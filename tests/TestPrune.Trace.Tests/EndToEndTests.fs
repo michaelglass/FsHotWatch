@@ -18,7 +18,8 @@ let private request weaveTests projectDir runDir =
       TestProject = "FxTests"
       WeaveTests = weaveTests
       RunDir = runDir
-      VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+      VerifyTimeout = TimeSpan.FromMinutes 2.0
+      HostEnvironment = Fingerprint.processEnvironment () }
 
 /// What the end-to-end run hands its assertions.
 type private E2e =
@@ -270,7 +271,7 @@ let ``under a full weave, a file probed by another module's initializer is an in
 
     let probesLibrary (t: TraceStore.StoredTrace) =
         t.Inputs
-        |> Set.contains ("exists", "tests/TraceFixtures/src/FxLib/FxLib.fsproj", "present")
+        |> Set.contains ("exists-file", "tests/TraceFixtures/src/FxLib/FxLib.fsproj", "present")
 
     test <@ probesLibrary (traceIn e "FxTests.RootedA" "rooted a reads its own module value") @>
     test <@ probesLibrary (traceIn e "FxTests.RootedB" "rooted b reads its own module value") @>
@@ -411,6 +412,7 @@ let ``ingestion never throws`` () =
           Env = []
           DumpDir = dir
           InputRoot = dir
+          HostEnvironment = Map.empty
           Shadow =
             { Dir = dir
               Apphost = ""
@@ -534,7 +536,7 @@ let ``adding a nullary case reselects every test that enumerates the union, and 
             (e.Store.ReadByScope(universe, e.Summary.EnvFingerprint.Value))
             // Exactly what the edit did to the union, with every other symbol as recorded.
             (fun n -> if n = Colour then after.TryFind n else before.TryFind n)
-            (TraceIngest.currentInputHash Fixtures.repoRoot)
+            (TraceIngest.currentInputHash Fixtures.repoRoot run.Value.Launch.HostEnvironment)
 
     let rulesOf meth =
         s.Selected.TryFind(key meth) |> Option.defaultValue []
@@ -579,7 +581,7 @@ let ``a symbol change selects, through TraceSelect, the tests whose traces name 
     let universe = e.Store.TestKeysOf("FxTests", fp) |> List.ofSeq
 
     let selectedFor seeds =
-        Mutation.symbolSelection e.Store fp "FxTests" index Fixtures.repoRoot universe seeds
+        Mutation.symbolSelection e.Store fp "FxTests" index Fixtures.repoRoot e.Launch.HostEnvironment universe seeds
 
     let area =
         TraceIngest.testKey "FxTests" "FxTests.AttributionTests+ClassA" "a sync area"
@@ -605,7 +607,15 @@ let ``a symbol the probes cannot represent is walked statically (R6), and the fa
 
     // A [<Literal>] has no code to probe: only the static walk reaches its users.
     let byLiteral =
-        Mutation.symbolSelection e.Store fp "FxTests" index Fixtures.repoRoot universe [ "FxLib.Values.LiteralValue" ]
+        Mutation.symbolSelection
+            e.Store
+            fp
+            "FxTests"
+            index
+            Fixtures.repoRoot
+            e.Launch.HostEnvironment
+            universe
+            [ "FxLib.Values.LiteralValue" ]
 
     // Every universe test the literal's static walk reaches is selected.
     let literalWalk =

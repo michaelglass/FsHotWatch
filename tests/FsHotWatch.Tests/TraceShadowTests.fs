@@ -96,6 +96,7 @@ let private launchOf root (lines: ResizeArray<string>) : ShadowLaunch =
       PinIndex = pinned (fun () -> indexWith ShadowFallbacks.none)
       TreeHolds = fun () -> true
       Predict = fun _ -> Ok "E"
+      HostEnvironment = fun _ -> Map.empty
       Log = lines.Add }
 
 /// The readings of `launch`, once computed; none when no shadow was started.
@@ -108,6 +109,52 @@ let private launch root select (lines: ResizeArray<string>) =
     readingsOf
         { launchOf root lines with
             Settings = settings select }
+
+[<Fact>]
+let ``a variable a trace names is compared with what its own project is launched with`` () =
+    withStore (fun root ->
+        let launchedWith value = Map [ "FX_VARIABLE", value ]
+
+        do
+            use store = Store.Open(Path.Combine(root, "traces.db"))
+
+            for project in [ "P"; "Q" ] do
+                store.RecordRun(
+                    { RunId = "r2"
+                      TestProject = project
+                      TreeHash = "tree"
+                      EnvFingerprint = "E"
+                      RecordedAt = DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero)
+                      Kind = FullRun
+                      Status = Recorded
+                      Reason = ""
+                      StatsJson = "{}" },
+                    [ { Key = "T:v"
+                        Symbols = []
+                        Inputs = [ "env", "FX_VARIABLE", Fingerprint.hashVariable (launchedWith "one") "FX_VARIABLE" ] } ],
+                    [ { TestKey = $"%s{project}|C|a"
+                        Status = Some Passed
+                        Reasons = []
+                        ScopeKeys = [ "T:v" ] } ]
+                )
+
+        let index =
+            { indexWith ShadowFallbacks.none with
+                UniverseOf =
+                    fun project ->
+                        [ { test' "C" "a" with
+                              TestProject = project } ] }
+
+        let readings =
+            readingsOf
+                { launchOf root (ResizeArray()) with
+                    PinIndex = pinned (fun () -> index)
+                    HostEnvironment = fun project -> launchedWith (if project = "P" then "one" else "two") }
+
+        let selected =
+            readings |> List.collect (fun r -> r.Selection.Selected |> Map.toList)
+
+        test <@ selected = [ "Q|C|a", [ TraceSelect.InputChanged("env", "FX_VARIABLE") ] ] @>)
 
 [<Fact>]
 let ``at launch, shadow compares the trace selection with the static one and logs it per traced project`` () =

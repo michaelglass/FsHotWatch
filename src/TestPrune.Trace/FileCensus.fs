@@ -46,16 +46,21 @@ let normalise (name: string) : string =
 
 /// Tests whose own scope, any fixture, collection, assembly or pool scope reachable through
 /// parents and links, or any static-init scope they inherit (`RunScopes.staticInheritance`)
-/// recorded a file read, existence probe or directory listing.
+/// recorded a file read, existence probe or directory listing. Reading the environment is none.
 let readers (manifest: Manifest) (dumps: ProcessDump list) : Set<string> =
     let scopes = RunScopes.merged dumps
     let inherited = RunScopes.inheritedBy manifest scopes
+
+    let readsFile (i: RecordedInput) =
+        i.Kind <> EnvironmentVariable && i.Kind <> WholeEnvironment
 
     scopes
     |> Map.toList
     |> List.choose (fun (key, s) ->
         s.Test
-        |> Option.filter (fun _ -> inherited [ key ] |> Set.exists (fun k -> not scopes.[k].Inputs.IsEmpty))
+        |> Option.filter (fun _ ->
+            inherited [ key ]
+            |> Set.exists (fun k -> scopes.[k].Inputs |> List.exists readsFile))
         |> Option.map (fun t -> normalise (t.Class + "." + t.Method)))
     |> Set.ofList
 

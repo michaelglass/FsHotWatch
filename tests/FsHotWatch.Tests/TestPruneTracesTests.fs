@@ -97,6 +97,7 @@ let private sessionOf (root: string) name manifest : TraceSession.TraceLaunch =
           "DOTNET_ROOT", "/session-root" ]
       DumpDir = dumpDir
       InputRoot = root
+      HostEnvironment = Map.empty
       Shadow = shadowOf (Path.Combine(root, "shadow")) manifest }
 
 /// One finished process dump: a single passing test `Ns.C.t` that executed nothing.
@@ -1243,3 +1244,9 @@ let ``a cancellation that is not the end of the run is a storage failure like an
     |> Async.RunSynchronously
 
     test <@ projectLines lines = [ "traces: T not recorded — trace storage failed: not ours" ] @>
+
+[<Fact(Timeout = 15000)>]
+let ``a project's run is launched with what fshw's children inherit, under the project's own variables`` () =
+    let inherited = FsHotWatch.ProcessHelper.inheritedEnvironment () |> Map.ofList
+    let launched = TracedLaunch.hostEnvironment [ "FX_VARIABLE", "one"; "PATH", "/own" ]
+    test <@ launched = (inherited |> Map.add "FX_VARIABLE" "one" |> Map.add "PATH" "/own") @>

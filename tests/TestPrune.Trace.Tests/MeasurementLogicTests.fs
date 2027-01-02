@@ -457,6 +457,16 @@ let ``a test reads the repository through its own scope or any scope it inherits
                     Inputs = [ { Kind = ExistenceProbe; Path = "/r/e" } ] }
                 { scope "A:ambient" [] with
                     Inputs = [ read "/r/a" ] }
+                { scope "T:env" [] with
+                    Test =
+                        Some
+                            { Class = "N.M+J"
+                              Method = "environment"
+                              Display = "N.M+J.environment" }
+                    Inputs =
+                        [ { Kind = EnvironmentVariable
+                            Path = "HOME" }
+                          { Kind = WholeEnvironment; Path = "*" } ] }
                 { scope "S:N.Init" [ 0 ] with
                     Inputs = [ read "/r/s" ] } ]
           dump
@@ -563,7 +573,8 @@ let ``overhead refuses Windows before preparing or reading anything`` () =
           TestProject = "P"
           WeaveTests = SitesOnly
           RunDir = "/nonexistent/run"
-          VerifyTimeout = TimeSpan.FromMinutes 1.0 }
+          VerifyTimeout = TimeSpan.FromMinutes 1.0
+          HostEnvironment = Fingerprint.processEnvironment () }
 
     let read () : struct (TimeSpan * int64) = failwith "read on Windows"
 

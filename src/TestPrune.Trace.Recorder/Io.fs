@@ -26,12 +26,33 @@ open System.Xml.Linq
 /// writes a repository file is reselected when the file changes, which is sound.
 [<AbstractClass; Sealed>]
 type Io =
-    /// True when `full` is `root` or lies under it. `root` may end with a separator.
-    static member private IsUnder(full: string, root: string) =
+    static member private FlipCase(path: string) : string =
+        path
+        |> String.map (fun c ->
+            if Char.IsUpper c then
+                Char.ToLowerInvariant c
+            else
+                Char.ToUpperInvariant c)
+
+    /// `full` spelled with `root`'s own case when it is `root` or lies under it, else null.
+    /// `root` may end with a separator. A prefix that differs from the root in case only is the
+    /// root where the disk ignores case, and there `isDirectory` finds the root under the
+    /// opposite case too. The disk is asked because no operating system settles it: macOS and
+    /// Windows can both hold a case-sensitive one.
+    static member internal UnderRoot(full: string, root: string, isDirectory: string -> bool) : string =
         let r = root.TrimEnd Path.DirectorySeparatorChar
 
-        full.StartsWith(r, StringComparison.Ordinal)
-        && (full.Length = r.Length || full.[r.Length] = Path.DirectorySeparatorChar)
+        if
+            not (full.StartsWith(r, StringComparison.OrdinalIgnoreCase))
+            || (full.Length > r.Length && full.[r.Length] <> Path.DirectorySeparatorChar)
+        then
+            null
+        elif full.StartsWith(r, StringComparison.Ordinal) then
+            full
+        elif isDirectory (Io.FlipCase r) then
+            r + full.Substring r.Length
+        else
+            null
 
     /// `list-deep` for a listing that recurses into subdirectories, else `list`. Kept out of
     /// line: this assembly is optimized, and inlined into each shim the branch would be
@@ -52,7 +73,7 @@ type Io =
         else
             "list"
 
-    /// Notes `path` as an input of `kind` (`read`, `exists`, `list`, `list-deep` or `meta`) on `state`'s note
+    /// Notes `path` as an input of `kind` (`read`, `exists`, `exists-file`, `exists-dir`, `list`, `list-deep` or `meta`) on `state`'s note
     /// scope when it resolves under the repository root. Never throws.
     static member internal NoteWith(state: RecorderState, kind: string, path: string) : unit =
         if not (isNull state) && not (isNull path) && not (isNull state.RepoRoot) then
@@ -62,12 +83,46 @@ type Io =
                 with _ ->
                     null
 
-            if not (isNull full) && Io.IsUnder(full, state.RepoRoot) then
-                state.NoteScope().Inputs.TryAdd(struct (kind, full), 0uy) |> ignore
+            if not (isNull full) then
+                match Io.UnderRoot(full, state.RepoRoot, Directory.Exists) with
+                | null -> ()
+                | inside -> state.NoteScope().Inputs.TryAdd(struct (kind, inside), 0uy) |> ignore
+
+    /// Notes a copy: the source is read, and a destination that may not be overwritten is probed.
+    static member private NoteCopy(source: string, destination: string, overwrite: bool) : unit =
+        Io.NoteWith(Runtime.state, "read", source)
+
+        if not overwrite then
+            Io.NoteWith(Runtime.state, "exists", destination)
+
+    /// Shim for `Path.Exists(string)`, true for a file or a directory.
+    static member Path_Exists(path: string) : bool =
+        Io.NoteWith(Runtime.state, "exists", path)
+        Path.Exists path
+
+    /// Shim for `File.Copy(string, string)`.
+    static member File_Copy(source: string, destination: string) : unit =
+        Io.NoteCopy(source, destination, false)
+        File.Copy(source, destination)
+
+    /// Shim for `File.Copy(string, string, bool)`.
+    static member File_Copy(source: string, destination: string, overwrite: bool) : unit =
+        Io.NoteCopy(source, destination, overwrite)
+        File.Copy(source, destination, overwrite)
+
+    /// Shim for `FileInfo.CopyTo(string)`.
+    static member FileInfo_CopyTo(fi: FileInfo, destination: string) : FileInfo =
+        Io.NoteCopy(fi.FullName, destination, false)
+        fi.CopyTo destination
+
+    /// Shim for `FileInfo.CopyTo(string, bool)`.
+    static member FileInfo_CopyTo(fi: FileInfo, destination: string, overwrite: bool) : FileInfo =
+        Io.NoteCopy(fi.FullName, destination, overwrite)
+        fi.CopyTo(destination, overwrite)
 
     /// Shim for `File.Exists(string)`.
     static member File_Exists(path: string) : bool =
-        Io.NoteWith(Runtime.state, "exists", path)
+        Io.NoteWith(Runtime.state, "exists-file", path)
         File.Exists path
 
     /// Shim for `File.ReadAllText(string)`.
@@ -157,7 +212,7 @@ type Io =
 
     /// Shim for `Directory.Exists(string)`.
     static member Directory_Exists(path: string) : bool =
-        Io.NoteWith(Runtime.state, "exists", path)
+        Io.NoteWith(Runtime.state, "exists-dir", path)
         Directory.Exists path
 
     /// Shim for `Directory.GetFiles(string)`.
@@ -316,12 +371,17 @@ type Io =
 
     /// Shim for `FileSystemInfo.Exists`, the virtual a compiler may bind `fi.Exists` to.
     static member FileSystemInfo_get_Exists(info: FileSystemInfo) : bool =
-        Io.NoteWith(Runtime.state, "exists", info.FullName)
+        let kind =
+            match info with
+            | :? DirectoryInfo -> "exists-dir"
+            | _ -> "exists-file"
+
+        Io.NoteWith(Runtime.state, kind, info.FullName)
         info.Exists
 
     /// Shim for `FileInfo.Exists`.
     static member FileInfo_get_Exists(fi: FileInfo) : bool =
-        Io.NoteWith(Runtime.state, "exists", fi.FullName)
+        Io.NoteWith(Runtime.state, "exists-file", fi.FullName)
         fi.Exists
 
     /// Shim for `FileInfo.OpenRead()`.
@@ -368,7 +428,7 @@ type Io =
 
     /// Shim for `DirectoryInfo.Exists`.
     static member DirectoryInfo_get_Exists(di: DirectoryInfo) : bool =
-        Io.NoteWith(Runtime.state, "exists", di.FullName)
+        Io.NoteWith(Runtime.state, "exists-dir", di.FullName)
         di.Exists
 
     /// Shim for `Directory.GetFiles(string, string, EnumerationOptions)`.

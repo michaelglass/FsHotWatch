@@ -61,7 +61,8 @@ match
           TestProject = "MyTests"
           WeaveTests = Model.SitesOnly // or Model.Full
           RunDir = runDir // dumps go to <RunDir>/traces/<TestProject>/
-          VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+          VerifyTimeout = TimeSpan.FromMinutes 2.0
+          HostEnvironment = Fingerprint.processEnvironment () }
 with
 | Error reason ->
     // The project cannot be traced: record why, then run it untraced, as usual.
@@ -112,6 +113,12 @@ running then is named in the note, never assumed stopped.
 `launch.Env` holds exactly `TESTPRUNE_TRACE_OUT` (the dump directory, created empty),
 `TESTPRUNE_TRACE_IDS` (the probe id count), `TESTPRUNE_TRACE_REPO_ROOT` (file inputs outside
 it are ignored) and `DOTNET_ROOT`.
+
+`HostEnvironment` is every variable the run's processes start with, before `launch.Env` is added. A
+host that gives its runs more, less or other variables than its own passes those: a test that read a
+variable is selected once its value there differs, and a value the host does not report cannot be
+compared. Selection passes the same map to `TraceIngest.currentInputHash`. Only a hash of a value is
+stored.
 
 ## The scope contract, for tests that call an in-process server
 
@@ -166,7 +173,7 @@ module TraceScope =
             linkMethod.Invoke(null, [| box key |]) |> ignore
 
     /// Notes a file the code running now read where the weaver cannot see it.
-    /// `kind` is "read", "exists", "list" or "list-deep".
+    /// `kind` is "read", "exists", "exists-file", "exists-dir", "list", "list-deep" or "meta".
     let noteInput (kind: string) (path: string) =
         if not (isNull noteInputMethod) then
             noteInputMethod.Invoke(null, [| box kind; box path |]) |> ignore
@@ -419,20 +426,43 @@ A refused project runs untraced, exactly as it would without TestPrune.Trace.
 ### Reads that are not recorded
 
 File inputs are recorded by rewriting call sites in the woven assemblies: `File` reads,
-`File.OpenHandle` (and so `RandomAccess`, which reads only through a handle) and `Exists`,
-`Directory` and `DirectoryInfo` listings in every overload (`EnumerationOptions` included)
-and `Exists`, `FileStream`, `StreamReader` and `FileInfo.Open` opened by path in every
-overload, XML loaded by path (`XDocument.Load`, `XElement.Load`, `XmlReader.Create`,
+`File.OpenHandle` (and so `RandomAccess`, which reads only through a handle), `File.Copy` and
+`FileInfo.CopyTo` (their source), `Exists` of a file, of a directory and of either
+(`Path.Exists`), which are three different inputs, `Directory` and `DirectoryInfo` listings in
+every overload (`EnumerationOptions` included), `FileStream`, `StreamReader` and
+`FileInfo.Open` opened by path in every overload, XML loaded by path (`XDocument.Load`, `XElement.Load`, `XmlReader.Create`,
 `XmlDocument.Load`), and metadata: the `File` and `Directory` time getters,
 `File.GetAttributes`, `File.GetUnixFileMode`, the `FileSystemInfo` time, `Attributes` and
-`UnixFileMode` getters, and `FileInfo.Length` and `IsReadOnly`. A test that depends on a file only through anything else has no input
-for it, and a change to that file does not invalidate its trace:
+`UnixFileMode` getters, and `FileInfo.Length` and `IsReadOnly`. An environment variable read by name
+(`Environment.GetEnvironmentVariable`, `ExpandEnvironmentVariables`) is recorded too. A read of the
+whole environment (`GetEnvironmentVariables`), or of a user's or machine's variables, leaves the
+trace incomplete (`whole-environment-read`), so its test always runs. So does expanding text that
+holds something between two `%` that is not a variable: the text may be secret, so it is not stored.
+
+These are known limits. A test that depends on something only through one of them has no input for
+it, and a change to it does not invalidate the trace:
 
 - **Reads inside an assembly that is not woven.** Only repository assemblies with a
   portable PDB are woven. A NuGet or framework library that opens a file itself (a
   configuration builder reading `appsettings.json`, MSBuild or a project loader, a JSON
   reader handed a path) is invisible. A stream the woven code opens and hands to such a
-  library is recorded.
+  library is recorded. A variable such a library reads
+  (`AddEnvironmentVariables`) and a process it starts (CliWrap) are invisible too. Name the variable in
+  `FingerprintEnv`, and note the files as below. The file census names a test only when its trace
+  holds no repository file at all, so one recorded read hides the unrecorded ones beside it.
+- **`FingerprintEnv` is read from the host's own process.** A host that launches its tests with
+  another value (in fshw, a project's `environment` in `.fshw.json`, or a repository host's client)
+  does not have that value in the fingerprint. A variable that woven code reads is compared with
+  `HostEnvironment`, which does have it.
+- **Time, network and databases.** The clock, a socket and a server's data have no state here to
+  compare with. Nor has anything else the machine holds: a random number, the host's name, the
+  working directory. Every traced run starts in the directory its host gives it, and a relative
+  path is recorded as the file it named.
+- **State another test left.** A value computed once and kept outside a type initializer (a `lazy`,
+  a cache, a connection pool) is credited to the test that computed it. The tests that reuse it
+  have neither its code nor its inputs in their traces. The order-unstable symbols (R6) catch part
+  of this, once a later run computes the value in another test.
+- **Moves and writes.** `File.Move`, `File.Replace`, `Directory.Move` and appends are not recorded.
 - **A change to a file's times alone.** A metadata read is recorded as a `meta` input,
   hashed over the file's content (a directory's own entries) and its permissions (Unix
   mode, or the read-only and hidden attributes on Windows), never its times: a checkout
@@ -445,8 +475,8 @@ for it, and a change to that file does not invalidate its trace:
 **Noting a read yourself.** Where a library reads files the weaver cannot see, wrap the
 boundary and note what it reads with `Scopes.NoteInput(kind, path)` (`noteInput` in the
 binding above). The note lands on the scope a woven read would use: the test running now,
-a static initializer, or ambient. `kind` is `read` (the file's content), `exists`, `list`
-(the directory's own entries), `list-deep` (every entry of its tree, except what lies under
+a static initializer, or ambient. `kind` is `read` (the file's content), `exists` (what is
+there: a file, a directory or nothing), `exists-file`, `exists-dir`, `list` (the directory's own entries), `list-deep` (every entry of its tree, except what lies under
 a `.git`, `node_modules`, `bin`, `obj` or other tooling directory, a nested working copy or
 a symlinked directory) or `meta` (its times, attributes, mode or length); a path outside the
 repository root notes nothing, and untraced the call does nothing. Two boundaries that
@@ -454,7 +484,7 @@ cover common cases:
 
 - **The F# compiler service** reads sources and project files through
   `FSharp.Compiler.IO.FileSystemAutoOpens.FileSystem`. Install an `IFileSystem` that notes
-  `read` in `OpenFileForReadShim` (and `exists` in `FileExistsShim`), then delegates to the
+  `read` in `OpenFileForReadShim` (and `exists-file` in `FileExistsShim`), then delegates to the
   default one.
 - **ASP.NET static files** are served through an `IFileProvider`. Give the static-file
   middleware a provider that notes `read` for each `GetFileInfo` it resolves to a physical

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- feat: shims for `Environment`'s variable readers, `Path.Exists`, `File.Copy` and `FileInfo.CopyTo`; `Scopes.NoteInput`
+  takes `exists-file` and `exists-dir` (AUTOMATION-1573).
+- fix: a path that differs from the repository root in case only is inside it on a disk that ignores case.
+
 ## 0.13.0 - 2026-12-27
 
 - perf!: trace selection reads and judges each stored scope once, not once per test (FSHW-181)

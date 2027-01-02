@@ -42,6 +42,7 @@
         <Compile Include="DumpWriter.fs" />
         <Compile Include="Probes.fs" />
         <Compile Include="Io.fs" />
+        <Compile Include="EnvironmentShims.fs" />
         <Compile Include="Scopes.fs" />
         <Compile Include="ProcessShims.fs" />
         <Compile Include="Reflect.fs" />

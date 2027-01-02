@@ -89,7 +89,8 @@ let ``a woven app's coverage keeps the branch points of union matches, field com
               TestProject = "FxTests"
               WeaveTests = SitesOnly
               RunDir = (FsHotWatch.TestRoots.TestRoot.freshDirectory "tp-coverage").FullName
-              VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+              VerifyTimeout = TimeSpan.FromMinutes 2.0
+              HostEnvironment = Fingerprint.processEnvironment () }
 
         let launch = TraceSession.prepareProject req |> Result.defaultWith failwith
 
@@ -146,7 +147,8 @@ let ``a traced app run under --coverage exits 0 with its test host's complete du
               TestProject = "FxTests"
               WeaveTests = SitesOnly
               RunDir = (FsHotWatch.TestRoots.TestRoot.freshDirectory "tp-coverage").FullName
-              VerifyTimeout = TimeSpan.FromMinutes 2.0 }
+              VerifyTimeout = TimeSpan.FromMinutes 2.0
+              HostEnvironment = Fingerprint.processEnvironment () }
 
         let launch = TraceSession.prepareProject req |> Result.defaultWith failwith
         let code, log, _ = coveredRun launch.Apphost launch.Env req.RunDir "woven"

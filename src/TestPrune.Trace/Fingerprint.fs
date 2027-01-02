@@ -106,6 +106,32 @@ let hashFile (repoRoot: string) (relPath: string) : string =
     else
         "missing"
 
+/// The environment variables of this process, by name: what a host that adds and removes none
+/// launches its tests with.
+let processEnvironment () : Map<string, string> =
+    Environment.GetEnvironmentVariables()
+    |> Seq.cast<Collections.DictionaryEntry>
+    |> Seq.map (fun e -> e.Key :?> string, e.Value :?> string)
+    |> Map.ofSeq
+
+/// SHA-256 hex of the value `environment` gives the variable `name`, or "unset". Names that
+/// differ in case only are hashed together: on Windows they are one variable, and elsewhere a
+/// change to either then counts as a change.
+let hashVariable (environment: Map<string, string>) (name: string) : string =
+    let values =
+        environment
+        |> Map.filter (fun k _ -> String.Equals(k, name, StringComparison.OrdinalIgnoreCase))
+        |> Map.toList
+
+    match values with
+    | [] -> "unset"
+    | _ ->
+        values
+        |> List.map (fun (k, v) -> k + "=" + v)
+        |> String.concat "\000"
+        |> Encoding.UTF8.GetBytes
+        |> sha256Hex
+
 let private version (asm: Reflection.Assembly) = asm.GetName().Version.ToString 3
 
 /// The inputs of a launch that runs on `runtime`, `os` and `arch`: those, the original

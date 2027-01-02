@@ -237,6 +237,12 @@ module TracedLaunch =
 
         dotnetRoot getEnv hasRuntime (System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory())
 
+    /// Every variable a launch of a project with `projectEnv` starts with: what a child of fshw
+    /// inherits here and now (a repository host's session has its client's environment, not the
+    /// host process's), under the project's own.
+    let hostEnvironment (projectEnv: (string * string) list) : Map<string, string> =
+        FsHotWatch.ProcessHelper.inheritedEnvironment () @ projectEnv |> Map.ofList
+
     /// A traced launch's environment: the project's own, plus `dotnetRoot` as `DOTNET_ROOT`
     /// unless the project sets one itself.
     let environment (dotnetRoot: string) (projectEnv: (string * string) list) =

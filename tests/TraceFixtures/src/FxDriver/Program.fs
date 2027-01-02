@@ -96,4 +96,19 @@ let main _ =
         Scopes.NoteInput("read", System.IO.Path.Combine(repoRoot, "FsHotWatch.slnx"))
         box 0)
 
+    // Inputs a test changes between the recording and the selection: only for the run that
+    // names a directory of its own for them.
+    match InputReads.environmentVariable "FX_CHANGING_INPUTS" with
+    | None -> ()
+    | Some dir ->
+        let at (name: string) = System.IO.Path.Combine(dir, name)
+        let copyOf (name: string) = System.IO.Path.GetTempFileName() + name
+        run "fileExists" (fun () -> box (InputReads.fileExists (at "probed")))
+        run "directoryExists" (fun () -> box (InputReads.directoryExists (at "probed")))
+        run "pathExists" (fun () -> box (InputReads.pathExists (at "absent")))
+        run "fileCopy" (fun () -> box (InputReads.copiedText (at "copied.txt") (copyOf "a")))
+        run "copyTo" (fun () -> box (InputReads.copiedToText (at "copied.txt") (copyOf "b")))
+        run "variable" (fun () -> box (InputReads.environmentVariable "FX_VARIABLE"))
+        run "wholeEnvironment" (fun () -> box (InputReads.environmentCount ()))
+
     0

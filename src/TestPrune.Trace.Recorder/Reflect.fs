@@ -23,22 +23,19 @@ open Microsoft.FSharp.Reflection
 /// makes its reflection throw, after it is noted.
 [<AbstractClass; Sealed>]
 type Reflect =
-    static member private UnderRoot(state: RecorderState, file: string) =
-        not (isNull state)
-        && not (isNull state.RepoRoot)
-        && not (String.IsNullOrEmpty file)
-        && (let r = state.RepoRoot.TrimEnd Path.DirectorySeparatorChar
-            let full = Path.GetFullPath file
-
-            full.StartsWith(r, StringComparison.Ordinal)
-            && full.Length > r.Length
-            && full.[r.Length] = Path.DirectorySeparatorChar)
+    /// The full path of an assembly file under the repository root (`Io.UnderRoot`), else null.
+    static member private RepositoryFile(state: RecorderState, file: string) : string =
+        if isNull state || isNull state.RepoRoot || String.IsNullOrEmpty file then
+            null
+        else
+            Io.UnderRoot(Path.GetFullPath file, state.RepoRoot, Directory.Exists)
 
     /// Notes an assembly's type set on `state`. Never throws.
     static member internal NoteAssemblyWith(state: RecorderState, a: Assembly) : unit =
-        if not (isNull a) && not a.IsDynamic && Reflect.UnderRoot(state, a.Location) then
-            state.NoteScope().Inputs.TryAdd(struct ("types", Path.GetFullPath a.Location), 0uy)
-            |> ignore
+        if not (isNull a) && not a.IsDynamic then
+            match Reflect.RepositoryFile(state, a.Location) with
+            | null -> ()
+            | file -> state.NoteScope().Inputs.TryAdd(struct ("types", file), 0uy) |> ignore
 
     /// Notes a reflected type (its generic definition) on `state`, then throws when the
     /// mutation list names it.
@@ -47,14 +44,12 @@ type Reflect =
             let def = if t.IsGenericType then t.GetGenericTypeDefinition() else t
 
             if not (isNull def.FullName) then
-                if not def.Assembly.IsDynamic && Reflect.UnderRoot(state, def.Assembly.Location) then
-                    state
-                        .NoteScope()
-                        .Inputs.TryAdd(
-                            struct ("type", Path.GetFullPath def.Assembly.Location + "|" + def.FullName),
-                            0uy
-                        )
-                    |> ignore
+                if not def.Assembly.IsDynamic then
+                    match Reflect.RepositoryFile(state, def.Assembly.Location) with
+                    | null -> ()
+                    | file ->
+                        state.NoteScope().Inputs.TryAdd(struct ("type", file + "|" + def.FullName), 0uy)
+                        |> ignore
 
                 let m: HashSet<string> = state.MutantTypes
 
