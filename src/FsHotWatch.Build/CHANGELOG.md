@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.68 - 2027-01-02
+
 - fix: a finished build is stored under the key of the inputs it was launched with. It was stored under the key of the
   tree as it stood when the result arrived, so an edit saved while the build ran could replay "built (cached)" over
   outputs that never held it (FSHW-246).

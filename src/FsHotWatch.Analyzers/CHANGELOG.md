@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.7.0-alpha.68 - 2027-01-02
+
 - fix: an analyzer path that loses every analyzer while the daemon runs (its DLLs deleted, or rebuilt to nothing) fails
   each run, naming the path, until they are back. Files were reported as analyzed and clean meanwhile (FSHW-246).
 
