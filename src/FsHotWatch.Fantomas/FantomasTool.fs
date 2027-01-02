@@ -286,10 +286,6 @@ let internal chunkByArgumentLength (budget: int) (quoteArg: string -> string) (f
 
     List.rev all
 
-/// Was this the SDK refusing to run the tool, rather than the tool speaking?
-let private isNotRestored (output: string) =
-    output.Contains("dotnet tool restore", StringComparison.OrdinalIgnoreCase)
-
 /// Classify one process outcome into what the tool said, or why it could not.
 let private interpret
     (pin: FantomasPin)
@@ -303,11 +299,19 @@ let private interpret
             { NeedsFormatting = []
               FormatErrors = [] }
     | ProcessOutcome.Failed(code, output) when code = NeedsFormattingExitCode ->
-        Ok(parseOutput workDir files (ProcessOutput.text output))
+        let text = ProcessOutput.text output
+        let report = parseOutput workDir files text
+
+        // It says some file needs formatting. An output naming none of ours is one this
+        // module could not read, and an empty report would pass for "format OK".
+        if report.NeedsFormatting.IsEmpty && report.FormatErrors.IsEmpty then
+            Error(ToolFailure.Failed(code, text))
+        else
+            Ok report
     | ProcessOutcome.Failed(code, output) ->
         let text = ProcessOutput.text output
 
-        if isNotRestored text then
+        if isToolNotRestored text then
             Error(ToolFailure.NotRestored(pin, text))
         else
             let report = parseOutput workDir files text

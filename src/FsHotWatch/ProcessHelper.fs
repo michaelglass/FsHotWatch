@@ -181,6 +181,11 @@ module TerminatingSignal =
             { Number = exitCode - SignalExitBase
               Name = name })
 
+/// Was this the SDK refusing to run a local tool that is not restored, rather than the tool
+/// speaking? The SDK has no exit code of its own for it, only this advice.
+let isToolNotRestored (output: string) : bool =
+    output.Contains("dotnet tool restore", StringComparison.OrdinalIgnoreCase)
+
 /// Was this process TERMINATED by a signal? The `ProcessOutcome`-level form of
 /// `TerminatingSignal.tryOfExitCode`.
 ///

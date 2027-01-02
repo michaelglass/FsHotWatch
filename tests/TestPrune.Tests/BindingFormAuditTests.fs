@@ -65,7 +65,8 @@ type private Form =
 /// unless the form makes a direct consumer impossible.
 let private consumer = Some "M.consume"
 
-let private formTable: Form list =
+/// Values, active patterns and operators: what a module binds directly.
+let private bindingForms: Form list =
     [ { Name = "plain let"
         Symbol = "M.plain"
         Kind = Function
@@ -296,10 +297,11 @@ let consume () = "a" =~= "A"
 module M
 let (|||) (a: int) (b: int) = a + b
 let consume () = 1 ||| 2
-"""   }
+"""   } ]
 
-      // --- type members ----------------------------------------------------
-      { Name = "type member instance"
+/// Members of types, union cases, a pattern `let` and computation-expression builders.
+let private memberForms: Form list =
+    [ { Name = "type member instance"
         Symbol = "M.T.Instance"
         Kind = Function
         Consumer = consumer
@@ -547,10 +549,6 @@ type D =
 let consume () = B 1
 """   }
 
-      // --- computation expressions -----------------------------------------
-      // Tracked, but with NO consumer edge: see
-      // `computation-expression builder members have no consumer edge` below,
-      // which pins both the absence and the compensating coverage.
       { Name = "overloaded member"
         Symbol = "M.Thing.Do"
         Kind = Function
@@ -594,6 +592,10 @@ let first, second = (1, 2)
 let consume () = first
 """   }
 
+      // --- computation expressions -----------------------------------------
+      // Tracked, but with NO consumer edge: see
+      // `computation-expression builder members have no consumer edge` below,
+      // which pins both the absence and the compensating coverage.
       { Name = "computation-expression Bind"
         Symbol = "M.MyBuilder.Bind"
         Kind = Function
@@ -637,6 +639,8 @@ let consume () =
         return a + 1
     }
 """   } ]
+
+let private formTable = bindingForms @ memberForms
 
 /// Asserts that `result` indexes `form` under its exact qualified name, as a REAL indexed
 /// definition, with its consumer edge where the form admits one. `label` names the

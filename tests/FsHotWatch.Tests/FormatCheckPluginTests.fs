@@ -331,6 +331,65 @@ let ``format-check fails, naming dotnet tool restore, when the pinned version is
             test <@ reason.Contains "dotnet tool restore" @>
         | other -> failwith $"expected a failure, got %A{other}")
 
+/// The first change of `file` is checked with `ignoreFile` holding `before`, the second with it
+/// holding `after`: how many times the tool ran, and the second check's summary.
+let private checkedAcrossIgnoreEdit (ignoreFile: string) (file: string) (before: string) (after: string) =
+    withFakePin "fmt-ignore-key" "7.0.5" (fun dir ->
+        let source = Path.Combine(dir, file)
+        Directory.CreateDirectory(Path.GetDirectoryName source) |> ignore
+        File.WriteAllText(source, "module A\n")
+        let ignorePath = Path.Combine(dir, ignoreFile)
+        File.WriteAllText(ignorePath, before)
+        let runner, calls = recorder (Succeeded(ProcessOutput.Drained ""))
+
+        let host =
+            PluginHost(
+                Unchecked.defaultof<_>,
+                dir,
+                taskCache = (FsHotWatch.TaskCache.InMemoryTaskCache() :> FsHotWatch.TaskCache.ITaskCache)
+            )
+
+        host.RegisterHandler(createFormatCheckWith runner dir None)
+
+        let check () =
+            let verdict =
+                beginAwaitStatusWith host "format-check" false (function
+                    | PluginStatus.Completed _
+                    | PluginStatus.Failed _ -> true
+                    | _ -> false)
+
+            host.EmitFileChanged(SourceChanged [ source ])
+            test <@ verdict.Wait HangWaitMs @>
+
+        check ()
+        File.WriteAllText(ignorePath, after)
+        // The filter is reloaded when the file's time moves, whatever the clock's granularity.
+        File.SetLastWriteTimeUtc(ignorePath, DateTime.UtcNow.AddMinutes 1.0)
+        check ()
+        List.length (calls ()), summaryOf host)
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData(".fantomasignore", "A.fs")>]
+[<InlineData(".gitignore", "A.fs")>]
+[<InlineData("src/.gitignore", "src/A.fs")>]
+let ``a file an ignore file no longer names is checked, not replayed as nothing to check``
+    (ignoreFile: string)
+    (file: string)
+    =
+    let before, after = "A.fs\n", "B.fs\n"
+    let runs, summary = checkedAcrossIgnoreEdit ignoreFile file before after
+    test <@ runs = 1 @>
+    test <@ not (summary.Contains "(cached)") @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an unchanged ignore file still replays the format check`` () =
+    // The control: the same two changes with nothing edited between them run the tool once.
+    let runs, summary =
+        checkedAcrossIgnoreEdit ".fantomasignore" "A.fs" "B.fs\n" "B.fs\n"
+
+    test <@ runs = 1 @>
+    test <@ summary.Contains "(cached)" @>
+
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``format-check records TimedOut when the tool is killed at its budget`` () =
     withFakePin "fmt-to" "7.0.5" (fun dir ->

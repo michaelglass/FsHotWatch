@@ -1851,6 +1851,82 @@ let ``regression: BuildPlugin writes a cache entry on terminal Custom BuildDone`
     // The captured BuildCompleted is what cache replay re-fires to TestPrune and Coverage.
     test <@ not result.Value.EmittedEvents.IsEmpty @>
 
+/// A key for a `BuildDone` a test posts itself, standing for the one a launch would have read.
+let private launchedUnder = Some(ContentHash.create "launched")
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData(false)>]
+[<InlineData(true)>]
+let ``a build is stored under the inputs it was launched with, not the tree it left behind`` (template: bool) =
+    withTempDir "build-launch-key" (fun tmpDir ->
+        let source = System.IO.Path.Combine(tmpDir, "Lib.fs")
+        let project = System.IO.Path.Combine(tmpDir, "Lib.fsproj")
+        System.IO.File.WriteAllText(source, "let x = 1\n")
+        System.IO.File.WriteAllText(project, "<Project />")
+
+        // Reads the source, as the compiler would, then an edit lands before the build ends.
+        let script = System.IO.Path.Combine(tmpDir, "build.sh")
+        System.IO.File.WriteAllText(script, $"cat '%s{source}'\necho 'let x = 2' > '%s{source}'\n")
+
+        let graph = ProjectGraph()
+        graph.RegisterProject(AbsProjectPath.create project, [ AbsFilePath.create source ], [])
+        let command, args = if template then "unused", "" else "sh", script
+
+        let keyOfTree () =
+            computeBuildCacheKey command args [] (BuildInputsHasher(graph).Compute())
+
+        let launched = keyOfTree ()
+
+        let cache =
+            FsHotWatch.TaskCache.InMemoryTaskCache() :> FsHotWatch.TaskCache.ITaskCache
+
+        let host = PluginHost(Unchecked.defaultof<_>, tmpDir, taskCache = cache)
+
+        host.RegisterHandler(
+            BuildPlugin.create command args [] graph [] (if template then Some $"sh %s{script}" else None) [] None
+        )
+
+        host.EmitFileChanged(SourceChanged [ source ])
+        waitForTerminalStatus host "build" HangWaitMs
+        waitForQuiescent host HangWaitMs
+
+        let build: FsHotWatch.TaskCache.CompositeKey = { Plugin = "build"; File = None }
+        let left = keyOfTree ()
+        test <@ left <> launched @>
+        test <@ (cache.TryGet build launched).IsSome @>
+        test <@ cache.TryGet build left = None @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a compile item the build generates is not in the build key`` () =
+    // Written by the build itself, it would move the key between the launch and the next lookup.
+    withTempDir "build-generated-item" (fun tmpDir ->
+        let project = System.IO.Path.Combine(tmpDir, "Lib.fsproj")
+
+        let generated =
+            System.IO.Path.Combine(tmpDir, "obj", "Debug", "Lib.AssemblyInfo.fs")
+
+        let source = System.IO.Path.Combine(tmpDir, "Lib.fs")
+        System.IO.File.WriteAllText(project, "<Project />")
+        System.IO.File.WriteAllText(source, "let x = 1\n")
+        let graph = ProjectGraph()
+
+        graph.RegisterProject(
+            AbsProjectPath.create project,
+            [ AbsFilePath.create generated; AbsFilePath.create source ],
+            []
+        )
+
+        let hasher = BuildInputsHasher(graph)
+        let before = hasher.Compute()
+
+        System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName generated)
+        |> ignore
+
+        System.IO.File.WriteAllText(generated, "module AssemblyInfo\n")
+        test <@ hasher.Compute() = before @>
+        System.IO.File.WriteAllText(source, "let x = 2\n")
+        test <@ hasher.Compute() <> before @>)
+
 // Drive a real build through the host so the plugin's cold-start guard flips before the
 // cache key is inspected.
 let private warmedHandler (command: string) (args: string) (dependsOn: string list) =
@@ -1874,7 +1950,7 @@ let ``BuildPlugin cache key matches between FileChanged and Custom BuildDone`` (
     let fileEvt = FileChanged(SourceChanged [ "/tmp/Foo.fs" ])
 
     let buildDoneEvt =
-        Custom(BuildDone(BuildPassed("x", None), [], System.TimeSpan.Zero))
+        Custom(BuildDone(BuildPassed("x", None), [], System.TimeSpan.Zero, cacheKeyFn fileEvt))
 
     let fileKey = cacheKeyFn fileEvt
     let doneKey = cacheKeyFn buildDoneEvt
@@ -1928,7 +2004,7 @@ let ``BuildPlugin cache reads are limited to genuine build-trigger events`` () =
     test <@ unrelatedKey = None @>
 
     let stored =
-        cacheKey (Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero)))
+        cacheKey (Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero, fileChangedKey)))
 
     test <@ stored.IsSome @>
 
@@ -2225,6 +2301,151 @@ let ``case 2: an unrelated file beside the implicit imports does NOT move it`` (
         // never move is worth nothing, which is the whole bug class this control guards against.
         System.IO.File.WriteAllText(System.IO.Path.Combine(root, "Directory.Build.props"), "<Project />")
         test <@ hasher.Compute() <> before @>)
+
+/// A project at `src/App/App.fsproj` holding `project`, with `files` beside it in the
+/// repository: whether an edit to `edited` moves the build key.
+let private editMovesTheKey (project: string) (files: (string * string) list) (edited: string) =
+    withTempDir "build-declared-input" (fun root ->
+        let write (path: string) (text: string) =
+            let full = System.IO.Path.Combine(root, path)
+
+            System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName full)
+            |> ignore
+
+            System.IO.File.WriteAllText(full, text)
+
+        write "src/App/App.fsproj" project
+        files |> List.iter (fun (path, text) -> write path text)
+        let proj = System.IO.Path.Combine(root, "src", "App", "App.fsproj")
+        let hasher = BuildInputsHasher(stubGraph [] [ proj ])
+        let before = hasher.Compute()
+        test <@ hasher.Compute() = before @>
+        // Appended, so an edited props file stays the XML it was.
+        write edited (System.IO.File.ReadAllText(System.IO.Path.Combine(root, edited)) + "\n")
+        hasher.Compute() <> before)
+
+let private itemGroup (items: string) =
+    $"<Project><ItemGroup>%s{items}</ItemGroup></Project>"
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("EmbeddedResource", "data/a.sql", "src/App/data/a.sql")>]
+[<InlineData("Content", "a.txt;b.txt", "src/App/b.txt")>]
+[<InlineData("None", "..\\shared\\c.json", "src/shared/c.json")>]
+[<InlineData("EmbeddedResource", "data/*.sql", "src/App/data/a.sql")>]
+[<InlineData("Content", "wwwroot/**", "src/App/wwwroot/css/site.css")>]
+[<InlineData("None", "$(MSBuildProjectDirectory)/d.txt", "src/App/d.txt")>]
+[<InlineData("None", "$(Unknown)/e.txt", "src/App/e.txt")>]
+let ``the build key moves when a file an item names changes`` (item: string) (include': string) (file: string) =
+    test <@ editMovesTheKey (itemGroup $"<%s{item} Include=\"%s{include'}\" />") [ file, "one" ] file @>
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("data/other.txt")>]
+[<InlineData("data/deep/a.sql")>]
+[<InlineData("bin/data/a.sql")>]
+let ``the build key ignores a file no item names, and build output`` (file: string) =
+    let project =
+        itemGroup "<EmbeddedResource Include=\"data/*.sql\" /><None Include=\"bin/data/a.sql\" />"
+
+    let path = "src/App/" + file
+    test <@ not (editMovesTheKey project [ path, "one" ] path) @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the build key moves with the items an SDK includes by default`` () =
+    let library = "<Project Sdk=\"Microsoft.NET.Sdk\" />"
+    let web = "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />"
+    let resx, settings = "src/App/Text.resx", "src/App/appsettings.json"
+    test <@ editMovesTheKey library [ resx, "<root />" ] resx @>
+    test <@ editMovesTheKey web [ settings, "{}" ] settings @>
+    // The control: a library's SDK includes no JSON.
+    test <@ not (editMovesTheKey library [ settings, "{}" ] settings) @>
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("../../build/common.props")>]
+[<InlineData("..\\..\\build\\common.props")>]
+[<InlineData("$(MSBuildThisFileDirectory)../../build/common.props")>]
+[<InlineData("../../build/*.props")>]
+[<InlineData("$(RepoRoot)build/common.props")>]
+[<InlineData("$(BuildDir)/common.props")>]
+[<InlineData("$([MSBuild]::GetDirectoryNameOfFileAbove($(MSBuildThisFileDirectory), 'build/common.props'))/build/common.props")>]
+let ``the build key moves when a file the project imports changes`` (import: string) =
+    let common = "build/common.props"
+
+    let files =
+        [ common, "<Project />"
+          "Directory.Build.props",
+          "<Project><PropertyGroup><BuildDir>$(MSBuildThisFileDirectory)build</BuildDir></PropertyGroup></Project>" ]
+
+    test <@ editMovesTheKey $"<Project><Import Project=\"%s{import}\" /></Project>" files common @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the build key moves with an import's own imports and with the items they declare`` () =
+    let files =
+        [ "build/a.props", "<Project><Import Project=\"b.props\" /></Project>"
+          // An item's path is relative to the project, whichever file declares it.
+          "build/b.props", itemGroup "<None Include=\"notes.txt\" />"
+          "src/App/notes.txt", "one" ]
+
+    let project = "<Project><Import Project=\"../../build/a.props\" /></Project>"
+    test <@ editMovesTheKey project files "build/b.props" @>
+    test <@ editMovesTheKey project files "src/App/notes.txt" @>
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))")>]
+[<InlineData("../Directory.Build.props")>]
+let ``the build key moves with an outer Directory.Build.props the nearest one imports`` (import: string) =
+    let files =
+        [ "src/Directory.Build.props", $"<Project><Import Project=\"%s{import}\" /></Project>"
+          "Directory.Build.props", "<Project />" ]
+
+    test <@ editMovesTheKey "<Project />" files "Directory.Build.props" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the build key ignores an outer Directory.Build.props nothing imports`` () =
+    let files =
+        [ "src/Directory.Build.props", "<Project />"
+          "Directory.Build.props", "<Project />" ]
+
+    test <@ not (editMovesTheKey "<Project />" files "Directory.Build.props") @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``the build key follows every value a conditional property may have, and the last of a plain one`` () =
+    let project (group: string) =
+        $"<Project><PropertyGroup>%s{group}</PropertyGroup><Import Project=\"$(Dir)/x.props\" /></Project>"
+
+    let files =
+        [ "src/App/one/x.props", "<Project />"; "src/App/two/x.props", "<Project />" ]
+
+    let conditional =
+        project "<Dir>one</Dir><Dir Condition=\"'$(Other)' == ''\">two</Dir>"
+
+    test <@ editMovesTheKey conditional files "src/App/one/x.props" @>
+    test <@ editMovesTheKey conditional files "src/App/two/x.props" @>
+
+    let replaced = project "<Dir>one</Dir><Dir>two</Dir>"
+    test <@ not (editMovesTheKey replaced files "src/App/one/x.props") @>
+    test <@ editMovesTheKey replaced files "src/App/two/x.props" @>
+
+[<Theory(Timeout = SyncHangBackstopMs)>]
+[<InlineData("<Project><Sdk Name=\"Microsoft.NET.Sdk.Web\" /></Project>")>]
+[<InlineData("<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk.Web/10.0.0\" /></Project>")>]
+let ``an SDK named by an element adds its default items to the build key`` (project: string) =
+    test <@ editMovesTheKey project [ "src/App/appsettings.json", "{}" ] "src/App/appsettings.json" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``an item that names another item reads the files where that one is declared`` () =
+    let project =
+        itemGroup "<Script Include=\"run.sql\" /><EmbeddedResource Include=\"@(Script)\" />"
+
+    test <@ editMovesTheKey project [ "src/App/run.sql", "one" ] "src/App/run.sql" @>
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``imports that name each other, and a project that is not XML, still give a key`` () =
+    let files =
+        [ "build/a.props", "<Project><Import Project=\"b.props\" /></Project>"
+          "build/b.props", "<Project><Import Project=\"a.props\" /></Project>" ]
+
+    test <@ editMovesTheKey "<Project><Import Project=\"../../build/a.props\" /></Project>" files "build/b.props" @>
+    test <@ editMovesTheKey "<Project" [] "src/App/App.fsproj" @>
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
 let ``BuildInputsHasher distinct missing paths produce distinct merkles`` () =
@@ -2784,7 +3005,11 @@ let ``force-rebuild still lets the fresh build's result be cached`` () =
     let handler, _ = warmedWithKeyFn ()
     let cacheKeyFn = handler.CacheKey.Value(forceRebuildState handler)
 
-    let buildDoneEvt = Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero))
+    let launched =
+        handler.CacheKey.Value handler.Init (FileChanged(SourceChanged [ "/tmp/Foo.fs" ]))
+
+    let buildDoneEvt =
+        Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero, launched))
 
     let lookupKey = cacheKeyFn (FileChanged(SourceChanged [ "/tmp/Foo.fs" ]))
     let storeKey = cacheKeyFn buildDoneEvt
@@ -2916,10 +3141,10 @@ let ``only a passing build result vouches for the shared artifacts`` () =
     let summary (_: BuildOutcome) (_: ErrorEntry list) = "summary"
 
     let passed =
-        classifyBuildMsg summary (BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero))
+        classifyBuildMsg summary (BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero, launchedUnder))
 
     let failed =
-        classifyBuildMsg summary (BuildDone(BuildOutputFailed [ "x" ], [], TimeSpan.Zero))
+        classifyBuildMsg summary (BuildDone(BuildOutputFailed [ "x" ], [], TimeSpan.Zero, launchedUnder))
 
     test <@ passed = Ready @>
     test <@ failed = Invalid(Unusable.Failed "summary") @>
@@ -2929,7 +3154,7 @@ let ``only a passing build result vouches for the shared artifacts`` () =
             Reason = FsHotWatch.StaleArtifacts.DllMissing "/repo/Lib.dll" } ]
 
     let refused =
-        classifyBuildMsg summary (BuildDone(BuildArtifactsStale(stale, "ok"), [], TimeSpan.Zero))
+        classifyBuildMsg summary (BuildDone(BuildArtifactsStale(stale, "ok"), [], TimeSpan.Zero, launchedUnder))
 
     test <@ refused = Invalid(Unusable.StaleOutputs stale) @>
 
@@ -3055,7 +3280,7 @@ let ``force rebuild belongs to the returned owner state rather than older snapsh
         handler.Update
             (stubBuildCtx (fun _ -> SharedClaimed) (fun _ -> true))
             launched
-            (Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero)))
+            (Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero, launchedUnder)))
         |> Async.RunSynchronously
 
     Assert.True((handler.CacheKey.Value rebuilt event).IsSome, "a completed build spends the request")
@@ -3110,7 +3335,7 @@ let private sourceEdit = FileChanged(SourceChanged [ "/tmp/Foo.fs" ])
 let private forceRequest = Custom ForceRebuildRequested
 
 let private buildPassed =
-    Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero))
+    Custom(BuildDone(BuildPassed("ok", None), [], TimeSpan.Zero, launchedUnder))
 
 let private freshHandler () =
     let handler = BuildPlugin.create "echo" "ok" [] (ProjectGraph()) [] None [] None
@@ -3297,7 +3522,10 @@ let ``input retained behind a finished build is built by that build's result fol
 
         // The finished build's own result fold holds the slot, so its claim succeeds.
         let drained =
-            handler.Update holderFold retained (Custom(BuildDone(BuildPassed("first", None), [], TimeSpan.Zero)))
+            handler.Update
+                holderFold
+                retained
+                (Custom(BuildDone(BuildPassed("first", None), [], TimeSpan.Zero, launchedUnder)))
             |> Async.RunSynchronously
 
         Assert.Empty drained.PendingFiles
@@ -3333,7 +3561,7 @@ let ``a change that arrives while a build runs is kept for that build's result t
     running <- false
 
     let drained =
-        update buffered (Custom(BuildDone(BuildPassed("first", None), [], TimeSpan.Zero)))
+        update buffered (Custom(BuildDone(BuildPassed("first", None), [], TimeSpan.Zero, launchedUnder)))
 
     Assert.Empty drained.PendingFiles
     Assert.Equal<(string * string) list>([ "build", "build-artifacts" ], Seq.toList claims)
@@ -3378,7 +3606,7 @@ let ``dependency success preserves queued input while the build slot is held`` (
     running <- false
 
     let drained =
-        update satisfied (Custom(BuildDone(BuildPassed("original", None), [], TimeSpan.Zero)))
+        update satisfied (Custom(BuildDone(BuildPassed("original", None), [], TimeSpan.Zero, launchedUnder)))
 
     Assert.Empty drained.PendingFiles
     Assert.Equal<(string * string) list>([ "build", "build-artifacts" ], Seq.toList claims)
@@ -3461,7 +3689,9 @@ let ``a source touched after the build bypasses the cache, though the merkle can
         let handler = BuildPlugin.create "true" "" [] graph [] None [] None
         let cacheKeyFn = handler.CacheKey.Value handler.Init
         let fileEvt = FileChanged(SourceChanged [ srcPath ])
-        let storeEvt = Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero))
+
+        let storeEvt =
+            Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero, launchedUnder))
 
         // POSITIVE CONTROL (inline): with the outputs fresh, this very detector serves
         // the cache. Without it the assertion below would also pass against a gate that
@@ -3516,7 +3746,7 @@ let ``stale artifacts suppress the cache LOOKUP only, never the STORE`` () =
         let lookupKey = cacheKeyFn (FileChanged(SourceChanged [ srcPath ]))
 
         let storeKey =
-            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero)))
+            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero, launchedUnder)))
 
         test <@ lookupKey.IsNone @>
         test <@ storeKey.IsSome @>)
@@ -3767,7 +3997,7 @@ let ``a dependency-gated build still stores its result`` () =
         let lookupKey = cacheKeyFn (depSatisfied "fmt")
 
         let storeKey =
-            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero)))
+            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero, launchedUnder)))
 
         test <@ lookupKey.IsNone @>
         test <@ storeKey.IsSome @>)
@@ -4079,7 +4309,7 @@ let ``a pending dependency copy suppresses the cache LOOKUP only, never the STOR
         let lookupKey = cacheKeyFn (FileChanged(SourceChanged [ srcPath ]))
 
         let storeKey =
-            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero)))
+            cacheKeyFn (Custom(BuildDone(BuildPassed("x", None), [], TimeSpan.Zero, launchedUnder)))
 
         test <@ lookupKey.IsNone @>
         test <@ storeKey.IsSome @>)
@@ -4171,7 +4401,10 @@ let ``a failed build mints evidence for the model it failed under; a passing one
     let handler = warmedHandler "echo" "ok" []
 
     let fold outcome =
-        handler.Update (modelObservingCtx 4L) handler.Init (Custom(BuildDone(outcome, [], TimeSpan.Zero)))
+        handler.Update
+            (modelObservingCtx 4L)
+            handler.Init
+            (Custom(BuildDone(outcome, [], TimeSpan.Zero, launchedUnder)))
         |> Async.RunSynchronously
 
     let failedState = fold (BuildOutputFailed [ "error FS0039: not defined" ])
@@ -4193,7 +4426,7 @@ let ``a failed build mints evidence for the model it failed under; a passing one
         handler.Update
             (stubBuildCtx (fun _ -> SharedClaimed) (fun _ -> false))
             handler.Init
-            (Custom(BuildDone(BuildOutputFailed [ "error FS0039: not defined" ], [], TimeSpan.Zero)))
+            (Custom(BuildDone(BuildOutputFailed [ "error FS0039: not defined" ], [], TimeSpan.Zero, launchedUnder)))
         |> Async.RunSynchronously
 
     test <@ (unobserved :> ICompletedBuildFailureState).CompletedBuildFailure.IsNone @>
@@ -4203,7 +4436,7 @@ let ``a passing build folded over a failed one retires the failure proof`` () =
     let handler = warmedHandler "echo" "ok" []
 
     let foldFrom state outcome =
-        handler.Update (modelObservingCtx 4L) state (Custom(BuildDone(outcome, [], TimeSpan.Zero)))
+        handler.Update (modelObservingCtx 4L) state (Custom(BuildDone(outcome, [], TimeSpan.Zero, launchedUnder)))
         |> Async.RunSynchronously
 
     let failedState =

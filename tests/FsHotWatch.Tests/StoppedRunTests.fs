@@ -86,6 +86,24 @@ let ``a build that was cancelled is built again, not replayed`` () =
         test <@ isGreen (runOnce host "build" file) @>)
 
 [<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a build whose tool is not restored is built again, not replayed`` () =
+    inScript "echo 'Run \"dotnet tool restore\" to make the \"gen\" command available.'; exit 1" (fun (host, file) ->
+        test <@ not (isGreen (runOnce host "build" file)) @>
+        test <@ isGreen (runOnce host "build" file) @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
+let ``a build that could not start is built again, not replayed`` () =
+    withTempDir "unstarted-build" (fun dir ->
+        let command = Path.Combine(dir, "build.sh")
+        let host = cachedHost dir
+        host.RegisterHandler(buildOf None command "" (ProjectGraph()))
+        let file = Path.Combine(dir, "Lib.fs")
+        test <@ not (isGreen (runOnce host "build" file)) @>
+        File.WriteAllText(command, "#!/bin/sh\nexit 0\n")
+        File.SetUnixFileMode(command, UnixFileMode.UserRead ||| UnixFileMode.UserWrite ||| UnixFileMode.UserExecute)
+        test <@ isGreen (runOnce host "build" file) @>)
+
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a compile error is still replayed`` () =
     // The control: the second run of the script would pass, so a red here is the stored one.
     inScript "echo 'Lib.fs(1,1): error FS0001: Bad type'; exit 1" (fun (host, file) ->
@@ -117,6 +135,7 @@ let ``a template build with a root that was stopped is built again, not replayed
 [<Theory(Timeout = SyncHangBackstopMs)>]
 [<InlineData("exec sleep 60")>]
 [<InlineData("kill -TERM $$")>]
+[<InlineData("echo 'Run \"dotnet tool restore\" to make the \"gen\" command available.'; exit 1")>]
 let ``a file command that was stopped runs again, not replayed`` (body: string) =
     withTempDir "stopped-command" (fun dir ->
         // Outside the command's directory: a file it writes there would change its key.

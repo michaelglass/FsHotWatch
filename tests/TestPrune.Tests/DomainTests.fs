@@ -14,6 +14,10 @@ let ``AnalysisError.describe ParseFailed includes file and errors`` () =
     test <@ msg.Contains("missing =") @>
 
 [<Fact>]
+let ``SelectionReason.describe BuildInputChanged names the file`` () =
+    test <@ (SelectionReason.describe (BuildInputChanged "global.json")).Contains "global.json" @>
+
+[<Fact>]
 let ``AnalysisError.describe CheckerAborted includes file`` () =
     let err = CheckerAborted "src/Bar.fs"
     let msg = AnalysisError.describe err

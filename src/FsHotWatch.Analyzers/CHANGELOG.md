@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- fix: an analyzer path that loses every analyzer while the daemon runs (its DLLs deleted, or rebuilt to nothing) fails
+  each run, naming the path, until they are back. Files were reported as analyzed and clean meanwhile (FSHW-246).
+
 ## 0.7.0-alpha.67 - 2026-12-26
 
 - fix: with the repository host on, analyzers are given a file's own path, not its path under the virtual root, so they

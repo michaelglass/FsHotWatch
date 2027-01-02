@@ -278,6 +278,13 @@ type AnalyzerSetLoad =
     /// run is red with `AnalyzerLoad.describeFcsRefusal` of these until a reload lifts it.
     | RefusedFcsMismatch of AnalyzerLoad.FcsMismatch * AnalyzerLoad.FcsMismatch list
 
+/// Whether the analyzer set a handler holds can judge a file.
+[<RequireQualifiedAccess; NoComparison; NoEquality>]
+type internal SetReadiness =
+    | Ready of AnalyzerLoad.LoadedPath list
+    /// Every run is red with `reason`, and `summary` is its one line, until a reload lifts it.
+    | CannotRun of reason: string * summary: string
+
 /// Render the analyzer run summary from the LIVE per-file diagnostic map — the
 /// SAME `DiagnosticsByFile` set that backs `reportOrClearFile` → ErrorLedger →
 /// the pass/fail verdict for the current cycle.
@@ -331,7 +338,7 @@ let internal summarize
 type AnalyzerSetLabel internal (read: unit -> string) =
     member internal _.Current: string = read ()
 
-/// The ledger key a refused analyzer set reports under: one entry for the set, never
+/// The ledger key an analyzer set that cannot run reports under: one entry for the set, never
 /// one per file. Angle brackets mark it as no file (`PluginHost.PruneVanishedErrors`).
 [<Literal>]
 let FcsRefusalLedgerKey = "<analyzer-set>"
@@ -955,6 +962,42 @@ let internal createShadowedWithSeams
         retired |> List.iter AnalyzerLoad.unload
         AnalyzerLoad.loadedPaths next |> List.sumBy _.Count
 
+    // The paths that have held an analyzer since this handler was made. One of them holding
+    // none is an emptied path, never a path that had none to begin with: the daemon's start
+    // guard judges those.
+    let mutable everHeld: Set<string> = Set.empty
+
+    /// Whether the set held now can judge a file. An emptied path (its DLLs deleted, or
+    /// rebuilt to nothing) fails the whole set, as it refuses a start: what it would have
+    /// found is missing, and the files checked meanwhile would read as clean.
+    let readiness () : SetReadiness =
+        match Volatile.Read(&loaded) with
+        | AnalyzerLoad.AnalyzerSet.RefusedFcsMismatch(first, rest) ->
+            SetReadiness.CannotRun(
+                AnalyzerLoad.describeFcsRefusal first rest,
+                "analyzer set refused: built against another FSharp.Compiler.Service"
+            )
+        | AnalyzerLoad.AnalyzerSet.Loaded paths ->
+            let holding = paths |> List.filter (fun path -> path.Count > 0) |> List.map _.Path
+            Volatile.Write(&everHeld, Set.union (Volatile.Read(&everHeld)) (Set.ofList holding))
+
+            match
+                paths
+                |> List.map _.Path
+                |> List.filter (fun path ->
+                    (Volatile.Read(&everHeld)).Contains path && not (List.contains path holding))
+            with
+            | [] -> SetReadiness.Ready paths
+            | emptied ->
+                let named = String.concat ", " emptied
+
+                SetReadiness.CannotRun(
+                    $"Analyzer set incomplete, no analyzer ran: %s{named} held analyzers and now holds none. Build them again.",
+                    "analyzer set incomplete: a path that held analyzers now holds none"
+                )
+
+    readiness () |> ignore
+
     // The refusal the ledger holds under `FcsRefusalLedgerKey`, so the first event of a
     // set that loads again clears it, and no other event writes the ledger for it.
     let mutable reportedRefusal: string option = None
@@ -1126,9 +1169,9 @@ let internal createShadowedWithSeams
     // MGA-ERROR-REPORT-001:ok — an analyzer that throws on the re-run is that file's answer (not
     // recomputed, named by its exception); it decides nothing.
     let analyseAgain (result: FileCheckResult) : Result<ErrorEntry list, string> =
-        match Volatile.Read(&loaded), result.CheckResults with
-        | AnalyzerLoad.AnalyzerSet.RefusedFcsMismatch _, _ -> Result.Error "the analyzer set is refused"
-        | AnalyzerLoad.AnalyzerSet.Loaded paths, FullCheck(parseResults, checkResults) ->
+        match readiness (), result.CheckResults with
+        | SetReadiness.CannotRun _, _ -> Result.Error "the analyzer set cannot run"
+        | SetReadiness.Ready paths, FullCheck(parseResults, checkResults) ->
             let fileStr = AbsFilePath.value result.File
 
             let activeClients =
@@ -1155,7 +1198,7 @@ let internal createShadowedWithSeams
             | WorkTimedOut after -> Result.Error $"timed out after %d{int after.TotalSeconds}s"
             | WorkCompleted(Result.Ok results) -> Result.Ok(fst (entriesFrom result results))
             | WorkCompleted(Result.Error ex) -> Result.Error ex.Message
-        | AnalyzerLoad.AnalyzerSet.Loaded _, _ -> Result.Error "the live check did not complete fully"
+        | SetReadiness.Ready _, _ -> Result.Error "the live check did not complete fully"
 
     { Name = PluginName.create FsHotWatch.PluginActivity.AnalyzersPluginName
       Init =
@@ -1227,29 +1270,24 @@ let internal createShadowedWithSeams
                         // here only this way (`CanAnswer`), so it is never demanded live. The
                         // record's entries are what the live analysis reported, failures
                         // included: a cached red stays red.
-                        // A refused set (AUTOMATION-1706) analyses nothing: the run is red with the
-                        // refusal, one ledger entry for the set, and no file is analysed or answered.
+                        // A set that cannot run (`readiness`) analyses nothing: the run is red with the
+                        // reason, one ledger entry for the set, and no file is analysed or answered.
                         // The first event of a set that loads again clears that entry.
                         let clearRefusal () =
                             if (Volatile.Read(&reportedRefusal)).IsSome then
                                 Volatile.Write(&reportedRefusal, None)
                                 ctx.ClearErrors FcsRefusalLedgerKey
 
-                        match Volatile.Read(&loaded), recordBook.Answer result with
-                        | AnalyzerLoad.AnalyzerSet.RefusedFcsMismatch(first, rest), _ ->
+                        match readiness (), recordBook.Answer result with
+                        | SetReadiness.CannotRun(refusal, summary), _ ->
                             let elapsed = PluginCtxHelpers.beginRun ctx
-                            let refusal = AnalyzerLoad.describeFcsRefusal first rest
                             Volatile.Write(&reportedRefusal, Some refusal)
                             ctx.ReportErrors FcsRefusalLedgerKey [ ErrorEntry.error refusal ]
 
-                            PluginCtxHelpers.failedWith
-                                ctx
-                                refusal
-                                "analyzer set refused: built against another FSharp.Compiler.Service"
-                                (elapsed ())
+                            PluginCtxHelpers.failedWith ctx refusal summary (elapsed ())
 
                             return state
-                        | AnalyzerLoad.AnalyzerSet.Loaded _, Some entries ->
+                        | SetReadiness.Ready _, Some entries ->
                             clearRefusal ()
                             let elapsed = PluginCtxHelpers.beginRun ctx
                             PluginCtxHelpers.reportOrClearFile ctx fileStr entries
@@ -1271,7 +1309,7 @@ let internal createShadowedWithSeams
                                     DiagnosticsByFile = updated
                                     CrashesByFile = crashesByFile
                                     AnalyzedByFile = state.AnalyzedByFile |> Map.add result.File (stamp ()) }
-                        | AnalyzerLoad.AnalyzerSet.Loaded paths, None ->
+                        | SetReadiness.Ready paths, None ->
                             clearRefusal ()
 
                             let checkResultsObj =
@@ -1697,12 +1735,12 @@ let internal createShadowedWithSeams
                 let chain = refreshConfigs file
 
                 let key =
-                    // A refused set analyses nothing, so it files and replays nothing: every
-                    // event reaches `Update`, which reports the refusal.
-                    match (Volatile.Read(&snapshot)).Inputs, Volatile.Read(&loaded) with
+                    // A set that cannot run analyses nothing, so it files and replays nothing:
+                    // every event reaches `Update`, which reports why.
+                    match (Volatile.Read(&snapshot)).Inputs, readiness () with
                     | Result.Error _, _
-                    | _, AnalyzerLoad.AnalyzerSet.RefusedFcsMismatch _ -> None
-                    | Result.Ok analyzerInputs, AnalyzerLoad.AnalyzerSet.Loaded _ ->
+                    | _, SetReadiness.CannotRun _ -> None
+                    | Result.Ok analyzerInputs, SetReadiness.Ready _ ->
                         Volatile.Write(&replayPending, box result)
                         let configDigest = analyzerConfigHash chain
                         // A hit on this key replays the analysis it names; its stamp is this.

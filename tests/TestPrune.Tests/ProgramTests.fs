@@ -852,6 +852,51 @@ module ``runStatusWith RunSubset`` =
                 Directory.Delete(tmpDir, true)
 
     [<Fact>]
+    let ``a deleted source file selects the tests that reached it`` () =
+        let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
+        Directory.CreateDirectory(tmpDir) |> ignore
+
+        try
+            let symbol fullName file =
+                { FullName = fullName
+                  Kind = Function
+                  Location = InSource(file, 1, 2, "hash") }
+
+            let db =
+                makeDbWithTestGraph
+                    tmpDir
+                    [ symbol "Lib.helper" "src/Lib.fs"; symbol "Tests.testHelper" "tests/Tests.fs" ]
+                    [ { FromSymbol = "Tests.testHelper"
+                        ToSymbol = "Lib.helper"
+                        Kind = Calls
+                        Source = "core" } ]
+                    [ { SymbolFullName = "Tests.testHelper"
+                        TestProject = "MyTests"
+                        TestClass = "Tests"
+                        TestMethod = "testHelper" } ]
+
+            let diff =
+                "diff --git a/src/Lib.fs b/src/Lib.fs\n"
+                + "deleted file mode 100644\n"
+                + "--- a/src/Lib.fs\n"
+                + "+++ /dev/null\n"
+
+            let result =
+                analyzeChanges
+                    (fun () -> Ok diff)
+                    tmpDir
+                    (toSymbolStore db)
+                    (FSharpChecker.Create())
+                    (createNoopSink ())
+
+            match result with
+            | Ok(RunSubset [ selected ], [ "src/Lib.fs" ]) -> test <@ selected.TestMethod = "testHelper" @>
+            | other -> failwith $"expected the test that reached the deleted file, got %A{other}"
+        finally
+            if Directory.Exists(tmpDir) then
+                Directory.Delete(tmpDir, true)
+
+    [<Fact>]
     let ``RunSubset displays project, class, and method grouping`` () =
         let tmpDir = FsHotWatch.TestRoots.TestRoot.freshPath "tp-test"
         Directory.CreateDirectory(tmpDir) |> ignore
