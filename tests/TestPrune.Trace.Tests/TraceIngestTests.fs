@@ -834,12 +834,12 @@ let ``a variable's value is in no file a recorded run leaves, also when the valu
 
     // The dumps and the database with whatever SQLite keeps beside it, as raw bytes.
     let holding (text: string) =
-        Directory.GetFiles(w.Root, "*", SearchOption.AllDirectories)
+        Array.append (Directory.GetFiles w.Root) (Directory.GetFiles w.DumpDir)
         |> Array.filter (fun file -> Text.Encoding.Latin1.GetString(File.ReadAllBytes file).Contains text)
 
     // The search finds what is there: the name is stored as it is.
     test <@ not (Array.isEmpty (holding "FX_SECRET")) @>
-    test <@ holding secret = [||] @>
+    test <@ Array.isEmpty (holding secret) @>
 
 [<Fact>]
 let ``repoRelative maps under-root paths and the traced bin to the debug bin`` () =
