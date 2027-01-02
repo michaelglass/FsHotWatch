@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0-alpha.143 - 2027-01-02
+
 - fix: clearing one file's cached results finds a file whose path holds an `@` (`src/@types/x.fs`) (FSHW-246).
 - feat: `ProjectInputs.declaredBy`, the files a project's build reads besides its compile items and project references:
   what it imports, and what its items name. `ProcessHelper.isToolNotRestored` says whether the SDK refused to run a
