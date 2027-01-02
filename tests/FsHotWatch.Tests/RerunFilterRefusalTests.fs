@@ -95,7 +95,7 @@ let ``every refused filter is named, and the flags that are no filter are left a
     test <@ refusals.[0].Contains "--filter-class" && refusals.[0].Contains "'A*B'" @>
     test <@ refusals.[1].Contains "--filter-trait" && refusals.[1].Contains "'C*D'" @>
 
-[<Fact(Timeout = 15000)>]
+[<Fact(Timeout = SyncHangBackstopMs)>]
 let ``a refused filter in agent mode is one envelope line with exit 3`` () =
     withTempDir "agent-filter-refusal" (fun root ->
         let stdout, stderr, exitCode =
